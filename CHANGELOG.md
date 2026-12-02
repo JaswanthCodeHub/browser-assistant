@@ -1,3 +1,9 @@
+# 2.9.47
+
+- Open external Node.js IDE exercises, inspect the actual single JavaScript target file and include its complete current source in generation instead of assuming app.js or Express.
+- Bind editor writes to the inspected filename and source, preserving undo for nonempty Monaco models. Pause on ambiguous files, unreadable contents or concurrent edits.
+- Verify exact saved bytes and JavaScript syntax before the portal submit command; count completion only from a new matching grading report.
+
 # 2.9.46
 
 - Apply strict single-choice answer agreement to manual Text Scan and Vision Scan, withholding answers when agreement is unavailable.

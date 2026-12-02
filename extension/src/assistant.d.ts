@@ -27,6 +27,7 @@ interface AssistantMessage {
     workspace?: string;
     token?: string;
     code?: string;
+    targetFile?: string;
 }
 
 interface AssistantMessageResponse {
@@ -46,6 +47,8 @@ interface AssistantMessageResponse {
     passed?: boolean;
     submitted?: boolean;
     saveUnconfirmed?: boolean;
+    targetFile?: string;
+    source?: string;
     data?: {
         results?: string;
         provider?: string;
@@ -83,6 +86,9 @@ interface AssistantOnlineIdeQuestion {
     workspace: string;
     solved: boolean;
     button: HTMLElement;
+    targetFile?: string;
+    targetFileAmbiguous?: boolean;
+    targetFileUnsupported?: boolean;
 }
 interface AssistantBatch {
     title?: string;

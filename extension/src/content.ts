@@ -1226,7 +1226,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         automation.completed = 0;
         automation.error = '';
         automation.codingQuestionText = question.title;
-        automation.state = 'PREPARING_APP_JS';
+        automation.state = 'OPENING_IDE';
         updateAutomationUI();
         const current = () => location.href === url && automation.runId === runId;
         async function openOnlineIde() {
@@ -1234,9 +1234,9 @@ function mountJournalCountdown(signal: AbortSignal) {
             if (!(await waitWhilePaused(runId)) || !current()) return;
             if (!ide?.found) {
                 const fresh = window.BrowserAssistantCoding.getOnlineIdeQuestion(document, location);
-                if (!fresh || fresh.text !== question.text) throw new Error('The IDE question changed before opening.');
+                if (!fresh || fresh.text !== question.text || fresh.workspace !== question.workspace) throw new Error('The IDE question changed before opening.');
                 fresh.button.click();
-                const deadline = Date.now() + 10000;
+                const deadline = Date.now() + 120000;
                 do {
                     if (!(await waitWhilePaused(runId)) || !current()) return;
                     ide = await safeSendMessage({action:'focusOnlineIde'});
@@ -1247,33 +1247,61 @@ function mountJournalCountdown(signal: AbortSignal) {
             return ide;
         }
         try {
-            const [ide, response] = await Promise.all([openOnlineIde(), apiRequest('/solve', 'POST', {
+            if (!question.workspace) throw new Error('The portal must provide one unambiguous IDE submit command.');
+            if (question.targetFileAmbiguous) throw new Error('The question requires several JavaScript files. Review its file instructions before continuing; automatic IDE editing supports one target file.');
+            if (question.targetFileUnsupported) throw new Error('The question names a nested path or unsupported JavaScript filename. Review its file instructions before continuing; automatic IDE editing supports one JavaScript file in the question folder.');
+            const token = crypto.randomUUID();
+            const target = {workspace:question.workspace,token};
+            const ide = await openOnlineIde();
+            if (!(await waitWhilePaused(runId)) || !current()) return;
+            if (!ide?.found) throw new Error('The matching IDE did not open within two minutes. Open it from the portal, then retry.');
+            automation.state = 'READING_IDE_FILE';
+            updateAutomationUI();
+            const inspectDeadline = Date.now() + 120000;
+            let inspected;
+            do {
+                if (!(await waitWhilePaused(runId)) || !current()) return;
+                inspected = await safeSendMessage({action:'inspectOnlineIde',...target,targetFile:question.targetFile});
+                if (!inspected?.retry) break;
+                await new Promise(resolve=>setTimeout(resolve,1000));
+            } while (Date.now() < inspectDeadline);
+            if (!current()) return;
+            if (inspected?.alreadyPassed) {stopAutomation('ALREADY_SOLVED'); return;}
+            const targetFile = inspected?.targetFile;
+            if (!inspected?.ok || typeof targetFile !== 'string' || targetFile !== targetFile.trim()
+                || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\.js$/.test(targetFile)
+                || targetFile.includes('..') || typeof inspected.source !== 'string'
+                || new TextEncoder().encode(inspected.source).length > 12000
+                || (question.targetFile && targetFile !== question.targetFile)) {
+                throw new Error(inspected?.error || 'The correct JavaScript file could not be identified. Select its Explorer file, then retry.');
+            }
+            const expected = inspected.source;
+            automation.state = 'PREPARING_CODE';
+            updateAutomationUI();
+            const response = await apiRequest('/solve', 'POST', {
                 url, practice_type:'code', language:'javascript', review_before_submit:true,
-                text: `${question.text}\n\nGenerate the complete app.js for the online Node.js IDE. Use the stated database, route methods, response bodies and module format. Use parameterized SQL where applicable. Return source code for app.js only.`,
-            })]);
+                text: `${question.text}\n\nThe verified target file in the online Node.js IDE is ${targetFile}. Generate the complete source for that file only. Follow the exact file paths, output messages, APIs and module format stated in the question. Do not add Express routes, database operations or module.exports unless the question requires them. Preserve any required interfaces and the existing CommonJS or ES module style.\nCurrent code:\n${expected}`,
+            });
             if (!(await waitWhilePaused(runId)) || !current()) return;
             if (!response?.ok) throw window.BrowserAssistantAnswerRequests.failure(response);
             const solutions = JSON.parse(response.data.results);
             if (!Array.isArray(solutions) || solutions.length !== 1 || solutions[0].type !== 'code'
                 || typeof solutions[0].code !== 'string' || !solutions[0].code.trim()) {
-                throw new Error('The server did not return a complete app.js solution.');
+                throw new Error(`The server did not return a complete ${targetFile} solution.`);
             }
             const solution = solutions[0];
-            let instructions = ide?.found
-                ? 'Copy into app.js in the IDE tab after the workspace is ready, then save.'
-                : 'Use the portal Open IDE button, then copy into app.js and save.';
+            if (solution.language && solution.language !== 'javascript') throw new Error('The IDE solution did not use the required JavaScript language.');
+            let instructions = `Copy into ${targetFile} in the matching IDE tab, then save.`;
             const context = getAutomationContext();
             if (ide?.found && question.workspace && response.data.code_reviewed === true
                 && automationPolicy.canExecute('fill',context) && automationPolicy.canExecute('submit',context)) {
-                const token = crypto.randomUUID();
-                const target = {workspace:question.workspace,token};
                 automation.state = 'WAITING_FOR_IDE';
                 updateAutomationUI();
                 const deadline = Date.now() + 120000;
                 let launched;
                 do {
                     if (!(await waitWhilePaused(runId)) || !current()) return;
-                    launched = await safeSendMessage({action:'runOnlineIde',...target,code:solution.code});
+                    launched = await safeSendMessage({action:'runOnlineIde',...target,targetFile,expected,code:solution.code});
                     if (!launched?.retry) break;
                     await new Promise(resolve=>setTimeout(resolve,1000));
                 } while (Date.now() < deadline);
@@ -1289,7 +1317,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                         if (!current()) return;
                         if (result?.done) {
                             if (result.passed) automation.completed = 1;
-                            else if (result.saveUnconfirmed) automation.error = 'Code was pasted into app.js, but the saved file did not match. Check app.js and save before running it.';
+                            else if (result.saveUnconfirmed) automation.error = `Code was written to ${targetFile}, but the saved file did not match. Check that file and save before running it.`;
                             else automation.error = result.submitted ? 'Grading finished. Review the test results in the IDE.' : 'The IDE command finished without a confirmed submission. Check the terminal.';
                             stopAutomation(result.passed ? 'COMPLETED' : 'CHECK_IDE_RESULT');
                             return;
@@ -1306,7 +1334,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                 if (launched?.error) instructions = `${launched.error} ${instructions}`;
             }
             stopAutomation('CODE_READY');
-            displayResults([{...solution, title:'app.js', approach:[instructions, solution.approach].filter(Boolean).join(' ')}], response.data.provider);
+            displayResults([{...solution, title:targetFile, approach:[instructions, solution.approach].filter(Boolean).join(' ')}], response.data.provider);
         } catch (error) {
             if (current()) { automation.error = error.message; stopAutomation('ERROR'); }
         } finally {

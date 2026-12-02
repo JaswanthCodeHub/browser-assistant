@@ -56,10 +56,68 @@ test('external IDE question keeps all Node.js requirements and uses only the por
     assert.match(found.text,/API 5/);
     assert.doesNotMatch(found.text,/ccbp submit/);
     assert.equal(found.workspace,'EXAMPLE5A1');
+    assert.equal(found.targetFile,'app.js');
     assert.equal(found.button,document.querySelector('button'));
     assert.equal(detect({...portal,origin:'https://other.test'}),null);
     document.querySelector('button').disabled = true;
     assert.equal(detect(portal),null);
+});
+
+function externalScriptFixture(requirements,commands=['NJSCP1NORB']) {
+    const {document,window}=parseHTML('<html><body><div id="codingQuestionInfoContainer"><div id="mark-down"><h1>Read and Print Directory</h1><p></p></div></div><aside><button>Open IDE</button></aside></body></html>');
+    document.querySelector('p').textContent=requirements;
+    for(const command of commands){const node=document.createElement('code');node.textContent=`ccbp submit ${command}`;document.querySelector('aside').append(node);}
+    window.HTMLElement.prototype.getClientRects=()=>[{}];
+    vm.runInContext(fs.readFileSync(`${__dirname}/coding-automation.js`,'utf8'),vm.createContext({window,document}));
+    return {document,detect:()=>window.BrowserAssistantCoding.getOnlineIdeQuestion(document,
+        {origin:'https://learning.ccbp.in',pathname:'/question/11111111-2222-4333-8444-555555555555'})};
+}
+
+test('filesystem IDE scripts are recognized without inventing app.js or Express requirements',()=>{
+    const h=externalScriptFixture('Write a script that reads the contents of the docs directory and logs the file names. If empty, print No files found in the directory.');
+    const question=h.detect();assert.ok(question);assert.equal(question.workspace,'NJSCP1NORB');
+    assert.equal(question.targetFile,undefined);assert.match(question.text,/No files found in the directory/);
+    assert.doesNotMatch(question.text,/Express|app\.js/);
+});
+
+test('explicit script.js is the preferred file and Node.js is never treated as a filename',()=>{
+    assert.equal(externalScriptFixture('Use Node.js. Write script.js to read the docs directory.').detect().targetFile,'script.js');
+    assert.equal(externalScriptFixture('Use Node.js to write a script that reads files.').detect().targetFile,undefined);
+    const multiple = externalScriptFixture('Write first.js and create second.js using Node.js.').detect();
+    assert.equal(multiple.targetFile,undefined);
+    assert.equal(multiple.targetFileAmbiguous,true);
+});
+
+test('IDE filename references preserve quotes and punctuation without choosing Node.js',()=>{
+    for(const reference of ['`index.js`','"index.js"',"'index.js'",'(index.js)','index.js,']) {
+        const question=externalScriptFixture(`Use Node.js. Write the code in ${reference} to read files.`).detect();
+        assert.equal(question.targetFile,'index.js',reference);
+        assert.equal(question.targetFileUnsupported,false,reference);
+    }
+    const node=externalScriptFixture('Write a script in Node.js to read the docs directory.').detect();
+    assert.equal(node.targetFile,undefined);assert.equal(node.targetFileUnsupported,false);
+    const multiple=externalScriptFixture('Use Node.js. Write first.js and second.js.').detect();
+    assert.equal(multiple.targetFile,undefined);assert.equal(multiple.targetFileAmbiguous,true);
+});
+
+test('unsupported explicit IDE paths and suffixed filenames never become a root basename',()=>{
+    for(const reference of ['src/index.js','./index.js','src\\index.js','/tmp/index.js','index.js.txt',
+        'index.js.bak','foo..js','`my script.js`','`index.js.`']) {
+        const question=externalScriptFixture(`Use Node.js. Write code in ${reference} to read files.`).detect();
+        assert.equal(question.targetFile,undefined,reference);
+        assert.equal(question.targetFileUnsupported,true,reference);
+    }
+    const legacy=externalScriptFixture('The Express assignment file is src/app.js.').detect();
+    assert.equal(legacy.targetFile,undefined);assert.equal(legacy.targetFileUnsupported,true);
+});
+
+test('generic IDE scripts require a Node workspace and one unambiguous submit command',()=>{
+    const request='Write a script that reads the docs directory and logs file names.';
+    assert.equal(externalScriptFixture(request,[]).detect(),null);
+    assert.equal(externalScriptFixture(request,['NJSCP1NORB','NJSCP2NORB']).detect(),null);
+    assert.equal(externalScriptFixture(request,['PYTHON01']).detect(),null);
+    assert.equal(externalScriptFixture('Write a Python script that reads files.').detect(),null);
+    assert.equal(externalScriptFixture('Write a shell script that lists files.').detect(),null);
 });
 
 test('detects screenshot-style description and plain Python 3.10 toolbar label', () => {

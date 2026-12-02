@@ -210,7 +210,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
             .catch(error => sendResponse({ ok: false, error: error.message }));
         return true;
     }
-    if (['focusOnlineIde','runOnlineIde','onlineIdeStatus'].includes(request.action)) {
+    if (['focusOnlineIde','inspectOnlineIde','runOnlineIde','onlineIdeStatus'].includes(request.action)) {
         const questionPath = /^\/question\/([a-f0-9-]{36})\/?$/i;
         let questionId;
         try {
@@ -238,14 +238,27 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                 if (!ide || matches.length !== 1) return {ok:false,error:'A unique IDE tab for this question is required.'};
                 const workspace = new URL(ide.url || ide.pendingUrl).pathname.split('/')[2];
                 if (request.workspace !== workspace || !/^[a-z0-9]{6,24}$/i.test(workspace)
-                    || !/^[a-f0-9-]{36}$/.test(request.token || '')) return {ok:false,error:'The portal submit command and IDE workspace do not match.'};
+                    || request.token?.length !== 36 || !/^[a-f0-9-]{36}$/.test(request.token || '')) return {ok:false,error:'The portal submit command and IDE workspace do not match.'};
+                if (request.action !== 'onlineIdeStatus' && !ide.active) {
+                    return {ok:false,error:'Keep the matching IDE tab active while inspecting or updating its code.'};
+                }
+                const validFile = typeof request.targetFile === 'string'
+                    && request.targetFile === request.targetFile.trim()
+                    && !request.targetFile.includes('..')
+                    && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\.js$/.test(request.targetFile);
+                if (request.targetFile !== undefined && !validFile) {
+                    return {ok:false,error:'A safe JavaScript filename in the current workspace is required.'};
+                }
                 if (request.action === 'runOnlineIde' && (!ide.active || typeof request.code !== 'string'
-                    || !request.code.trim() || new TextEncoder().encode(request.code).length > 12000)) {
-                    return {ok:false,error:'The matching IDE must be active and the app.js source must be at most 12 KB.'};
+                    || !request.code.trim() || new TextEncoder().encode(request.code).length > 12000
+                    || !validFile || typeof request.expected !== 'string'
+                    || new TextEncoder().encode(request.expected).length > 12000)) {
+                    return {ok:false,error:'A verified target filename and original source are required; source must be at most 12 KB.'};
                 }
                 const results = await chrome.scripting.executeScript({target:{tabId:ide.id,allFrames:true},world:'MAIN',
                     func:browserAssistantOnlineIde,
-                    args:[request.action,workspace,questionId,request.token,request.action === 'runOnlineIde' ? request.code : null]});
+                    args:[request.action,workspace,questionId,request.token,request.action === 'runOnlineIde' ? request.code : null,
+                        request.targetFile,request.action === 'runOnlineIde' ? request.expected : null]});
                 const frameResults = results.map(entry=>entry.result).filter(Boolean);
                 return frameResults.length === 1 ? frameResults[0] : {ok:false,retry:true,error:'The IDE workspace is still opening.'};
             }

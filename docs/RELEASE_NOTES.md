@@ -1,3 +1,10 @@
+# Browser Assistant 2.9.47
+
+- External Node.js IDE exercises such as Read and Print Directory now open the matching IDE, inspect a unique JavaScript target and its current source, and generate code for that file. An explicit filename in the question takes priority; generic filesystem exercises no longer inherit app.js/Express assumptions.
+- Reviewed code is written only when the original file still matches the inspection. Full Monaco replacements have undo boundaries. Multiple target files, unreadable nonempty editors, read-only files and intervening edits require review.
+- The terminal checks the exact saved SHA-256 and runs `node --check` before the question's `ccbp submit` command. Completion requires a new successful matching grading report. This flow currently supports a single JavaScript file; model review does not guarantee passing every test.
+- Verified on Chrome 158.0.8127.37 using locally fulfilled IDE fixtures and mocked editor/terminal responses, plus extension and backend regression suites. No live course submission was used for QA.
+
 # Browser Assistant 2.9.46
 
 - Manual Text Scan and Vision Scan request strict agreement for detected single-choice questions. Answers are displayed only when verification and agreement flags are present and the exact option matches. Text uses a separate model; vision uses blind repeated visual checks with the configured model.

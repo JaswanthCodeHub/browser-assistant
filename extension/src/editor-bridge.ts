@@ -68,8 +68,13 @@ function browserAssistantEditor(operation: string, selector: string, expected: s
 
 // Run the IDE's normal paste and autosave flow. The terminal only verifies and
 // grades the saved file; generated source is never passed to the shell.
-async function browserAssistantOnlineIde(action: string, workspace: string, questionId: string, token: string, source: string) {
+async function browserAssistantOnlineIde(action: string, workspace: string, questionId: string, token: string, source: string, targetFile?: string, expected?: string) {
     if (location.origin !== 'https://ide.ccbp.in' || location.pathname.replace(/\/$/, '') !== `/playground/${workspace}`) return null;
+    if (workspace !== workspace.trim() || !/^[a-z0-9]{6,24}$/i.test(workspace) || questionId?.length !== 36 || !/^[a-f0-9-]{36}$/i.test(questionId)
+        || token?.length !== 36 || !/^[a-f0-9-]{36}$/i.test(token)) return {ok:false,error:'Invalid IDE workspace or run identifier.'};
+    const safeFile = value => typeof value === 'string' && value === value.trim() && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\.js$/.test(value) && !value.includes('..');
+    if (targetFile !== undefined && !safeFile(targetFile)) return {ok:false,error:'A safe JavaScript target filename is required.'};
+    if (action === 'runOnlineIde' && (!safeFile(targetFile) || typeof expected !== 'string')) return {ok:false,error:'Inspect the target JavaScript file before generating or writing code.'};
     const visible = node => node.getClientRects().length > 0;
     const inputs = [...document.querySelectorAll('.xterm-helper-textarea[aria-label="Terminal input"]')].filter(visible);
     if (inputs.length !== 1) return {ok:false,retry:inputs.length === 0,error:'A unique IDE terminal is required.'};
@@ -84,6 +89,7 @@ async function browserAssistantOnlineIde(action: string, workspace: string, ques
         return text.split(reportPrefix).slice(1).map(fragment=>fragment.match(/^[a-f0-9-]{36}/i)?.[0]).filter(Boolean);
     };
     const key = '__browserAssistantOnlineIdeRun';
+    const inspectionKey = '__browserAssistantOnlineIdeInspection';
     const previous = window[key];
     if (action === 'onlineIdeStatus') {
         if (previous?.token !== token) return {ok:false,error:'The IDE reloaded or its run could not be identified.'};
@@ -102,34 +108,59 @@ async function browserAssistantOnlineIde(action: string, workspace: string, ques
     const prompt = before.at(-1)?.match(/^nxtwave@([a-z0-9]+):~\/nodejs\/coding-practices\/([a-z0-9_-]+)\$$/i);
     if (!prompt || prompt[1] !== workspace) return {ok:false,retry:true,error:'Waiting for the correct workspace shell prompt.'};
     if (reports(before).length && before.includes('All test cases passed')) return {ok:true,alreadyPassed:true};
-    const findFile = () => [...document.querySelectorAll<HTMLElement>('div[title="app.js"]')].filter(visible);
-    let files = findFile();
-    if (!files.length) {
+    let filename = targetFile;
+    const discover = () => {
+        const names = new Set<string>();
+        for (const node of [...document.querySelectorAll<HTMLElement>('div[title]')].filter(visible)) {
+            const name = node.getAttribute('title');
+            if (safeFile(name) && !/(?:^|[._-])(?:test|spec|config|bundle)(?:[._-]|$)/i.test(name)) names.add(name);
+        }
+        const models = window.monaco?.editor?.getModels?.() || [];
+        const uris = [...models.map(model => model.uri?.toString()),
+            ...[...document.querySelectorAll('.monaco-editor[data-uri]')].filter(visible).map(node=>node.getAttribute('data-uri'))];
+        for (const uri of uris) {
+            const match = typeof uri === 'string' && uri.match(new RegExp('/' + prompt[2] + '/([^/]+)$'));
+            if (uri?.startsWith('file:///') && match && safeFile(match[1])
+                && !/(?:^|[._-])(?:test|spec|config|bundle)(?:[._-]|$)/i.test(match[1])) names.add(match[1]);
+        }
+        return [...names];
+    };
+    let candidates = filename ? [filename] : discover();
+    if (!candidates.length) {
         const folders = [...document.querySelectorAll<HTMLElement>('div[title=""] span')]
             .filter(node=>visible(node) && node.textContent.trim() === prompt[2]);
         if (folders.length === 1) {
             folders[0].click();
             await new Promise(resolve=>setTimeout(resolve,150));
-            files = findFile();
+            candidates = filename ? [filename] : discover();
         }
     }
-    if (files.length !== 1) return {ok:false,retry:true,error:'Waiting for the workspace app.js file in Explorer.'};
-    files[0].click();
-    await new Promise(resolve=>setTimeout(resolve,200));
+    if (candidates.length !== 1) return {ok:false,retry:candidates.length === 0,error:candidates.length ? 'Several JavaScript files are available. Specify the required file before continuing.' : 'Waiting for the workspace JavaScript file in Explorer.'};
+    filename = candidates[0];
+    const findFile = () => [...document.querySelectorAll<HTMLElement>(`div[title="${filename}"]`)].filter(visible);
     const findEditor = () => {
-        const editors = [...document.querySelectorAll('.monaco-editor[data-uri]')].filter(visible);
-        const node = editors.length === 1 && editors[0];
-        const uri = node && node.getAttribute('data-uri');
-        return uri && uri.startsWith('file:') && uri.endsWith(`/${prompt[2]}/app.js`) ? node : null;
+        const editors = [...document.querySelectorAll('.monaco-editor[data-uri]')].filter(node => {
+            const uri = node.getAttribute('data-uri');
+            return visible(node) && uri?.startsWith('file:///') && uri.endsWith(`/${prompt[2]}/${filename}`);
+        });
+        return editors.length === 1 ? editors[0] : null;
     };
+    const files = findFile();
+    if (files.length > 1) return {ok:false,error:'The target file is ambiguous in Explorer.'};
+    if (files.length === 1) {
+        files[0].click();
+        await new Promise(resolve=>setTimeout(resolve,200));
+    }
     const editor = findEditor();
     if (!editor) {
-        return {ok:false,retry:true,error:'Waiting for the app.js editor.'};
+        return {ok:false,retry:true,error:`Waiting for the correct workspace ${filename} editor.`};
     }
     const editorInput = editor.querySelector<HTMLTextAreaElement>('textarea.inputarea');
     const renderedCode = editor.querySelector('.view-lines');
-    if (!editorInput || !renderedCode?.querySelector('.view-line')) return {ok:false,retry:true,error:'Waiting for the app.js editor input.'};
-    const model = window.monaco?.editor?.getEditors?.().find(instance => instance.getDomNode() === editor)?.getModel();
+    if (!editorInput || !renderedCode?.querySelector('.view-line')) return {ok:false,retry:true,error:`Waiting for the ${filename} editor input.`};
+    const instance = window.monaco?.editor?.getEditors?.().find(instance => instance.getDomNode() === editor);
+    const model = instance?.getModel();
+    if (model?.uri && model.uri.toString() !== editor.getAttribute('data-uri')) return {ok:false,error:'The editor model does not match the inspected workspace file.'};
     const isEmpty = () => {
         if (model) return model.getValue() === '';
         // The portal bundles Monaco without a global editor API. Require the
@@ -138,34 +169,58 @@ async function browserAssistantOnlineIde(action: string, workspace: string, ques
         return lineNumbers.length === 1 && lineNumbers[0].textContent.trim() === '1'
             && renderedCode.querySelectorAll('.view-line').length === 1 && !renderedCode.textContent.trim();
     };
-    if (!isEmpty()) return {ok:false,error:'app.js is not empty or its contents could not be checked. Review the code in the editor.'};
+    const read = () => model ? (typeof model.getValue() === 'string' ? model.getValue() : null) : isEmpty() ? '' : null;
+    const currentSource = read();
+    if (action === 'inspectOnlineIde') {
+        if (currentSource === null) return {ok:false,error:`The complete contents of ${filename} cannot be read safely. Open the file and review it.`};
+        if (new TextEncoder().encode(currentSource).length > 12000) return {ok:false,error:'The starter file exceeds the 12 KB inspection limit. Review it before continuing.'};
+        window[inspectionKey] = {token,workspace,questionId,filename,source:currentSource,uri:editor.getAttribute('data-uri')};
+        return {ok:true,targetFile:filename,source:currentSource};
+    }
+    const inspected = window[inspectionKey];
+    if (!inspected || inspected.token !== token || inspected.workspace !== workspace || inspected.questionId !== questionId
+        || inspected.filename !== filename || inspected.source !== expected || inspected.uri !== editor.getAttribute('data-uri')
+        || currentSource !== expected) return {ok:false,error:'The target file changed or was not inspected before generating code.'};
+    if (instance && window.monaco?.editor?.EditorOption?.readOnly !== undefined
+        && instance.getOption(window.monaco.editor.EditorOption.readOnly)) return {ok:false,error:`The ${filename} editor is read-only.`};
+    if (typeof source !== 'string' || !source.trim() || new TextEncoder().encode(source).length > 12000) return {ok:false,error:'A complete JavaScript source of at most 12 KB is required.'};
+    const canReplace = currentSource !== '' && model && instance
+        && window.monaco?.editor?.EditorOption?.readOnly !== undefined
+        && !instance.getOption(window.monaco.editor.EditorOption.readOnly);
+    if (currentSource !== '' && !canReplace) return {ok:false,error:`The complete ${filename} model is not available for a safe replacement.`};
     const code = source.replace(/\r\n?/g, '\n');
     const bytes = new TextEncoder().encode(code);
     const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
-    if (document.visibilityState !== 'visible' || findEditor() !== editor || !isEmpty()) {
-        return {ok:false,error:'The app.js editor changed before pasting.'};
+    if (document.visibilityState !== 'visible' || findEditor() !== editor || read() !== currentSource) {
+        return {ok:false,error:`The ${filename} editor changed before pasting.`};
     }
     editorInput.focus();
     if (document.activeElement !== editorInput || editorInput.readOnly || editorInput.disabled) {
-        return {ok:false,error:'The app.js editor is not available for editing.'};
+        return {ok:false,error:`The ${filename} editor is not available for editing.`};
     }
-    const pasteData = new DataTransfer();
-    pasteData.setData('text/plain', code);
-    editorInput.dispatchEvent(new ClipboardEvent('paste', {clipboardData:pasteData,bubbles:true,cancelable:true,composed:true}));
+    if (canReplace) {
+        instance.pushUndoStop();
+        instance.executeEdits('browser-assistant', [{range:model.getFullModelRange(),text:code}]);
+        instance.pushUndoStop();
+    } else {
+        const pasteData = new DataTransfer();
+        pasteData.setData('text/plain', code);
+        editorInput.dispatchEvent(new ClipboardEvent('paste', {clipboardData:pasteData,bubbles:true,cancelable:true,composed:true}));
+    }
     const pasteDeadline = Date.now() + 1500;
     const didPaste = () => model ? model.getValue() === code : Boolean(renderedCode.textContent.trim());
     while (!didPaste() && Date.now() < pasteDeadline && document.activeElement === editorInput && findEditor() === editor) {
         await new Promise(resolve => setTimeout(resolve, 50));
     }
     if (!didPaste() || findEditor() !== editor || document.activeElement !== editorInput || document.visibilityState !== 'visible') {
-        return {ok:false,error:'The IDE did not confirm the paste into app.js. Check the editor before trying again.'};
+        return {ok:false,error:`The IDE did not confirm the paste into ${filename}. Check the editor before trying again.`};
     }
     // Check exact saved bytes before grading; allow time for the IDE's autosave.
     // All interpolated values have restricted alphabets.
-    const saved = `printf '%s  app.js\\n' '${digest}' | sha256sum --check --status`;
+    const saved = `printf '%s  ${filename}\\n' '${digest}' | sha256sum --check --status`;
     const echoMarker = `BA_COMMAND_${token}`;
-    const command = `( for ba_try in 1 2 3 4 5 6 7 8 9 10; do ${saved} && break; sleep 0.5; done; if ${saved}; then node --check app.js && ccbp submit ${workspace}; else printf '%s\\n' ${saveMarker}; false; fi ); printf '\\n${finishMarker}:%s\\n' "$?" #${echoMarker}`;
-    if (rows().at(-1) !== before.at(-1)) return {ok:false,error:'Code is in app.js, but the IDE terminal changed before grading.'};
+    const command = `( for ba_try in 1 2 3 4 5 6 7 8 9 10; do ${saved} && break; sleep 0.5; done; if ${saved}; then node --check ${filename} && ccbp submit ${workspace}; else printf '%s\\n' ${saveMarker}; false; fi ); printf '\\n${finishMarker}:%s\\n' "$?" #${echoMarker}`;
+    if (rows().at(-1) !== before.at(-1)) return {ok:false,error:`Code is in ${filename}, but the IDE terminal changed before grading.`};
     input.focus();
     if (document.activeElement !== input) return {ok:false,error:'The IDE terminal could not be focused.'};
     const data = new DataTransfer();

@@ -171,14 +171,47 @@
             .filter(node => visible(node) && /^open ide$/i.test(text(node)));
         if (!description || !visible(description) || buttons.length !== 1) return null;
         const requirements = text(description);
-        if (!/\bapp\.js\b/i.test(requirements) || !/\b(?:express|common\s*js|node\.?js)\b/i.test(requirements)) return null;
         const title = text(description.querySelector('h1,h2')) || 'Node.js IDE assignment';
         const panel = doc.querySelector('#codingQuestionInfoContainer');
         const solved = [...panel.querySelectorAll('span,div')].some(node => !node.children.length && visible(node) && /^solved$/i.test(text(node)));
         const commands = new Set([...doc.querySelectorAll('code,span,div,p,input')]
             .filter(node => visible(node) && !description.contains(node))
             .map(node => (node.value || text(node)).match(/^ccbp\s+submit\s+([a-z0-9]{6,24})$/i)?.[1]).filter(Boolean));
-        return { title, text: requirements, button: buttons[0], solved, workspace: commands.size === 1 ? [...commands][0] : null };
+        if (commands.size !== 1) return null;
+        const workspace = [...commands][0];
+        const nodeLanguage = /\b(?:javascript|express|common\s*js|node(?:\.?js)?)\b/i.test(requirements);
+        const fileScript = /\bscript\b/i.test(requirements) && /\b(?:directory|files?|folders?)\b/i.test(requirements)
+            && /\b(?:read|print|log|list|write)\b/i.test(requirements);
+        // A generic filesystem script is Node-specific only when the portal's
+        // submit workspace identifies its Node.js course. Never convert a
+        // Python/shell exercise merely because it also reads files.
+        if (!nodeLanguage && (!(fileScript && /^NJS/i.test(workspace)) || /\b(?:python|bash|shell|ruby|java)\b/i.test(requirements))) return null;
+        const fileReferences = value => [...value.matchAll(/\x60[^\x60]*\.js[^\x60]*\x60|"[^"]*\.js[^"]*"|'[^']*\.js[^']*'|[^\s\x60"'<>]*\.js[^\s\x60"'<>]*/gi)]
+            .map(match => {
+                const token = match[0];
+                // Quoted names are exact. Only unquoted prose loses its final
+                // punctuation; do not turn index.js.txt or src/index.js into index.js.
+                return /^[\x60"']/.test(token) ? token.slice(1, -1)
+                    : token.replace(/^[([{]+/, '').replace(/[)\]},;:!?]+$/, '').replace(/\.$/, '');
+            }).filter(name => !/^node\.js$/i.test(name));
+        const fileNames = new Set<string>();
+        let targetFileUnsupported = false;
+        const recordFile = name => {
+            if (name !== name.trim() || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\.js$/.test(name) || name.includes('..')) targetFileUnsupported = true;
+            else fileNames.add(name);
+        };
+        // Read complete references in each instruction sentence, including
+        // lists such as "Write first.js and second.js". This one-file flow must
+        // stop on named paths or additional suffixes instead of discovering an
+        // unrelated root file after silently dropping the instruction.
+        const instructions = [...requirements.matchAll(/\b(?:write|create|implement|complete|update|edit|modify|save|into|in)\s+(.+?)(?=[.!?;](?:\s|$)|$)/gi)];
+        instructions.forEach(instruction => fileReferences(instruction[1]).forEach(recordFile));
+        if (!fileNames.size && !targetFileUnsupported && /\bexpress\b/i.test(requirements)) {
+            fileReferences(requirements).filter(name => /app\.js/i.test(name)).forEach(recordFile);
+        }
+        const targetFile = !targetFileUnsupported && fileNames.size === 1 ? [...fileNames][0] : undefined;
+        return { title, text: requirements, button: buttons[0], solved, workspace, targetFile,
+            targetFileAmbiguous: fileNames.size > 1, targetFileUnsupported };
     }
     function getSubmit(doc) {
         const buttons = [...doc.querySelectorAll('button:not(:disabled),[role="button"]:not([aria-disabled="true"])')]
