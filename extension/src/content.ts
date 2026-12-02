@@ -1750,7 +1750,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                     requestText = mcqTextWithFullSnippets(question, snapshot);
                 }
                 const requestBody = {
-                    text: `${requestText}\nQuestion format: ${question.type === 'short-answer' ? 'Free response. Return only the exact value to enter in the JSON answer field, without an option label, explanation, or Markdown.' : question.selectionType === 'multiple' ? 'select all that apply; return every correct option as "Option A: ...; Option B: ...".' : 'select one answer.'}\n${question.options.map((option, index) => `${String.fromCharCode(65 + index)}. ${option.text}`).join('\n')}`,
+                    text: `${requestText}\n${question.type === 'short-answer' ? shortAnswerInstruction(question) : 'Question format: ' + (question.selectionType === 'multiple' ? 'select all that apply; return every correct option as "Option A: ...; Option B: ...".' : 'select one answer.')}\n${question.options.map((option, index) => `${String.fromCharCode(65 + index)}. ${option.text}`).join('\n')}`,
                     ...(question.type === 'ordering' ? { text: `${requestText}\nReorder ALL items. Return the complete permutation as a JSON array of 1-based item numbers in the answer field (example: [2,1,3]). Check every item appears exactly once.\n${question.options.map((option, index) => `${index + 1}. ${option.text}`).join('\n')}` } : {}),
                     url: window.location.href, practice_type: 'mcq', verify_answer: true,
                     require_answer_agreement: requireClassQuizAgreement || requireCodeQuestionAgreement || question.selectionType === 'multiple' || question.type === 'short-answer',
@@ -1898,6 +1898,13 @@ function mountJournalCountdown(signal: AbortSignal) {
         if (!snapshot?.sources?.length) return question.text;
         const prompt = question.promptText || question.text;
         return `${prompt}\nComplete code snippets:\n${snapshot.sources.join('\n\n')}`;
+    }
+
+    function shortAnswerInstruction(question) {
+        if (/\b(?:rearrange|reorder|unscramble)\b[\s\S]{0,100}\bsentences?\b/i.test(question.text) && question.text.includes('/')) {
+            return 'Question format: Sentence rearrangement.\nReturn only the complete grammatical sentence. Use every supplied fragment exactly once, including repeated words. Do not add, omit or replace words; capitalization and final sentence punctuation may change. No option label, explanation or Markdown.';
+        }
+        return 'Question format: Free response. Return only the exact value to enter in the JSON answer field, without an option label, explanation, or Markdown.';
     }
 
     async function readMcqSnippetSnapshot(question, runId) {
@@ -2518,7 +2525,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         if (verified !== true) {
             throw new Error('Answer verification is required. Restart the updated Browser Assistant backend.');
         }
-        if (question?.selectionType === 'single' && answerAgreement !== true) {
+        if ((question?.selectionType === 'single' || question?.type === 'short-answer') && answerAgreement !== true) {
             throw new Error('Independent answer agreement is required. No unconfirmed answer was displayed. Update the backend or review the complete question.');
         }
         if (question?.selectionType === 'multiple' && selectionSetVerified !== true) {
@@ -2572,7 +2579,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         const ordering = question.type === 'ordering';
         context.text = mcqTextWithFullSnippets(question, {sources}) + '\n'
             + (ordering ? 'Reorder ALL items. Return the complete permutation as a JSON array of 1-based item numbers.'
-                : question.type === 'short-answer' ? 'Free response: return only the exact value.'
+                : question.type === 'short-answer' ? shortAnswerInstruction(question)
                 : question.selectionType === 'multiple' ? 'Select ALL correct options.' : 'Select one answer.')
             + '\n' + question.options.map((option,index)=>`${ordering ? index + 1 : String.fromCharCode(65+index)}. ${option.text}`).join('\n');
         return context;

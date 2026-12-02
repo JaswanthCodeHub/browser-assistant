@@ -1,3 +1,9 @@
+# 2.9.49
+
+- Treat slash-delimited sentence rearrangements as typed answers in Text/Vision instead of requiring option letters.
+- Verify that every original fragment, including repeated words, appears exactly once and preserve fragment order internally; accept only cosmetic initial capitalization and final punctuation differences between independent solves.
+- Preserve sentence prompt lines, require agreement before displaying typed answers, and explain sentence-specific uncertainty without asking for nonexistent options.
+
 # 2.9.48
 
 - Retain inline deletion targets and full preformatted inputs when attaching complete pseudocode editor models to automated and manual MCQ requests.

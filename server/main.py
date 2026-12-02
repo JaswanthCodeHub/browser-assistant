@@ -32,7 +32,8 @@ from vision_images import (compress_image_base64, unique_image_blocks, collect_i
                            ordering_question, solve_sorted_list_merge_order, solve_stack_empty_order,
                            solve_stack_push_order, solve_stack_pop_order, solve_next_greater_element_order,
                            multiple_choice_question, solve_linked_stack_choices, cross_check_multiple_choice, stack_reasoning_guidance, pseudocode_reasoning_guidance,
-                           reading_response_constraints, free_response_question,
+                           reading_response_constraints, free_response_question, sentence_rearrangement_requested,
+                           sentence_rearrangement_question, SENTENCE_REARRANGEMENT_INSTRUCTION,
                            VisionRateLimitError, VisionUnconfirmedError, displayed_single_choices)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -201,7 +202,7 @@ async def lifespan(_app: FastAPI):
             client.close()
 
 
-app = FastAPI(title="Browser Assistant API", version="2.9.48", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="2.9.49", lifespan=lifespan)
 install_local_guards(app)
 
 @app.exception_handler(HTTPException)
@@ -1387,6 +1388,10 @@ async def solve_questions(content: PageContent):
     reading_constraints = (reading_response_constraints(trimmed_text)
                            if content.require_answer_agreement and not require_code else None)
     free_response = not require_code and free_response_question(trimmed_text)
+    sentence = None if require_code else sentence_rearrangement_question(trimmed_text)
+    if not require_code and sentence_rearrangement_requested(trimmed_text) and not sentence:
+        raise HTTPException(422, detail={'code': 'answer_unconfirmed',
+                                         'message': 'Include the complete slash-delimited sentence fragments before solving.'})
     if ordering:
         system_prompt = (
             'Arrange all steps in the order required by the problem. Check prerequisites and use each displayed '
@@ -1420,6 +1425,8 @@ async def solve_questions(content: PageContent):
             'Use no option label, explanation or Markdown in the answer field. '
             'If a required implementation convention is unspecified and changes the answer, return [].'
         )
+        if sentence:
+            system_prompt += SENTENCE_REARRANGEMENT_INSTRUCTION
     if require_code:
         system_prompt += '\n\n' + CODE_DESCRIPTION_PRIORITY
         if content.repair_attempt > 0:
@@ -1440,9 +1447,9 @@ async def solve_questions(content: PageContent):
     strict_code_review = require_code and (content.review_before_submit or not FAST_CODE_MODE or STRICT_REPAIR_REVIEW)
     samples = coding_samples(trimmed_text) if strict_code_review and language != 'web' else ()
     checkbox = multiple_choice is not None and not require_code
-    verify_answers = not require_code and (checkbox or content.verify_answer or content.require_answer_agreement or not FAST_SCAN_MODE)
+    verify_answers = not require_code and (checkbox or bool(sentence) or content.verify_answer or content.require_answer_agreement or not FAST_SCAN_MODE)
     strict_single_choice = not require_code and content.require_answer_agreement and bool(displayed_single_choices(trimmed_text))
-    strict_independent_model = strict_single_choice or (checkbox and bool(pseudocode_reasoning_guidance(trimmed_text)))
+    strict_independent_model = strict_single_choice or bool(sentence) or (checkbox and bool(pseudocode_reasoning_guidance(trimmed_text)))
     if checkbox:
         if not multiple_choice[1]:
             raise HTTPException(422, detail={'code': 'answer_unconfirmed',
@@ -1542,7 +1549,7 @@ async def solve_questions(content: PageContent):
                 cleaned, verified = await confirm_answers(cleaned, model_id)
                 return {"results": cleaned, "provider": f"groq ({model_id})" + (' [cross-checked]' if verified else ''),
                         "language": language, "answer_verified": verified,
-                        "answer_agreement": verified and (checkbox or content.require_answer_agreement),
+                        "answer_agreement": verified and (checkbox or bool(sentence) or content.require_answer_agreement),
                         "selection_set_verified": verified and checkbox,
                         "code_reviewed": strict_code_review and language != 'web'}
             else:
@@ -1585,7 +1592,7 @@ async def solve_questions(content: PageContent):
                 "results": cleaned,
                 "provider": f"ollama ({OLLAMA_MODEL})" + (' [cross-checked]' if verified else ''),
                 "answer_verified": verified,
-                "answer_agreement": verified and (checkbox or content.require_answer_agreement),
+                "answer_agreement": verified and (checkbox or bool(sentence) or content.require_answer_agreement),
                 "selection_set_verified": verified and checkbox,
                 "language": language,
                 "code_reviewed": strict_code_review and language != 'web',
@@ -1670,6 +1677,10 @@ async def _solve_vision(content: VisionContent):
     is_code_scan = content.practice_type == "code" or (content.practice_type == "auto" and bool(content.language))
     allow_overview = content.allow_overview and content.practice_type == 'auto' and not is_code_scan and not content.text.strip()
     checkbox_question = None if is_code_scan else multiple_choice_question(content.text)
+    sentence = None if is_code_scan else sentence_rearrangement_question(content.text)
+    if not is_code_scan and sentence_rearrangement_requested(content.text) and not sentence:
+        raise HTTPException(422, detail={'code': 'vision_unconfirmed',
+                                         'message': 'Include the complete slash-delimited sentence fragments before scanning.'})
     if ((checkbox_question is not None and not checkbox_question[1])
             or (content.require_answer_agreement and checkbox_question is None
                 and not displayed_single_choices(content.text) and not free_response_question(content.text))):
@@ -1811,6 +1822,14 @@ async def _solve_vision(content: VisionContent):
             system_prompt = build_vision_system_prompt(language, allow_overview=allow_overview)
             if not is_code_scan:
                 system_prompt += stack_reasoning_guidance(content.text) + pseudocode_reasoning_guidance(content.text)
+                if sentence:
+                    system_prompt = (
+                        'Read the typed sentence-rearrangement question and every supplied fragment from the context '
+                        'and images. This question has no selectable options. Return only a JSON array with one item '
+                        '{"type":"mcq","question":"the original question","reasoning":"brief grammar check",'
+                        '"answer":"the complete grammatical sentence"}. If required evidence is missing or uncertain, '
+                        'return [].' + SENTENCE_REARRANGEMENT_INSTRUCTION
+                    )
             if is_code_scan and language == 'web':
                 system_prompt = build_system_prompt('code', 'web') + (
                     '\nUse the attached screenshots and supplied context as the original problem. '
@@ -1828,8 +1847,9 @@ async def _solve_vision(content: VisionContent):
                     f"Text transcribed from the screenshot: {extracted_text or '[language supplied by caller]'}"
                 )
             if content.text.strip():
-                vision_prompt += ("\nSolve exactly the following question using the attached complete illustrations. "
-                                  "Use this ordered option list for the answer letter. The image may contain only the chart.\n"
+                vision_prompt += ("\nSolve exactly the following question using the attached complete evidence. "
+                                  + ("This is a typed sentence answer, with no selectable options. Return only the sentence in the answer field.\n"
+                                     if sentence else "Use the supplied answer format. For choices use this ordered option list. The image may contain only the illustration.\n")
                                   + content.text)
             if evidence:
                 vision_prompt += ('\nComplete evidence from ALL supplied images, with their original position mapping. '
@@ -1902,7 +1922,7 @@ async def _solve_vision(content: VisionContent):
                     "results": cleaned,
                     "provider": f"groq-vision ({vision_model})" + (' [cross-checked]' if has_mcq and not is_code_scan else ''),
                     "answer_verified": has_mcq and not is_code_scan,
-                    "answer_agreement": has_mcq and not is_code_scan and content.require_answer_agreement,
+                    "answer_agreement": has_mcq and not is_code_scan and (bool(sentence) or content.require_answer_agreement),
                     "selection_set_verified": checkbox_question is not None,
                     "code_reviewed": code_reviewed,
                     "language": language,
@@ -1932,7 +1952,8 @@ async def _solve_vision(content: VisionContent):
                 "retry_after_seconds": delay,
             },
         )
-    unconfirmed_message = ("The chart values and percentage could not be verified against the options."
+    unconfirmed_message = ("The sentence order could not be confirmed. Include every slash-delimited fragment clearly; no guessed sentence was returned."
+                           if sentence else "The chart values and percentage could not be verified against the options."
                            if comparison else
                            "Vision answer could not be confirmed. Include the complete question and every option in a clear image; no guessed answer was returned.")
     raise HTTPException(

@@ -548,7 +548,7 @@
                     const promptRegion = region.querySelector('#generic-question-wrapper-id');
                     const clone = (promptRegion || region).cloneNode(true);
                     clone.querySelectorAll('textarea,input,button,[role="button"],script,style,[role="timer"],[class*="SkipButtonContainer"],[class*="TimerText"],#next-button-container').forEach(node => node.remove());
-                    const prompt = textOf(clone);
+                    const prompt = readingText(clone);
                     if (prompt.length >= 15 && prompt.length <= 7000) return {
                         type: 'short-answer', text: prompt, options: [], input, submit, container: region, form: input.closest('form'),
                     };

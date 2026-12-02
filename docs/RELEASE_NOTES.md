@@ -1,3 +1,10 @@
+# Browser Assistant 2.9.49
+
+- Text and Vision scans recognize slash-delimited jumbled sentences with a textarea as sentence rearrangement. Prompts and visual verification request the complete typed sentence, with no invented option letter or option list.
+- Sentence candidates must use every supplied fragment exactly once, including duplicate words and complete multiword fragments. Independent solves must agree on the word order. Only initial capitalization and final sentence punctuation are cosmetic in this mode; ordinary exact-value and code-output comparisons retain their existing behavior.
+- Missing fragments, changed words and unresolved order disagreements remain unconfirmed with sentence-specific guidance. Manual scans display an answer without filling or submitting the practice field.
+- Synthetic Text/Vision browser checks passed on Chrome 158.0.8127.37 with mocked providers and screenshots. Backend checks cover duplicate/omitted/added words, inflection changes, fragment integrity and capitalization/punctuation variants. No live course submission was used for QA.
+
 # Browser Assistant 2.9.48
 
 - Pseudocode MCQ hydration now keeps inline values such as the deletion target `15` and complete tree inputs alongside the full editor model. Those values are also retained in question identity, preventing an old answer from targeting an otherwise similar question with a different input. Long prompt inputs are no longer silently cut at 12000 characters.
