@@ -1,3 +1,8 @@
+# Browser Assistant 2.9.46
+
+- Manual Text Scan and Vision Scan request strict agreement for detected single-choice questions. Answers are displayed only when verification and agreement flags are present and the exact option matches. Text uses a separate model; vision uses blind repeated visual checks with the configured model.
+- Preformatted question code is retained in manual requests even without Ace/Monaco editor snapshots. Uncertainty and disagreement produce an error rather than displaying an unconfirmed answer. These checks reduce unchecked answers but do not guarantee correctness.
+
 # Browser Assistant 2.9.45
 
 - CCBP classroom single-choice quizzes request strict agreement and pause before selecting anything when it is unavailable. Text confirmation uses another model; a disagreeing verifier cannot overrule the first answer through repeated identical guesses. Ordinary practice keeps its existing verification behavior.

@@ -1,3 +1,8 @@
+# 2.9.46
+
+- Apply strict single-choice answer agreement to manual Text Scan and Vision Scan, withholding answers when agreement is unavailable.
+- Preserve inline/preformatted question code during manual scans even when no editor model snapshot is present.
+
 # 2.9.45
 
 - Require strict option-bound agreement before classroom single-choice automation selects or submits; pause on uncertainty or an unavailable independent text model.

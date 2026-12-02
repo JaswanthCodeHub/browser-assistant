@@ -2429,7 +2429,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                 practice_type: context.question ? 'mcq' : practiceType,
                 language: context.question ? undefined : requestedLanguage,
                 verify_answer: true,
-                require_answer_agreement: context.question?.selectionType === 'multiple' || context.question?.type === 'short-answer',
+                require_answer_agreement: context.question?.selectionType === 'single' || context.question?.selectionType === 'multiple' || context.question?.type === 'short-answer',
                 allow_overview: !context.question && practiceType === 'auto' && !requestedLanguage,
             });
 
@@ -2448,7 +2448,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                 throw new Error('Vision returned an invalid answer format. Please scan a clear, complete question again.');
             }
             if (!Array.isArray(parsed) || !parsed.length) throw new Error('The complete question could not be read. No guessed answer was returned.');
-            assertVerifiedScanAnswers(parsed, data.answer_verified, context.question, data.selection_set_verified);
+            assertVerifiedScanAnswers(parsed, data.answer_verified, context.question, data.selection_set_verified, data.answer_agreement);
             if (parsed.some(item => item?.type === 'code') && data.code_reviewed !== true) {
                 throw new Error('The code has not passed review against the screenshot.');
             }
@@ -2472,13 +2472,16 @@ function mountJournalCountdown(signal: AbortSignal) {
         }
     }
 
-    function assertVerifiedScanAnswers(results, verified, question, selectionSetVerified = false) {
+    function assertVerifiedScanAnswers(results, verified, question, selectionSetVerified = false, answerAgreement = false) {
         if (question && (!Array.isArray(results) || results.length !== 1 || results[0]?.type !== 'mcq')) {
             throw new Error('Expected one verified answer for the current question.');
         }
         if (!Array.isArray(results) || !results.some(item => item?.type === 'mcq')) return;
         if (verified !== true) {
             throw new Error('Answer verification is required. Restart the updated Browser Assistant backend.');
+        }
+        if (question?.selectionType === 'single' && answerAgreement !== true) {
+            throw new Error('Independent answer agreement is required. No unconfirmed answer was displayed. Update the backend or review the complete question.');
         }
         if (question?.selectionType === 'multiple' && selectionSetVerified !== true) {
             throw new Error('The complete checkbox answer could not be verified.');
@@ -2529,7 +2532,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         }
         const question = context.question;
         const ordering = question.type === 'ordering';
-        context.text = `${question.identityText || question.text}\n${sources.length ? 'Complete code snippets:\n' + sources.join('\n\n') + '\n' : ''}`
+        context.text = `${sources.length ? question.identityText || question.text : question.text}\n${sources.length ? 'Complete code snippets:\n' + sources.join('\n\n') + '\n' : ''}`
             + (ordering ? 'Reorder ALL items. Return the complete permutation as a JSON array of 1-based item numbers.'
                 : question.type === 'short-answer' ? 'Free response: return only the exact value.'
                 : question.selectionType === 'multiple' ? 'Select ALL correct options.' : 'Select one answer.')
@@ -2592,13 +2595,13 @@ function mountJournalCountdown(signal: AbortSignal) {
                     image:snapshot.images[0], images:snapshot.images.slice(1),
                     text:context.text,
                     url:location.href, practice_type:'mcq', verify_answer:true,
-                    require_answer_agreement: question.selectionType === 'multiple' || question.type === 'short-answer',
+                    require_answer_agreement: question.selectionType === 'single' || question.selectionType === 'multiple' || question.type === 'short-answer',
                 });
             } else {
                 res = await apiRequest('/solve', 'POST', {
                     text: question ? context.text : extractSmartText(), url: context.url,
                     practice_type: question ? 'mcq' : practiceType, verify_answer: Boolean(question) || practiceType !== 'code',
-                    require_answer_agreement: question?.selectionType === 'multiple' || question?.type === 'short-answer',
+                    require_answer_agreement: question?.selectionType === 'single' || question?.selectionType === 'multiple' || question?.type === 'short-answer',
                     review_before_submit: !question && practiceType === 'code',
                 });
             }
@@ -2636,7 +2639,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                     parsed = [{ type: "mcq", question: "Result", reasoning: "", answer: raw.substring(0, 200) }];
                 }
             }
-            assertVerifiedScanAnswers(parsed, data.answer_verified, question, data.selection_set_verified);
+            assertVerifiedScanAnswers(parsed, data.answer_verified, question, data.selection_set_verified, data.answer_agreement);
             displayResults(parsed, data.provider);
         } catch (error) {
             if (timeoutId) clearTimeout(timeoutId);
