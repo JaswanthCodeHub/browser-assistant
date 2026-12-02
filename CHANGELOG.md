@@ -1,3 +1,9 @@
+# 2.9.45
+
+- Require strict option-bound agreement before classroom single-choice automation selects or submits; pause on uncertainty or an unavailable independent text model.
+- Hydrate full classroom code snippets and preserve code indentation and multiline option text instead of relying on editor viewport fragments.
+- Reject conflicting option letters/text in visual checks and preserve specialized chart calculations. Agreement reduces unchecked submissions but does not guarantee a perfect score.
+
 # 2.9.44
 
 - Ignore Python placeholder comments when comparing function signatures, preserving literal defaults and parameter checks.

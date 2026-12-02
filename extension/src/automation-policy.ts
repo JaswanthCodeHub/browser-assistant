@@ -113,7 +113,7 @@
                     renderer.replaceWith(doc.createTextNode(` ${JSON.stringify(cells).replace(/"/g, '')} `));
                 }
             };
-            const textOf = (element) => {
+            const textOf = (element, preserveCode = false) => {
                 if (!element) return '';
                 const clone = element.cloneNode(true);
                 preserveMatrices(clone);
@@ -122,8 +122,15 @@
                     const source = typeof browserAssistantCachedMcqSnippet === 'function'
                         ? browserAssistantCachedMcqSnippet(editors[index]) : undefined;
                     if (typeof source === 'string') block.textContent = '\n' + source + '\n';
+                    else if (preserveCode) {
+                        const lines = [...editors[index].querySelectorAll('.ace_line,.view-line,.CodeMirror-line')];
+                        if (lines.length) block.textContent = '\n' + lines.map(line => line.textContent || '').join('\n') + '\n';
+                    }
                 });
                 clone.querySelectorAll('.ace_gutter,.line-numbers,.line-numbers-rows,.linenumber,.margin-view-overlays,script,style').forEach(node => node.remove());
+                if (preserveCode && element.querySelector('pre,code,.ace_editor,.CodeMirror,.monaco-editor')) {
+                    return (clone.textContent || '').trim();
+                }
                 return (clone.textContent || '').replace(/\s+/g, ' ').trim();
             };
             const optionIdentity = element => {
@@ -370,10 +377,10 @@
                         || input?.closest('label')
                         || (control.matches('label') ? control : null);
                     const optionControl = label && input ? label : control;
-                    const optionText = textOf(label) || textOf(control) || control.getAttribute('aria-label') || control.getAttribute('value') || '';
+                    const optionText = textOf(label, true) || textOf(control, true) || control.getAttribute('aria-label') || control.getAttribute('value') || '';
                     return {
                         index, input, control: optionControl, node: label || control,
-                        text: optionText.replace(/\s+/g, ' ').trim(),
+                        text: optionText.trim(),
                         identityText: optionIdentity(label || control) || optionText.replace(/\s+/g, ' ').trim(),
                         isSelected: () => Boolean(input?.checked || optionControl.getAttribute('aria-checked') === 'true'),
                     };

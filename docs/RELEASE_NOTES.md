@@ -1,3 +1,10 @@
+# Browser Assistant 2.9.45
+
+- CCBP classroom single-choice quizzes request strict agreement and pause before selecting anything when it is unavailable. Text confirmation uses another model; a disagreeing verifier cannot overrule the first answer through repeated identical guesses. Ordinary practice keeps its existing verification behavior.
+- Classroom code MCQs now hydrate and recheck full editor models. Question and option code retains line breaks/indentation, and backend option parsing accepts complete multiline bodies with sequential labels.
+- Visual single-choice confirmation binds answers to the displayed options. Existing diagram readability, checkbox, ordering and chart arithmetic checks remain in place.
+- The results-only screenshot cannot identify the three incorrect answers. These safeguards address reproduced pipeline gaps; model agreement is not proof of correctness or a 5/5 guarantee. Review questions paused for disagreement.
+
 # Browser Assistant 2.9.44
 
 - Coding automation no longer mistakes Python placeholder comments for required function signatures.

@@ -500,8 +500,10 @@ function mountJournalCountdown(signal: AbortSignal) {
             ]) };
         }
         if (question.type !== 'short-answer' && question.options.length < 2) return null;
-        return { ...question, text: normalizeAutomationText(question.text), options: question.options.map((option, index) => ({
-            ...option, index, text: normalizeAutomationText(option.text),
+        // Keep snippet line breaks/indentation in the model input. Identity
+        // comparison and signatures normalize presentation whitespace separately.
+        return { ...question, text: question.text.trim(), options: question.options.map((option, index) => ({
+            ...option, index, text: option.text.trim(),
         })), signature: questionSignature(question.identityText || question.text, question.options)
             + (window.BrowserAssistantQuestionVisuals?.nodes(question).length ? `|visual:${window.BrowserAssistantQuestionVisuals.fingerprint(question)}` : '') };
     }
@@ -1320,6 +1322,11 @@ function mountJournalCountdown(signal: AbortSignal) {
             stopAutomation('UNAUTHORIZED');
             return false;
         }
+        if (initial.target.id === 'ccbp-learning-practice' && isClassQuizRoute(location.pathname)) {
+            automation.error = `${reason} Classroom quiz paused for review; no unconfirmed answer was submitted.`;
+            stopAutomation('PAUSED');
+            return false;
+        }
         const fresh = getAuthorizedQuestion(initial);
         const sameQuestion = fresh?.signature === question.signature && hasSameQuestionOptions(question, fresh);
         const practice = initial.target.id === 'ccbp-learning-practice'
@@ -1682,6 +1689,8 @@ function mountJournalCountdown(signal: AbortSignal) {
                 break;
             }
             automation.state = 'SOLVING'; updateAutomationUI();
+            const requireClassQuizAgreement = location.origin === 'https://learning.ccbp.in'
+                && question.selectionType === 'single' && isClassQuizRoute(location.pathname);
             let response;
             try {
                 let requestText = question.text;
@@ -1693,7 +1702,8 @@ function mountJournalCountdown(signal: AbortSignal) {
                         throw new Error(`Drag-and-drop needs backend 2.9.10 or newer. Backend ${backendVersion} is running. Restart it, then start automation again.`);
                     }
                 }
-                if (location.origin === 'https://learning.ccbp.in' && /^\/primitive-coding(?:-review)?\/practice\//.test(location.pathname)
+                if (location.origin === 'https://learning.ccbp.in'
+                    && (/^\/primitive-coding(?:-review)?\/practice\//.test(location.pathname) || isClassQuizRoute(location.pathname))
                     && document.querySelector('.ace_editor,.monaco-editor,.CodeMirror')) {
                     const snapshot = await readMcqSnippetSnapshot(question, runId);
                     if (!snapshot?.ok) throw new Error(snapshot?.error || 'Full code snippet could not be read.');
@@ -1711,7 +1721,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                     text: `${requestText}\nQuestion format: ${question.type === 'short-answer' ? 'Free response. Return only the exact value to enter in the JSON answer field, without an option label, explanation, or Markdown.' : question.selectionType === 'multiple' ? 'select all that apply; return every correct option as "Option A: ...; Option B: ...".' : 'select one answer.'}\n${question.options.map((option, index) => `${String.fromCharCode(65 + index)}. ${option.text}`).join('\n')}`,
                     ...(question.type === 'ordering' ? { text: `${requestText}\nReorder ALL items. Return the complete permutation as a JSON array of 1-based item numbers in the answer field (example: [2,1,3]). Check every item appears exactly once.\n${question.options.map((option, index) => `${index + 1}. ${option.text}`).join('\n')}` } : {}),
                     url: window.location.href, practice_type: 'mcq', verify_answer: true,
-                    require_answer_agreement: question.selectionType === 'multiple' || question.type === 'short-answer',
+                    require_answer_agreement: requireClassQuizAgreement || question.selectionType === 'multiple' || question.type === 'short-answer',
                 };
                 const visuals = window.BrowserAssistantQuestionVisuals;
                 if (visuals?.nodes(question).length) {
@@ -1744,6 +1754,10 @@ function mountJournalCountdown(signal: AbortSignal) {
             automation.error = ''; automation.state = 'SOLVING'; updateAutomationUI();
             if (response.data?.answer_verified !== true) {
                 automation.error = 'Answer verification is required. Restart the updated Browser Assistant backend.';
+                stopAutomation('PAUSED'); break;
+            }
+            if (requireClassQuizAgreement && response.data?.answer_agreement !== true) {
+                automation.error = 'Classroom quiz answers require independent agreement before selection. Update the backend or review this question manually.';
                 stopAutomation('PAUSED'); break;
             }
             if (question.selectionType === 'multiple' && response.data.selection_set_verified !== true) {

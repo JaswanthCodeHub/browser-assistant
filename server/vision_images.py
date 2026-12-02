@@ -424,17 +424,26 @@ def rref_pivot_count(matrix):
 
 
 def parse_labeled_choices(option_text):
+    """Read sequential option labels without dropping multiline option bodies."""
     lines = ('A.' + option_text).splitlines()
-    if not 2 <= len(lines) <= 26:
-        return {}
     choices = {}
-    for index, line in enumerate(lines):
-        letter = chr(ord('A') + index)
-        option = re.fullmatch(rf'{letter}\.\s*(\S.*)', line)
-        if not option:
+    current = None
+    for line in lines:
+        # A label-like line must be the next uppercase label, never a
+        # duplicate, gap or lowercase option hidden in a preceding body.
+        option = re.fullmatch(r'([A-Za-z])\.[ \t]*(.*)', line)
+        if option:
+            letter, body = option.groups()
+            if (len(choices) >= 26 or letter != chr(ord('A') + len(choices))
+                    or not body or body.isspace()):
+                return {}
+            choices[letter] = body
+            current = letter
+        elif current is not None:
+            choices[current] += '\n' + line
+        else:
             return {}
-        choices[letter] = option[1]
-    return choices
+    return choices if len(choices) >= 2 else {}
 
 
 def solve_matrix_choice(text):
@@ -704,7 +713,7 @@ def bind_displayed_choice(value, choices, *, matrix_math):
     def key(text):
         return normalize_checked_answer(text, matrix_math=matrix_math)
 
-    labeled = re.fullmatch(r'(?:Option\s+)?([A-Z])\s*[:.)]\s*(\S.*)', answer, re.I)
+    labeled = re.fullmatch(r'(?:Option\s+)?([A-Z])\s*[:.)]\s*(\S.*)', answer, re.I | re.S)
     if labeled:
         letter, body = labeled[1].upper(), labeled[2]
         return letter if letter in choices and key(choices[letter]) == key(body) else None
@@ -871,6 +880,8 @@ async def cross_check_text_answers(messages, results, complete, *, question_text
         return keys if all(keys) else None
 
     first = answer_key(items)
+    if require_agreement and choices and first is None:
+        raise VisionUnconfirmedError('The proposed quiz answer does not match one complete displayed option.')
     previous = None
     for attempt in range(2):
         if step_count:
@@ -894,6 +905,8 @@ async def cross_check_text_answers(messages, results, complete, *, question_text
                 current = answer_key(verified)
         except ValueError:
             current = None
+        if require_agreement and choices and current is not None and current != first:
+            raise VisionUnconfirmedError('The independent solves disagreed on the quiz answer. Review this question before submitting.')
         if current is not None and (current == first or current == previous):
             if step_count:
                 if current != first:
@@ -933,7 +946,7 @@ async def cross_check_text_answers(messages, results, complete, *, question_text
                                  else 'The independent solves could not agree on the displayed answer.')
 
 
-async def cross_check_visual_answers(messages, results, model, complete, comparison=None, *, require_agreement=False):
+async def cross_check_visual_answers(messages, results, model, complete, comparison=None, *, require_agreement=False, question_text=''):
     """Solve again from the original evidence without exposing proposed answers.
 
     Agreement is an additional check, not a guarantee of factual correctness.
@@ -947,13 +960,19 @@ async def cross_check_visual_answers(messages, results, model, complete, compari
     if comparison and len(items) != 1:
         raise VisionUnconfirmedError('Expected one chart comparison for the supplied options.')
     matrix_math = matrix_question(messages)
+    choices = displayed_single_choices(question_text) if len(items) == 1 and not comparison else {}
 
     def agreement_key(entries):
         if comparison:
             return resolve_relative_percentage(entries[0], comparison)
+        if choices:
+            return bind_displayed_choice(entries[0].get('answer'), choices, matrix_math=matrix_math)
         return tuple(normalize_checked_answer(entry.get('answer'), matrix_math=matrix_math) for entry in entries)
 
     def agreed_result():
+        if choices:
+            items[0]['answer'] = f'Option {first}: {choices[first]}'
+            return json.dumps(items, ensure_ascii=False)
         return json.dumps(items, ensure_ascii=False) if comparison else results
 
     instruction = (
@@ -985,7 +1004,7 @@ async def cross_check_visual_answers(messages, results, model, complete, compari
         first = agreement_key(items)
     except ValueError:
         first = None
-    if not comparison and (not first or not all(first)):
+    if not comparison and (not first or (not choices and not all(first))):
         raise VisionUnconfirmedError('The initial visual solve did not provide every answer.')
     raw = await complete(check_messages, model)
     try:
@@ -1010,10 +1029,16 @@ async def cross_check_visual_answers(messages, results, model, complete, compari
         third = agreement_key(checked_items)
     except ValueError as exc:
         raise VisionUnconfirmedError(str(exc)) from exc
+    if third is None:
+        raise VisionUnconfirmedError('The final visual solve did not match a displayed option.')
     if third == first:
         return agreed_result()
     if third != second:
         raise VisionUnconfirmedError('Two visual solves could not agree on the exact answers.')
+    if choices:
+        items[0]['answer'] = f'Option {third}: {choices[third]}'
+        items[0].pop('reasoning', None)
+        return json.dumps(items, ensure_ascii=False)
     if comparison:
         items[0].update({key: checked_items[0][key] for key in ('answer', 'reasoning', 'comparison')})
         return agreed_result()

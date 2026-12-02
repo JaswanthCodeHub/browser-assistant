@@ -33,7 +33,7 @@ from vision_images import (compress_image_base64, unique_image_blocks, collect_i
                            solve_stack_push_order, solve_stack_pop_order, solve_next_greater_element_order,
                            multiple_choice_question, solve_linked_stack_choices, cross_check_multiple_choice, stack_reasoning_guidance,
                            reading_response_constraints, free_response_question,
-                           VisionRateLimitError, VisionUnconfirmedError)
+                           VisionRateLimitError, VisionUnconfirmedError, displayed_single_choices)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("browser-assistant")
@@ -201,7 +201,7 @@ async def lifespan(_app: FastAPI):
             client.close()
 
 
-app = FastAPI(title="Browser Assistant API", version="2.9.44", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="2.9.45", lifespan=lifespan)
 install_local_guards(app)
 
 @app.exception_handler(HTTPException)
@@ -1441,6 +1441,7 @@ async def solve_questions(content: PageContent):
     samples = coding_samples(trimmed_text) if strict_code_review and language != 'web' else ()
     checkbox = multiple_choice is not None and not require_code
     verify_answers = not require_code and (checkbox or content.verify_answer or content.require_answer_agreement or not FAST_SCAN_MODE)
+    strict_single_choice = not require_code and content.require_answer_agreement and bool(displayed_single_choices(trimmed_text))
     if checkbox:
         if not multiple_choice[1]:
             raise HTTPException(422, detail={'code': 'answer_unconfirmed',
@@ -1479,13 +1480,21 @@ async def solve_questions(content: PageContent):
 
         async def independent_solve(prompt_messages):
             if source_model is None:
+                if strict_single_choice:
+                    if not TEXT_MODELS:
+                        raise VisionUnconfirmedError('An independent model was unavailable to confirm this quiz answer.')
+                    return await try_groq(prompt_messages, model=TEXT_MODELS[0], temperature=0.0)
                 return await try_ollama(prompt_messages, temperature=0.0)
             alternate = next((model for model in TEXT_MODELS if model != source_model), None)
             if alternate:
                 try:
                     return await try_groq(prompt_messages, model=alternate, temperature=0.0)
                 except Exception:
+                    if strict_single_choice:
+                        raise
                     logger.info("Alternate text verifier unavailable. Trying a fresh pass on %s.", source_model)
+            if strict_single_choice:
+                raise VisionUnconfirmedError('An independent model was unavailable to confirm this quiz answer.')
             return await try_groq(prompt_messages, model=source_model, temperature=0.0)
 
         try:
@@ -1661,10 +1670,11 @@ async def _solve_vision(content: VisionContent):
     allow_overview = content.allow_overview and content.practice_type == 'auto' and not is_code_scan and not content.text.strip()
     checkbox_question = None if is_code_scan else multiple_choice_question(content.text)
     if ((checkbox_question is not None and not checkbox_question[1])
-            or (content.require_answer_agreement and checkbox_question is None and not free_response_question(content.text))):
+            or (content.require_answer_agreement and checkbox_question is None
+                and not displayed_single_choices(content.text) and not free_response_question(content.text))):
         raise HTTPException(422, detail={'code': 'vision_unconfirmed',
-                                         'message': 'Every displayed checkbox option is required for verification.'})
-    if not is_code_scan and checkbox_question is None and content.practice_type in {'auto', 'mcq', 'math', 'aptitude'}:
+                                         'message': 'The complete question and every displayed option are required for verification.'})
+    if not is_code_scan and checkbox_question is None and not content.require_answer_agreement and content.practice_type in {'auto', 'mcq', 'math', 'aptitude'}:
         local_result = local_choice_result(content.text, content.language or CODE_DEFAULT_LANGUAGE)
         if local_result is not None:
             return local_result
@@ -1884,12 +1894,14 @@ async def _solve_vision(content: VisionContent):
                 elif has_mcq and not is_code_scan:
                     cleaned = await cross_check_visual_answers(
                         solution_messages, cleaned, vision_model, vision_verifier, comparison,
-                        require_agreement=content.verify_answer,
+                        require_agreement=content.verify_answer or content.require_answer_agreement,
+                        question_text=content.text,
                     )
                 return {
                     "results": cleaned,
                     "provider": f"groq-vision ({vision_model})" + (' [cross-checked]' if has_mcq and not is_code_scan else ''),
                     "answer_verified": has_mcq and not is_code_scan,
+                    "answer_agreement": has_mcq and not is_code_scan and content.require_answer_agreement,
                     "selection_set_verified": checkbox_question is not None,
                     "code_reviewed": code_reviewed,
                     "language": language,
