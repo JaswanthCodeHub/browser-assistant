@@ -31,6 +31,7 @@ function setup({changed=false,raw=false,code=false,mismatch=false,agreement=true
                 results:raw?'Option B: 2800':JSON.stringify([{type:'mcq',answer}])}};},
         displayResults:(...args)=>displayed.push(args),showError:error=>errors.push(error),clearTimeout(){},
     });
+    vm.runInContext(content.slice(content.indexOf('    function mcqTextWithFullSnippets('),content.indexOf('    async function readMcqSnippetSnapshot(')),ctx);
     vm.runInContext(content.slice(content.indexOf('    function answerIndexesFromResult('),content.indexOf('    function updateAutomationUI(')),ctx);
     vm.runInContext(content.slice(content.indexOf('    async function visionScan('),content.indexOf('    // ── Page text scan')),ctx);
     vm.runInContext(content.slice(content.indexOf('    async function scanPage('),content.indexOf('    // ── Helpers')),ctx);
@@ -95,4 +96,20 @@ test('manual scan context retains inline/pre code when identity omits the snippe
     await h.ctx.scanPage();
     assert.equal(h.displayed.length,1);
     assert.match(h.requests[0].body.text,/INLINE_CODE_SENTINEL/);
+});
+
+test('manual scans keep inline inputs when a full editor snapshot is also attached',async()=>{
+    const h=setup({inlineCode:true,code:true,illustrated:false});
+    await h.ctx.scanPage();
+    assert.equal(h.errors.length,0);assert.equal(h.displayed.length,1);
+    assert.match(h.requests[0].body.text,/INLINE_CODE_SENTINEL/);
+    assert.match(h.requests[0].body.text,/Complete code snippets:[\s\S]*FULL_SQL_TAIL/);
+});
+
+test('without a complete replacement snapshot the original question context is retained',()=>{
+    const h=setup();
+    const question={text:'What is printed?\nprint("ORIGINAL_SOURCE")',promptText:'What is printed?'};
+    assert.equal(h.ctx.mcqTextWithFullSnippets(question,{sources:[]}),question.text);
+    assert.equal(h.ctx.mcqTextWithFullSnippets(question,{sources:['print("FULL_SOURCE")']}),
+        'What is printed?\nComplete code snippets:\nprint("FULL_SOURCE")');
 });

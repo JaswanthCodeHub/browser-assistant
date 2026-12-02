@@ -446,12 +446,22 @@
                 } else {
                     questionText = [text.trim(), ...snippets.map(codeText)].join('\n');
                 }
-                questionText = questionText.slice(0, 12000);
                 const identityRegion = promptRegion?.cloneNode(true);
-                identityRegion?.querySelectorAll('pre,code,.ace_editor,.CodeMirror,.monaco-editor,button,input,textarea,script,style').forEach(node => node.remove());
+                // Inline values and preformatted inputs belong to the question.
+                // Exclude only virtualized editor rows from identity; their full
+                // models are read and rechecked separately before any selection.
+                identityRegion?.querySelectorAll('.ace_editor,.CodeMirror,.monaco-editor,button,input,textarea,script,style').forEach(node => node.remove());
+                if (identityRegion) {
+                    preserveMatrices(identityRegion);
+                    for (const block of identityRegion.querySelectorAll('pre')) {
+                        block.textContent = '\n' + codeText(block) + '\n';
+                    }
+                }
+                const promptText = identityRegion ? textOf(identityRegion, true)
+                    : [text.trim(), ...snippets.filter(node => !node.matches('.ace_editor,.CodeMirror,.monaco-editor')).map(codeText)].join('\n');
                 const identityText = identityRegion ? textOf(identityRegion) : text.trim();
                 radioCandidates.push({
-                    text: questionText, identityText: identityText || text.trim(), options, visualRegion: sourceRegion,
+                    text: questionText, promptText, identityText: identityText || text.trim(), options, visualRegion: sourceRegion,
                     selectionType: group[0].matches('input[type="checkbox"],[role="checkbox"]') ? 'multiple' : 'single',
                     form: container.matches('form') ? container : container.closest('form'), container: optionScope,
                 });

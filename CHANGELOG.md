@@ -1,3 +1,9 @@
+# 2.9.48
+
+- Retain inline deletion targets and full preformatted inputs when attaching complete pseudocode editor models to automated and manual MCQ requests.
+- Include those inputs in question identity, and require independent agreement for single-choice code/complexity practice before selecting an answer.
+- Guide code verification using the actual implementation, height versus node-count complexity, and successor/predecessor behavior. Conflicting checkbox code solves remain unconfirmed.
+
 # 2.9.47
 
 - Open external Node.js IDE exercises, inspect the actual single JavaScript target file and include its complete current source in generation instead of assuming app.js or Express.

@@ -1719,6 +1719,10 @@ function mountJournalCountdown(signal: AbortSignal) {
             automation.state = 'SOLVING'; updateAutomationUI();
             const requireClassQuizAgreement = location.origin === 'https://learning.ccbp.in'
                 && question.selectionType === 'single' && isClassQuizRoute(location.pathname);
+            const requireCodeQuestionAgreement = location.origin === 'https://learning.ccbp.in'
+                && question.selectionType === 'single'
+                && (Boolean(document.querySelector('.ace_editor,.monaco-editor,.CodeMirror'))
+                    || /\b(?:pseudo[\s-]*code|time complexity|space complexity)\b/i.test(question.text));
             let response;
             try {
                 let requestText = question.text;
@@ -1743,13 +1747,13 @@ function mountJournalCountdown(signal: AbortSignal) {
                     question = fresh;
                     automation.currentSignature = question.signature;
                     question.codeSnapshot = JSON.stringify(snapshot.editorSources || snapshot.sources);
-                    if (snapshot.sources.length) requestText = `${question.identityText || question.text}\nComplete code snippets:\n${snapshot.sources.join('\n\n')}`;
+                    requestText = mcqTextWithFullSnippets(question, snapshot);
                 }
                 const requestBody = {
                     text: `${requestText}\nQuestion format: ${question.type === 'short-answer' ? 'Free response. Return only the exact value to enter in the JSON answer field, without an option label, explanation, or Markdown.' : question.selectionType === 'multiple' ? 'select all that apply; return every correct option as "Option A: ...; Option B: ...".' : 'select one answer.'}\n${question.options.map((option, index) => `${String.fromCharCode(65 + index)}. ${option.text}`).join('\n')}`,
                     ...(question.type === 'ordering' ? { text: `${requestText}\nReorder ALL items. Return the complete permutation as a JSON array of 1-based item numbers in the answer field (example: [2,1,3]). Check every item appears exactly once.\n${question.options.map((option, index) => `${index + 1}. ${option.text}`).join('\n')}` } : {}),
                     url: window.location.href, practice_type: 'mcq', verify_answer: true,
-                    require_answer_agreement: requireClassQuizAgreement || question.selectionType === 'multiple' || question.type === 'short-answer',
+                    require_answer_agreement: requireClassQuizAgreement || requireCodeQuestionAgreement || question.selectionType === 'multiple' || question.type === 'short-answer',
                 };
                 const visuals = window.BrowserAssistantQuestionVisuals;
                 if (visuals?.nodes(question).length) {
@@ -1784,8 +1788,8 @@ function mountJournalCountdown(signal: AbortSignal) {
                 automation.error = 'Answer verification is required. Restart the updated Browser Assistant backend.';
                 stopAutomation('PAUSED'); break;
             }
-            if (requireClassQuizAgreement && response.data?.answer_agreement !== true) {
-                automation.error = 'Classroom quiz answers require independent agreement before selection. Update the backend or review this question manually.';
+            if ((requireClassQuizAgreement || requireCodeQuestionAgreement) && response.data?.answer_agreement !== true) {
+                automation.error = `${requireClassQuizAgreement ? 'Classroom quiz' : 'Code question'} answers require independent agreement before selection. Update the backend or review this question manually.`;
                 stopAutomation('PAUSED'); break;
             }
             if (question.selectionType === 'multiple' && response.data.selection_set_verified !== true) {
@@ -1888,6 +1892,12 @@ function mountJournalCountdown(signal: AbortSignal) {
             if (ready.submitted) continue;
             if (!(await submitPracticeAnswer(question, ready.button, runId, currentAdapter))) break;
         }
+    }
+
+    function mcqTextWithFullSnippets(question, snapshot) {
+        if (!snapshot?.sources?.length) return question.text;
+        const prompt = question.promptText || question.text;
+        return `${prompt}\nComplete code snippets:\n${snapshot.sources.join('\n\n')}`;
     }
 
     async function readMcqSnippetSnapshot(question, runId) {
@@ -2560,7 +2570,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         }
         const question = context.question;
         const ordering = question.type === 'ordering';
-        context.text = `${sources.length ? question.identityText || question.text : question.text}\n${sources.length ? 'Complete code snippets:\n' + sources.join('\n\n') + '\n' : ''}`
+        context.text = mcqTextWithFullSnippets(question, {sources}) + '\n'
             + (ordering ? 'Reorder ALL items. Return the complete permutation as a JSON array of 1-based item numbers.'
                 : question.type === 'short-answer' ? 'Free response: return only the exact value.'
                 : question.selectionType === 'multiple' ? 'Select ALL correct options.' : 'Select one answer.')

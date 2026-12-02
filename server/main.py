@@ -31,7 +31,7 @@ from vision_images import (compress_image_base64, unique_image_blocks, collect_i
                            solve_relu_parallel_choice,
                            ordering_question, solve_sorted_list_merge_order, solve_stack_empty_order,
                            solve_stack_push_order, solve_stack_pop_order, solve_next_greater_element_order,
-                           multiple_choice_question, solve_linked_stack_choices, cross_check_multiple_choice, stack_reasoning_guidance,
+                           multiple_choice_question, solve_linked_stack_choices, cross_check_multiple_choice, stack_reasoning_guidance, pseudocode_reasoning_guidance,
                            reading_response_constraints, free_response_question,
                            VisionRateLimitError, VisionUnconfirmedError, displayed_single_choices)
 
@@ -201,7 +201,7 @@ async def lifespan(_app: FastAPI):
             client.close()
 
 
-app = FastAPI(title="Browser Assistant API", version="2.9.47", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="2.9.48", lifespan=lifespan)
 install_local_guards(app)
 
 @app.exception_handler(HTTPException)
@@ -1425,7 +1425,7 @@ async def solve_questions(content: PageContent):
         if content.repair_attempt > 0:
             system_prompt += '\n\n' + CODE_REPAIR_INSTRUCTIONS
     else:
-        system_prompt += stack_reasoning_guidance(trimmed_text)
+        system_prompt += stack_reasoning_guidance(trimmed_text) + pseudocode_reasoning_guidance(trimmed_text)
     prompt_language = language if content.practice_type != 'mcq' or content.language else None
     user_prompt = build_user_prompt(trimmed_text, content.url, prompt_language)
     user_prompt += starter_interface_instructions(content.starter_code, language)
@@ -1442,6 +1442,7 @@ async def solve_questions(content: PageContent):
     checkbox = multiple_choice is not None and not require_code
     verify_answers = not require_code and (checkbox or content.verify_answer or content.require_answer_agreement or not FAST_SCAN_MODE)
     strict_single_choice = not require_code and content.require_answer_agreement and bool(displayed_single_choices(trimmed_text))
+    strict_independent_model = strict_single_choice or (checkbox and bool(pseudocode_reasoning_guidance(trimmed_text)))
     if checkbox:
         if not multiple_choice[1]:
             raise HTTPException(422, detail={'code': 'answer_unconfirmed',
@@ -1480,7 +1481,7 @@ async def solve_questions(content: PageContent):
 
         async def independent_solve(prompt_messages):
             if source_model is None:
-                if strict_single_choice:
+                if strict_independent_model:
                     if not TEXT_MODELS:
                         raise VisionUnconfirmedError('An independent model was unavailable to confirm this quiz answer.')
                     return await try_groq(prompt_messages, model=TEXT_MODELS[0], temperature=0.0)
@@ -1490,10 +1491,10 @@ async def solve_questions(content: PageContent):
                 try:
                     return await try_groq(prompt_messages, model=alternate, temperature=0.0)
                 except Exception:
-                    if strict_single_choice:
+                    if strict_independent_model:
                         raise
                     logger.info("Alternate text verifier unavailable. Trying a fresh pass on %s.", source_model)
-            if strict_single_choice:
+            if strict_independent_model:
                 raise VisionUnconfirmedError('An independent model was unavailable to confirm this quiz answer.')
             return await try_groq(prompt_messages, model=source_model, temperature=0.0)
 
@@ -1809,7 +1810,7 @@ async def _solve_vision(content: VisionContent):
             logger.info(f"Locked requested code language to {language}")
             system_prompt = build_vision_system_prompt(language, allow_overview=allow_overview)
             if not is_code_scan:
-                system_prompt += stack_reasoning_guidance(content.text)
+                system_prompt += stack_reasoning_guidance(content.text) + pseudocode_reasoning_guidance(content.text)
             if is_code_scan and language == 'web':
                 system_prompt = build_system_prompt('code', 'web') + (
                     '\nUse the attached screenshots and supplied context as the original problem. '

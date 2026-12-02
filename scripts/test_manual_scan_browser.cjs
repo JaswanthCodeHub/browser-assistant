@@ -70,6 +70,7 @@ test('manual Text and Vision agreement gates in real Chromium', {timeout: 60_000
                 await page.addScriptTag({content: [
                     section('    function normalizeAutomationText(', '    const AUTO_RESUME_KEY'),
                     section('    function answerIndexesFromResult(', '    function updateAutomationUI('),
+                    section('    function mcqTextWithFullSnippets(', '    async function readMcqSnippetSnapshot('),
                     section('    async function visionScan(', '    // ── Page text scan'),
                     section('    async function scanPage(', '    // ── Helpers'),
                 ].join('\n')});

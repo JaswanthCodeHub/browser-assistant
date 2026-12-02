@@ -1,3 +1,10 @@
+# Browser Assistant 2.9.48
+
+- Pseudocode MCQ hydration now keeps inline values such as the deletion target `15` and complete tree inputs alongside the full editor model. Those values are also retained in question identity, preventing an old answer from targeting an otherwise similar question with a different input. Long prompt inputs are no longer silently cut at 12000 characters.
+- Single-choice code and complexity practice/review questions require independent answer agreement before selection. Text and visual verification use the actual supplied branches and inputs, distinguish height H from node count N, and check general versus worst-case costs rather than assuming a balanced tree or a particular two-child replacement method.
+- Checkbox code questions require agreement with the original solve; repeating a disagreeing checker no longer replaces its answer. Text verification requires an independent model. Unavailable checks leave the question for review.
+- Chrome 158.0.8127.37 QA used split-pane synthetic BST questions, horizontally clipped input and offscreen model source. Missing/disagreeing agreement produced no selection or submission. Provider and grading responses were mocked; no live course submission was used. These safeguards reduce unchecked answers and do not guarantee every answer is correct.
+
 # Browser Assistant 2.9.47
 
 - External Node.js IDE exercises such as Read and Print Directory now open the matching IDE, inspect a unique JavaScript target and its current source, and generate code for that file. An explicit filename in the question takes priority; generic filesystem exercises no longer inherit app.js/Express assumptions.

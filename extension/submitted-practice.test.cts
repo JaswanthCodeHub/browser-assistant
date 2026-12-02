@@ -281,7 +281,7 @@ for (const practice of [true,false]) test(`a failed question in a ten-question r
     }));
     const adapter={id:'semantic-mcq',isComplete:()=>index===questions.length,
         getPracticeSkip:()=>({click(){deferred.push(index++);}})};
-    const ctx=vm.createContext({document:{},window:{location},location,automation,
+    const ctx=vm.createContext({document:{querySelector:()=>null},window:{location},location,automation,
         updateAutomationUI(){},
         getAutomationContext:()=>({mode:'FULL',target:{id:targetId}}),getAutomationAdapter:()=>adapter,
         automationPolicy:{canExecute:()=>true},getAuthorizedQuestion:()=>questions[index],
