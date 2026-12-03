@@ -1,3 +1,8 @@
+# 2.9.51
+
+- Support word-limited written responses such as essays and reviews as complete typed answers.
+- Check the word range and independently review required points, style and grammar instead of requiring two freely written drafts to match exactly.
+
 # 2.9.50
 
 - Detect numbered keyword-transformation textareas labeled "Write the answer for sentence (n)" and bind them to their corresponding source blanks.

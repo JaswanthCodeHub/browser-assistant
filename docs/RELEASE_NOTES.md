@@ -1,3 +1,9 @@
+# Browser Assistant 2.9.51
+
+- Recognize writing prompts with an explicit word range, including 100–140-word reviews and essays. Preserve the full instructions and notes, request a finished response, and use the existing single-field fill/submission flow after verification.
+- Text and Vision check word count mechanically and review the candidate for coverage, relevance, style, coherence and grammar. Open-ended writing uses a candidate review rather than exact wording agreement between independently generated drafts. Failed or uncertain review leaves the answer unconfirmed; it does not guarantee a particular score.
+- Synthetic essay/review browser checks passed on Chrome 158.0.8127.107. Backend checks use mocked providers and cover word-count rejection, missing review criteria and independent candidate review. No live assessment was submitted.
+
 # Browser Assistant 2.9.50
 
 - Reading keyword transformations with "Write the answer for sentence (1/2/3)" now connect the numbered source blanks and required words to their matching answer boxes. No extra two-to-five-word restriction is inferred when the page does not state one.

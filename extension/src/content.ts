@@ -1901,6 +1901,7 @@ function mountJournalCountdown(signal: AbortSignal) {
     }
 
     function shortAnswerInstruction(question) {
+        if (/\bwrite\b/i.test(question.text) && /\b\d{2,4}\s*[-–—]\s*\d{2,4}\s+words\b/i.test(question.text)) return 'Question format: Extended writing.\nWrite the complete response in the stated word range and style. Cover every required note with reasons. Return only the finished response in the answer field.';
         if (/\b(?:rearrange|reorder|unscramble)\b[\s\S]{0,100}\bsentences?\b/i.test(question.text) && question.text.includes('/')) {
             return 'Question format: Sentence rearrangement.\nReturn only the complete grammatical sentence. Use every supplied fragment exactly once, including repeated words. Do not add, omit or replace words; capitalization and final sentence punctuation may change. No option label, explanation or Markdown.';
         }
