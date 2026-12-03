@@ -1,3 +1,8 @@
+# 2.9.50
+
+- Detect numbered keyword-transformation textareas labeled "Write the answer for sentence (n)" and bind them to their corresponding source blanks.
+- Verify every missing phrase and required word before filling the complete group and using its shared Submit. Apply the two-to-five-word constraint only when explicitly supplied.
+
 # 2.9.49
 
 - Treat slash-delimited sentence rearrangements as typed answers in Text/Vision instead of requiring option letters.

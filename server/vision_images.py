@@ -582,7 +582,10 @@ def reading_response_constraints(text):
     if text.endswith(SINGLE_WORD_FORMAT):
         return 1, 1, None
     phrase = re.search(r'\nQuestion format: 2 to 5 words including the given word ([A-Z]{2,})\.$', text)
-    return (2, 5, phrase[1]) if phrase else None
+    if phrase:
+        return 2, 5, phrase[1]
+    phrase = re.search(r'\nQuestion format: phrase including the given word ([A-Z]{2,})\.$', text)
+    return (1, 100, phrase[1]) if phrase else None
 
 
 def displayed_single_choices(text):
@@ -959,8 +962,8 @@ async def cross_check_text_answers(messages, results, complete, *, question_text
             'If any step is missing or the ordering cannot be determined, return {"readable":false,"answers":[]}.'
         )
     elif constraints:
-        _, _, keyword = constraints
-        rule = (f'Use two to five words, including the unchanged word {keyword}. Preserve the meaning of the original sentence.'
+        minimum, maximum, keyword = constraints
+        rule = (f'Use {"two to five words" if (minimum, maximum) == (2, 5) else "only the missing phrase"}, including the unchanged word {keyword}. Preserve the meaning of the original sentence.'
                 if keyword else 'Return exactly one word.')
         instruction += f' Fill the numbered gap using the entire passage. {rule} Use no option label or surrounding punctuation.'
         check_messages[0]['content'] = instruction

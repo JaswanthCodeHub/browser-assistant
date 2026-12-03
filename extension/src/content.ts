@@ -1439,7 +1439,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             const keyword = question.requiredWord;
             const multiple = question.selectionType === 'multiple';
             const choiceFormat = multiple ? 'Select ALL correct options.' : 'Question format: select one answer.';
-            const format = freeResponse ? (keyword ? `Question format: 2 to 5 words including the given word ${keyword}.` : 'Question format: one word.')
+            const format = freeResponse ? (keyword ? (question.unboundedKeyword ? `Question format: phrase including the given word ${keyword}.` : `Question format: 2 to 5 words including the given word ${keyword}.`) : 'Question format: one word.')
                 : `${choiceFormat}\n${question.options.map((option, index) => `${String.fromCharCode(65 + index)}. ${option.text}`).join('\n')}`;
             const prompt = `Reading context:\n${compound.compoundContext || ''}\n\nAnswer only this question: ${question.text}\n${format}`;
             const response = await window.BrowserAssistantAnswerRequests.run({
@@ -1468,9 +1468,9 @@ function mountJournalCountdown(signal: AbortSignal) {
                 const value = results[0].answer;
                 const words = typeof value === 'string' ? value.trim().split(/\s+/) : [];
                 if (!words.every(word => /^\p{L}+(?:['’\-]\p{L}+)*$/u.test(word))
-                    || (keyword ? words.length < 2 || words.length > 5 || !words.some(word => word.toLowerCase() === keyword.toLowerCase())
+                    || (keyword ? words.length < (question.unboundedKeyword ? 1 : 2) || words.length > (question.unboundedKeyword ? 100 : 5) || !words.some(word => word.toLowerCase() === keyword.toLowerCase())
                         : words.length !== 1)) {
-                    throw new Error(`Blank ${position + 1} requires ${keyword ? `two to five words including ${keyword}` : 'one word'}. Review the answer before submitting.`);
+                    throw new Error(`Blank ${position + 1} requires ${keyword ? `${question.unboundedKeyword ? 'a phrase' : 'two to five words'} including ${keyword}` : 'one word'}. Review the answer before submitting.`);
                 }
                 answers.push(words.join(' '));
             } else {

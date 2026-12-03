@@ -150,7 +150,7 @@
             const radioSelector = 'input[type="radio"],[role="radio"]';
             const readingFieldSelector = 'textarea,input[type="text"],input:not([type])';
             const blankPrompt = /^(?:\d+[.)]\s*)?which (?:word|sentence) (?:best )?fits (?:the )?(?:blank|gap)\s*\(\s*(\d+)\s*\)\s*\?$/i;
-            const phrasePrompt = /^(?:\d+[.)]\s*)?which phrase best completes (?:the )?sentence\s*\(\s*(\d+)\s*\)\s*\?$/i;
+            const phrasePrompt = /^(?:\d+[.)]\s*)?(?:which phrase best completes|write the answer for) (?:the )?sentence\s*\(\s*(\d+)\s*\)\s*[?.]?$/i;
             const numberedPrompt = /^(\d+)[.)]\s+.{3,1000}\?$/;
             const blankNumbers = (text: string) => [...text.matchAll(/\(\s*(\d+)\s*\)\s*(?:_{2,}|\.{3,}|…)/g)]
                 .map(match => Number(match[1]));
@@ -179,8 +179,10 @@
             };
             const pageText = doc.body.innerText || doc.body.textContent || '';
             const readingRange = /questions\s+(\d+)\s*[-–—]\s*(\d+)/i.exec(pageText);
-            const phraseSet = /which\s+phrase\s+best\s+completes/i.test(pageText)
-                && /(?:two\s+and\s+five|2\s*(?:and|to|[-–—])\s*5)\s+words/i.test(pageText);
+            const limitedPhrase = /(?:two\s+and\s+five|2\s*(?:and|to|[-–—])\s*5)\s+words/i.test(pageText);
+            const keywordTransform = /complete the second sentence using the given word so it means the same/i.test(pageText)
+                && /write the answer for sentence\s*\(\s*\d+\s*\)/i.test(pageText);
+            const phraseSet = keywordTransform || (/which\s+phrase\s+best\s+completes/i.test(pageText) && limitedPhrase);
             const gapSet = blankNumbers(pageText).length >= 2 && /which (?:word|sentence) (?:best )?fits/i.test(pageText);
             if (gapSet || phraseSet || readingRange) {
                 const promptPattern = phraseSet ? phrasePrompt : gapSet ? blankPrompt : numberedPrompt;
@@ -274,7 +276,7 @@
                             const next = headings[position + 1] || submit;
                             const group = fields.filter(node => follows(heading, node) && follows(node, next));
                             return { text: textOf(heading), options: [], input: group.length === 1 ? group[0] : null,
-                                requiredWord: phrases?.get(headingNumbers[position]), container: scope };
+                                requiredWord: phrases?.get(headingNumbers[position]), unboundedKeyword: phraseSet && !limitedPhrase, container: scope };
                         });
                         if (questions.some(question => !question.input) || fields.length !== questions.length) return null;
                         return { ...questions[0], type: 'compound-short-answer', compoundQuestions: questions,

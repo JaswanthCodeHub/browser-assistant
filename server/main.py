@@ -202,7 +202,7 @@ async def lifespan(_app: FastAPI):
             client.close()
 
 
-app = FastAPI(title="Browser Assistant API", version="2.9.49", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="2.9.50", lifespan=lifespan)
 install_local_guards(app)
 
 @app.exception_handler(HTTPException)
@@ -1407,8 +1407,8 @@ async def solve_questions(content: PageContent):
             'If any required evidence is missing, return [].'
         )
     elif reading_constraints:
-        _, _, keyword = reading_constraints
-        rule = (f'Use two to five words including the unchanged word {keyword}. Preserve the meaning of the original sentence. '
+        minimum, maximum, keyword = reading_constraints
+        rule = (f'Use {"two to five words" if (minimum, maximum) == (2, 5) else "only the missing phrase"} including the unchanged word {keyword}. Preserve the meaning of the original sentence. '
                 if keyword else 'Use exactly one word. ')
         system_prompt = (
             'Read the entire passage and fill only the numbered blank asked about. '

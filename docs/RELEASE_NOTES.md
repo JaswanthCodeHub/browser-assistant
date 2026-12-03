@@ -1,3 +1,9 @@
+# Browser Assistant 2.9.50
+
+- Reading keyword transformations with "Write the answer for sentence (1/2/3)" now connect the numbered source blanks and required words to their matching answer boxes. No extra two-to-five-word restriction is inferred when the page does not state one.
+- The existing grouped-answer flow independently verifies all phrases before filling any field, confirms every entered value, then uses the shared Submit. Missing fields, duplicate numbering or an unconfirmed answer prevent group submission.
+- Chrome 158.0.8127.107 synthetic practice checks covered three matching boxes, complete-group submission and no writes/submission when the third answer was unconfirmed. Providers and submission were mocked; no live assessment was submitted.
+
 # Browser Assistant 2.9.49
 
 - Text and Vision scans recognize slash-delimited jumbled sentences with a textarea as sentence rearrangement. Prompts and visual verification request the complete typed sentence, with no invented option letter or option list.
