@@ -1,0 +1,120 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {chromium} = require('playwright');
+
+const root = path.resolve(__dirname, '..');
+const content = fs.readFileSync(path.join(root, 'extension/content.js'), 'utf8');
+function section(start, end) {
+    const from = content.indexOf(start);
+    const to = content.indexOf(end, from);
+    assert.ok(from >= 0 && to > from, `Missing built function: ${start}`);
+    return content.slice(from, to);
+}
+
+const cases = [
+    {name: 'disagreement', status: 422, reason: 'disagreement',
+        message: 'The visual solves disagreed. Review the question and options before retrying.'},
+    {name: 'unreadable', status: 422, reason: 'unreadable',
+        message: 'The image evidence could not be read clearly. Include the complete question and options.'},
+    {name: 'recovered and verified', agreement: true},
+    {name: 'unconfirmed successful response', agreement: false},
+];
+
+test('manual Vision preserves useful failure reasons and only displays independently confirmed recovery', {timeout: 60_000}, async () => {
+    const browser = await chromium.launch({
+        executablePath: process.env.ASSISTANT_TEST_CHROME || (fs.existsSync('C:/Program Files/Google/Chrome/Application/chrome.exe')
+            ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : undefined),
+        headless: true,
+    });
+    try {
+        console.log(`Vision recovery browser QA: ${browser.version()}; local HTML, fixture image and mocked API only.`);
+        for (const scenario of cases) {
+            const page = await browser.newPage();
+            const network = [];
+            try {
+                await page.route('**/*', route => {
+                    network.push(route.request().url());
+                    return route.fulfill({contentType: 'text/html; charset=utf-8', body: `<!doctype html><html><body><main>
+                        <div id="exam-question-wrapper-id"><p>How many equal regions are shown in the supplied illustration?</p></div>
+                        <fieldset><legend>How many equal regions are shown in the supplied illustration?</legend>
+                        <label><input type="radio" name="answer" value="four">4</label>
+                        <label><input type="radio" name="answer" value="five">5</label></fieldset>
+                        <button id="submit">Submit</button></main></body></html>`});
+                });
+                const url = 'https://learning.ccbp.in/primitive-coding/practice/synthetic/vision-recovery';
+                await page.goto(url);
+                await page.addScriptTag({path: path.join(root, 'extension/automation-policy.js')});
+                await page.evaluate(scenario => {
+                    globalThis.chrome = {runtime: {id: 'mock-vision-recovery-browser-test'}};
+                    globalThis.automationPolicy = window.BrowserAssistantAutomationPolicy;
+                    globalThis.qa = {scenario, displayed: [], errors: [], requests: [], captures: 0, submissions: 0};
+                    globalThis.getAutomationContext = () => ({mode: 'FULL', authorizationVerified: true,
+                        target: {id: 'ccbp-learning-practice', authorized: true, capabilities: {detect: true, read: true}},
+                        page: {authorized: true}});
+                    globalThis.getAutomationAdapter = () => automationPolicy.getAdapter('semantic-mcq');
+                    // A static screenshot fixture supplies visual evidence. No real screen is captured.
+                    window.BrowserAssistantQuestionVisuals = {nodes: () => []};
+                    globalThis.root = document.createElement('div'); root.id = 'assistant-root'; document.body.append(root);
+                    globalThis.journalCountdownBadge = null;
+                    globalThis.panelToken = 'synthetic-vision-recovery';
+                    globalThis.selectedMode = 'mcq';
+                    globalThis.isScanning = false; globalThis.isCollapsed = false;
+                    globalThis.render = () => {};
+                    globalThis.setLoading = () => {};
+                    globalThis.updateScanControls = () => {};
+                    globalThis.displayResults = results => qa.displayed.push(results);
+                    globalThis.showError = message => qa.errors.push(message);
+                    document.querySelector('#submit').addEventListener('click', event => {event.preventDefault(); qa.submissions++;});
+                    globalThis.safeSendMessage = async message => {
+                        if (message.action !== 'captureVisibleTab') throw Error('Unexpected browser action');
+                        qa.captures++;
+                        return {dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP1sAAAAASUVORK5CYII='};
+                    };
+                    globalThis.apiRequest = async (requestPath, _method, body) => {
+                        qa.requests.push({path: requestPath, body});
+                        if (qa.scenario.status) return {ok: false, status: qa.scenario.status,
+                            data: {detail: {code: 'vision_unconfirmed', reason: qa.scenario.reason, message: qa.scenario.message}}};
+                        return {ok: true, data: {answer_verified: true, answer_agreement: qa.scenario.agreement,
+                            results: JSON.stringify([{type: 'mcq', answer: 'Option A: 4'}]), provider: 'mock [cross-checked]'}};
+                    };
+                }, scenario);
+                await page.addScriptTag({content: [
+                    section('    function normalizeAutomationText(', '    const AUTO_RESUME_KEY'),
+                    section('    function answerIndexesFromResult(', '    function updateAutomationUI('),
+                    section('    function mcqTextWithFullSnippets(', '    async function readMcqSnippetSnapshot('),
+                    section('    async function visionScan(', '    // ── Page text scan'),
+                ].join('\n')});
+                const result = await page.evaluate(async () => {
+                    await visionScan();
+                    return {displayed: qa.displayed, errors: qa.errors, requests: qa.requests,
+                        captures: qa.captures, submissions: qa.submissions,
+                        selected: [...document.querySelectorAll('input[type="radio"]')].some(node => node.checked)};
+                });
+                assert.equal(result.requests.length, 1);
+                assert.equal(result.requests[0].path, '/solve-vision');
+                assert.equal(result.requests[0].body.verify_answer, true);
+                assert.equal(result.requests[0].body.require_answer_agreement, true);
+                assert.match(result.requests[0].body.text, /A\. 4\nB\. 5/);
+                assert.equal(result.captures, 1);
+                assert.equal(result.submissions, 0);
+                assert.equal(result.selected, false);
+                if (scenario.status) {
+                    assert.equal(result.displayed.length, 0);
+                    assert.equal(result.errors.length, 1);
+                    assert.ok(result.errors[0].includes(scenario.message));
+                } else if (scenario.agreement) {
+                    assert.equal(result.displayed.length, 1);
+                    assert.equal(result.displayed[0][0].answer, 'Option A: 4');
+                    assert.deepEqual(result.errors, []);
+                } else {
+                    assert.equal(result.displayed.length, 0);
+                    assert.match(result.errors[0], /independent.*agreement|agreement.*required/i);
+                }
+                assert.deepEqual(network, [url]);
+                console.log(`${scenario.name}: displayed=${result.displayed.length}; selections=0; submissions=0`);
+            } finally {await page.close();}
+        }
+    } finally {await browser.close();}
+});

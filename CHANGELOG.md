@@ -1,3 +1,16 @@
+# 2.9.53
+
+- Merge upstream 2.9.46–2.9.52 while retaining local history, practice controls, launcher, and question tools.
+- Add Ask for general questions and remove the webpage Summary control; keep Text and Vision scans for page questions.
+- Recognize jumbled event ordering in QA Control, including Select only and Answer & submit flows.
+- Bound Groq calls per request, honor cooldowns, and surface rate-limit errors instead of silently dropping question content.
+
+# 2.9.52
+
+- Regenerate incomplete/malformed non-code answers in their original question format instead of requesting implementation code.
+- Retry a truncated Vision response once with a bounded larger output budget, retaining the original question and images and requiring the normal verification afterward.
+- Use complete supplied question/code text alongside the screenshot, report specific confirmation failure reasons, and reject option-labeled answers for typed fields.
+
 # 2.9.51
 
 - Support word-limited written responses such as essays and reviews as complete typed answers.
@@ -413,10 +426,3 @@
 The original publication preparation identified itself as 2.6.6. No earlier public
 release history was substantiated; these local maintenance versions do not imply
 that tags or public releases have been created.
-# 2.9.52
-
-- Merge upstream 2.9.46–2.9.51 while retaining local history, practice controls, launcher, and question tools.
-- Add Ask for general questions and remove the webpage Summary control; keep Text and Vision scans for page questions.
-- Recognize jumbled event ordering in QA Control, including Select only and Answer & submit flows.
-- Bound Groq calls per request, honor cooldowns, and surface rate-limit errors instead of silently dropping question content.
-

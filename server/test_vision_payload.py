@@ -97,8 +97,8 @@ class VisionPayloadTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result['answer_verified'])
         self.assertEqual(c1.chat.completions.create.call_count, 1)
         self.assertEqual(c2.chat.completions.create.call_count, 1)
-        self.assertLessEqual(c1.chat.completions.create.call_args.kwargs['max_completion_tokens'], 1024)
-        self.assertEqual(c2.chat.completions.create.call_args.kwargs['max_completion_tokens'], 1536)
+        self.assertLessEqual(c1.chat.completions.create.call_args.kwargs['max_completion_tokens'], 1200)
+        self.assertEqual(c2.chat.completions.create.call_args.kwargs['max_completion_tokens'], 1200)
 
     async def test_vision_recovers_from_api_connection_error_on_stale_ip(self):
         solve = SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop',

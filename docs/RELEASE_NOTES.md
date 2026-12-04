@@ -1,3 +1,19 @@
+# Browser Assistant 2.9.53
+
+- Merges upstream changes through 2.9.52, including strict manual scan verification, Vision recovery, sentence rearrangement, keyword transformations, external IDE safety, and word-limited writing checks. Local history, practice helpers, and launcher tools remain available.
+- The panel now offers Ask for general typed questions. It sends only the question and displays the answer as text. The webpage Summary control is removed. Existing Text and Vision scans continue to use detected page questions.
+- QA Control recognizes jumbled events as ordering questions, checks the order, and supports both Select only and Answer & submit modes.
+- Text and Vision requests share an explicit Groq call/output reservation budget. When all keys are cooling down, the API returns a rate-limit response with Retry-After. Oversized questions fail clearly instead of being silently shortened.
+- Automated regression checks use mocked providers and local fixtures. They do not establish perfect answer accuracy or an unlimited provider quota. App 2 compatibility was not tested because no App 2 integration interface is available.
+
+# Browser Assistant 2.9.52
+
+- MCQ response repair now preserves the original question and answer format. It no longer asks for Python implementation code after a non-code answer fails validation. Nonempty malformed responses get a bounded format repair; explicit empty answers remain unconfirmed.
+- A Vision completion that reaches its output limit gets one retry with a larger budget (capped at 8192 tokens), unchanged evidence and a compact-JSON reminder. Recovered answers still require normal verification. Confirmed disagreement is not retried into acceptance.
+- Primary and independent visual solves can use full supplied code/question text for portions outside the screenshot viewport. Actual chart/image facts still require readable visual evidence. Typed-answer checks reject option labels and preserve signs, case and significant spaces.
+- Failed scans distinguish disagreement, unreadable evidence, incomplete context, invalid output, exhausted output budget and writing-review failure. These changes fix reproduced recovery gaps; they cannot guarantee every model answer or eliminate genuine uncertainty.
+- Regression tests use mocked providers and locally fulfilled browser fixtures. Chrome 158.0.8127.108 checks verify useful errors, successful verified recovery, and no displayed answer when agreement is absent. No live course submission was used.
+
 # Browser Assistant 2.9.51
 
 - Recognize writing prompts with an explicit word range, including 100–140-word reviews and essays. Preserve the full instructions and notes, request a finished response, and use the existing single-field fill/submission flow after verification.
@@ -324,11 +340,3 @@ This rollback restores the Browser Assistant v2.8.26 implementation after the v2
 The extension and backend ZIPs with SHA-256 checksums are also available. Follow the [GitHub installation instructions](https://github.com/JaswanthCodeHub/browser-assistant/blob/main/README.md#install-from-github).
 
 See the [changelog](https://github.com/JaswanthCodeHub/browser-assistant/blob/main/CHANGELOG.md) for earlier changes.
-# Browser Assistant 2.9.52
-
-- Merges upstream changes through 2.9.51, including strict manual scan verification, sentence rearrangement, keyword transformations, external IDE safety, and word-limited writing checks. Local history, practice helpers, and launcher tools remain available.
-- The panel now offers Ask for general typed questions. It sends only the question and displays the answer as text. The webpage Summary control is removed. Existing Text and Vision scans continue to use detected page questions.
-- QA Control recognizes jumbled events as ordering questions, checks the order, and supports both Select only and Answer & submit modes.
-- Text and Vision requests share an explicit Groq call/output reservation budget. When all keys are cooling down, the API returns a rate-limit response with Retry-After. Oversized questions fail clearly instead of being silently shortened.
-- Automated regression checks use mocked providers and local fixtures. They do not establish perfect answer accuracy or an unlimited provider quota. App 2 compatibility was not tested because no App 2 integration interface is available.
-
