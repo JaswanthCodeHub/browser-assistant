@@ -2360,6 +2360,12 @@ function mountJournalCountdown(signal: AbortSignal) {
         return chunks.join('').trim().slice(0, 60000);
     }
 
+    function buildGeneralScanText(question: string, pageText: string): string {
+        const prefix = question ? `[USER QUESTION]\n${question}\n\n[FULL PAGE CONTENT]\n` : '';
+        if (prefix.length > 60000) throw new Error('The question is too long for a scan. Shorten it and retry.');
+        return prefix + pageText.slice(0, 60000 - prefix.length);
+    }
+
     // ── Panel open/close helpers (idempotent) ──────────────────────────────
     /**
      * OPEN the panel. Idempotent: if already open, does nothing.
@@ -2686,7 +2692,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         if (maxScroll > 20) {
             const step = Math.max(250, Math.floor(viewH * 0.85));
             const rawCount = Math.ceil(maxScroll / step) + 1;
-            const maxSlices = 6;
+            const maxSlices = 5;
             if (rawCount <= maxSlices) {
                 for (let y = step; y < maxScroll; y += step) targets.push(Math.round(y));
                 targets.push(Math.round(maxScroll));
@@ -2778,9 +2784,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                 const pageBodyText = typeof readSummaryPageText === 'function'
                     ? readSummaryPageText()
                     : (typeof extractSmartText === 'function' ? extractSmartText() : '');
-                requestText = typedQuestion
-                    ? `[USER QUESTION]\n${typedQuestion}\n\n[FULL PAGE CONTENT]\n${pageBodyText}`
-                    : pageBodyText;
+                requestText = buildGeneralScanText(typedQuestion, pageBodyText);
             }
 
             const res = await apiRequest('/solve-vision', 'POST', {
@@ -2973,9 +2977,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                     : (generalScan && typeof readSummaryPageText === 'function'
                         ? (readSummaryPageText() || extractSmartText())
                         : extractSmartText());
-                if (!question && typedQuestion) {
-                    rawPageText = `[USER QUESTION]\n${typedQuestion}\n\n[FULL PAGE CONTENT]\n${rawPageText}`;
-                }
+                if (!question) rawPageText = buildGeneralScanText(typedQuestion, rawPageText);
                 res = await apiRequest('/solve', 'POST', {
                     text: rawPageText, url: context.url,
                     practice_type: question ? 'mcq' : practiceType,

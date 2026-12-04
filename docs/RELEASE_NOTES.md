@@ -4,6 +4,7 @@
 - The panel now offers Ask for general typed questions. It sends only the question and displays the answer as text. The webpage Summary control is removed. Existing Text and Vision scans continue to use detected page questions.
 - QA Control recognizes jumbled events as ordering questions, checks the order, and supports both Select only and Answer & submit modes.
 - Text and Vision requests share an explicit Groq call/output reservation budget. When all keys are cooling down, the API returns a rate-limit response with Retry-After. Oversized questions fail clearly instead of being silently shortened.
+- Ask uses the active model wrapper with its 1024-token output cap. QA Control receives cooldown seconds in the response body. General scans preserve the typed question while fitting the 60,000-character API limit; full-page Vision sends at most five images.
 - Automated regression checks use mocked providers and local fixtures. They do not establish perfect answer accuracy or an unlimited provider quota. App 2 compatibility was not tested because no App 2 integration interface is available.
 
 # Browser Assistant 2.9.52

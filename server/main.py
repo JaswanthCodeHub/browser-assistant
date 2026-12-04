@@ -688,7 +688,7 @@ async def try_groq(messages: list, model: str = None, temperature: float = 0.0, 
         wait_seconds = max(1, math.ceil(min(_groq_key_cooldowns[id(client)] for client in clients) - now_mono))
         raise HTTPException(
             status_code=429,
-            detail={"code": "groq_cooldown", "message": f"All Groq keys are cooling down. Retry in {wait_seconds} seconds."},
+            detail={"code": "groq_cooldown", "message": f"All Groq keys are cooling down. Retry in {wait_seconds} seconds.", "retry_after_seconds": wait_seconds},
             headers={"Retry-After": str(wait_seconds)},
         )
     for attempt in range(attempts):
@@ -810,7 +810,7 @@ async def try_groq(messages: list, model: str = None, temperature: float = 0.0, 
                 if all(wait > 0 for wait in waits):
                     wait_seconds = max(1, math.ceil(min(waits)))
                     raise HTTPException(429,
-                        detail={"code": "groq_cooldown", "message": f"All Groq keys are cooling down. Retry in {wait_seconds} seconds."},
+                        detail={"code": "groq_cooldown", "message": f"All Groq keys are cooling down. Retry in {wait_seconds} seconds.", "retry_after_seconds": wait_seconds},
                         headers={"Retry-After": str(wait_seconds)}) from e
             raise
     # A concurrent request may have put the remaining keys into cooldown after
@@ -818,11 +818,13 @@ async def try_groq(messages: list, model: str = None, temperature: float = 0.0, 
     now_mono = time.monotonic()
     next_ready = min(_groq_key_cooldowns.get(id(client), now_mono) for client in clients)
     wait_seconds = max(1, math.ceil(next_ready - now_mono))
-    raise HTTPException(429, detail={"code": "groq_cooldown", "message": f"Groq keys are cooling down. Retry in {wait_seconds} seconds."},
+    raise HTTPException(429, detail={"code": "groq_cooldown", "message": f"Groq keys are cooling down. Retry in {wait_seconds} seconds.", "retry_after_seconds": wait_seconds},
                         headers={"Retry-After": str(wait_seconds)})
 
 
-async def try_groq_resilient(messages: list, model: str = None, temperature: float = 0.2, *, structured: bool = True) -> str:
+async def try_groq_resilient(messages: list, model: str = None, temperature: float = 0.2, *,
+                             structured: bool = True, _token_limit: int = GROQ_COMPLETION_TOKEN_LIMIT,
+                             allow_length_retry: bool = True) -> str:
     """Try primary model with full key rotation, then seamlessly fall back across available Groq models."""
     candidates = list(dict.fromkeys([
         model or GROQ_TEXT_MODEL,
@@ -834,7 +836,8 @@ async def try_groq_resilient(messages: list, model: str = None, temperature: flo
         if not candidate:
             continue
         try:
-            return await try_groq(messages, model=candidate, temperature=temperature, structured=structured)
+            return await try_groq(messages, model=candidate, temperature=temperature, structured=structured,
+                                  _token_limit=_token_limit, allow_length_retry=allow_length_retry)
         except HTTPException:
             raise
         except Exception as exc:

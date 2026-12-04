@@ -24,6 +24,33 @@ test('summary reader excludes hidden and private page text', () => {
     assert.doesNotMatch(text, /Hidden answer key|Private account note|Navigation text|Assistant output/);
 });
 
+test('general scans preserve a typed question within the backend text limit', () => {
+    const start = content.indexOf('    function buildGeneralScanText(');
+    const end = content.indexOf('    // ── Panel open/close helpers', start);
+    const context = vm.createContext({});
+    vm.runInContext(content.slice(start, end), context);
+    const question = 'Why do these events occur in this order?';
+    const text = context.buildGeneralScanText(question, 'p'.repeat(60000));
+    assert.equal(text.length, 60000);
+    assert.ok(text.startsWith(`[USER QUESTION]\n${question}\n\n[FULL PAGE CONTENT]\n`));
+    assert.ok(text.endsWith('p'));
+});
+
+test('full-page Vision captures no more than the backend five-image limit', async () => {
+    const start = content.indexOf('    async function captureFullPageScreenshots(');
+    const end = content.indexOf('    async function visionScan(', start);
+    const window = {innerHeight: 800, scrollX: 0, scrollY: 0,
+        scrollTo({top}) {this.scrollY = top;}};
+    const document = {documentElement: {scrollHeight: 10000, clientHeight: 800}};
+    const context = vm.createContext({window, document, panelToken: true,
+        setLoading() {}, setTimeout(fn) {fn();},
+        safeSendMessage: async () => ({dataUrl: `image-${window.scrollY}`})});
+    vm.runInContext(content.slice(start, end), context);
+    const images = await context.captureFullPageScreenshots('https://example.test');
+    assert.equal(images.length, 5);
+    assert.equal(window.scrollY, 0);
+});
+
 test('panel exposes direct questions and scans without webpage summary control', () => {
     assert.ok(content.includes('assistant-scan-btn'));
     assert.ok(content.includes('assistant-vision-btn'));

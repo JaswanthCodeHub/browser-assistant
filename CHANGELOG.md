@@ -4,6 +4,7 @@
 - Add Ask for general questions and remove the webpage Summary control; keep Text and Vision scans for page questions.
 - Recognize jumbled event ordering in QA Control, including Select only and Answer & submit flows.
 - Bound Groq calls per request, honor cooldowns, and surface rate-limit errors instead of silently dropping question content.
+- Keep Ask compatible with the active model wrapper, send retry timing to QA Control, and bound long-page text and Vision captures to backend limits.
 
 # 2.9.52
 

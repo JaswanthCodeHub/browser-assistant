@@ -21,6 +21,7 @@ class TokenLimitTests(unittest.IsolatedAsyncioTestCase):
                 await main.try_groq([{'role': 'user', 'content': 'question'}])
         self.assertEqual(caught.exception.status_code, 429)
         self.assertGreaterEqual(int(caught.exception.headers['Retry-After']), 1)
+        self.assertEqual(caught.exception.detail['retry_after_seconds'], int(caught.exception.headers['Retry-After']))
         first.chat.completions.create.assert_not_called()
         second.chat.completions.create.assert_not_called()
 
@@ -34,6 +35,7 @@ class TokenLimitTests(unittest.IsolatedAsyncioTestCase):
                 await main.try_groq([{'role': 'user', 'content': 'question'}])
         self.assertEqual(caught.exception.status_code, 429)
         self.assertGreaterEqual(int(caught.exception.headers['Retry-After']), 1)
+        self.assertEqual(caught.exception.detail['retry_after_seconds'], int(caught.exception.headers['Retry-After']))
         self.assertGreater(cooldowns.get(id(client), 0), time.monotonic())
 
     async def test_request_budget_caps_key_rotation(self):

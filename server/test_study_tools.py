@@ -1,12 +1,14 @@
 """Offline API checks for full-page and selection summary endpoints."""
 
 import unittest
+from unittest.mock import AsyncMock, patch
 
 from fastapi import FastAPI
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from study_tools import create_study_router
+import main
 
 
 class StudyToolTests(unittest.TestCase):
@@ -73,6 +75,16 @@ class StudyToolTests(unittest.TestCase):
         self.assertIn('capital of France', messages[1]['content'])
         self.assertNotIn('FULL PAGE CONTENT', messages[1]['content'])
         self.assertLessEqual(kwargs['_token_limit'], 1024)
+
+    def test_real_ask_route_forwards_bounded_options_to_model(self):
+        with patch.object(main, 'try_groq', new_callable=AsyncMock) as model_call:
+            model_call.return_value = '{"answer":"A stack is last in, first out.","uncertain":false}'
+            with TestClient(main.app) as client:
+                response = client.post('/ask', json={'question': 'What is a stack?'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['answer'], 'A stack is last in, first out.')
+        self.assertEqual(model_call.await_args.kwargs['_token_limit'], 1024)
+        self.assertFalse(model_call.await_args.kwargs['allow_length_retry'])
 
     def test_ask_rejects_blank_and_oversized_without_provider_call(self):
         for question in (' ', 'x' * 6001):
