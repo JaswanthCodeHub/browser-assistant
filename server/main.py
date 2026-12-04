@@ -202,7 +202,7 @@ async def lifespan(_app: FastAPI):
             client.close()
 
 
-app = FastAPI(title="Browser Assistant API", version="2.9.51", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="2.9.52", lifespan=lifespan)
 install_local_guards(app)
 
 @app.exception_handler(HTTPException)
@@ -1050,6 +1050,7 @@ def build_vision_system_prompt(language: str | None = None, *, allow_overview: b
         if allow_overview else ''
     )
     return f"""Analyze a screenshot using only readable visual evidence and the supplied question context.
+SOURCE COMPLETENESS: Combine the screenshot with the supplied text for the SAME question. Complete question text, answer choices and full code models in the supplied context can cover portions outside the screenshot viewport. Do not reject a fact as cropped or unreadable solely because it is offscreen when it is fully present in that text. Visual facts absent from the text still require readable image evidence. If sources conflict or a required fact is absent from both, report uncertainty instead of guessing.
 {overview_instructions}
 
 CRITICAL REASONING RULES — FOLLOW EXACTLY:
@@ -1131,11 +1132,41 @@ async def generate_validated_result(
     samples=(),
 ) -> str:
     """Generate, repair syntax/language/completeness errors, independently review, then return."""
+    def explicit_unreadable(raw):
+        candidate = str(raw or '').strip()
+        fence = re.fullmatch(r'```(?:json)?\s*(.*?)\s*```', candidate, flags=re.I | re.S)
+        try:
+            payload = json.loads(fence[1] if fence else candidate)
+        except ValueError:
+            return False
+        if isinstance(payload, list) and len(payload) == 1:
+            payload = payload[0]
+        return isinstance(payload, dict) and payload.get('readable') is False and payload.get('answers') == []
     raw_result = await generator(messages)
+    if not require_code and explicit_unreadable(raw_result):
+        return "[]"
     cleaned = clean_json(raw_result)
-    if cleaned == "[]" and not require_code:
+    def malformed_answer_fallback(raw, cleaned_result):
+        candidate = str(raw or '').strip()
+        if not candidate:
+            return False
+        fence = re.fullmatch(r'```(?:json)?\s*(.*?)\s*```', candidate, flags=re.I | re.S)
+        if fence:
+            candidate = fence[1]
+        try:
+            json.loads(candidate)
+        except ValueError:
+            recovered = json.loads(cleaned_result)
+            return cleaned_result == "[]" or any(isinstance(item, dict) and item.get('question') in {'Vision Analysis', 'Extracted'} for item in recovered)
+        return False
+    malformed_empty_result = not require_code and malformed_answer_fallback(raw_result, cleaned)
+    if cleaned == "[]" and not require_code and not malformed_empty_result:
+        # Explicit empty JSON (including a results wrapper) is uncertainty,
+        # not a formatting failure to be repaired into a guessed answer.
         return cleaned
     try:
+        if malformed_empty_result:
+            raise ValueError('The response was nonempty but did not contain usable answer JSON')
         validated = validate_code_results(cleaned, language, require_code=require_code, starter_code=starter_code,
                                           allow_overview=allow_overview)
         for item in json.loads(validated):
@@ -1148,9 +1179,10 @@ async def generate_validated_result(
                 "role": "user",
                 "content": (
                     f"The previous response failed validation: {validation_error}. "
-                    + ("Regenerate a result matching the screenshot and the allowed response formats. "
-                       if allow_overview else f"Regenerate the complete solution in {LANGUAGE_NAMES[language]} only. ")
-                    + f"Set every code result's language field to {language!r}. Return JSON only."
+                    + (f"Regenerate the complete solution in {LANGUAGE_NAMES[language]} only. Set every code result's language field to {language!r}. "
+                       if require_code else "Regenerate only the answer to the same original question using its supplied answer format. Return one JSON array item with type mcq and a nonempty answer; do not generate implementation code or change the question type. Return [] when required evidence is insufficient; never guess missing facts or option letters. "
+                       if not allow_overview else "Regenerate a result matching the screenshot and the allowed response formats. ")
+                    + "Return JSON only."
                     + (build_system_prompt('code', 'web') if require_code and language == 'web' else
                        f' Required schema: [{{"type":"code","language":"{language}","title":"Solution","code":"complete solution","approach":"brief algorithm","time_complexity":"O(...)","space_complexity":"O(...)"}}]. Do not return MCQ answers or a review verdict.' if require_code else '')
                     + starter_interface_instructions(starter_code, language)
@@ -1158,8 +1190,14 @@ async def generate_validated_result(
             },
         ]
         retry_result = await generator(retry_messages)
+        if not require_code and explicit_unreadable(retry_result):
+            return "[]"
         retry_cleaned = clean_json(retry_result)
+        if not require_code and malformed_answer_fallback(retry_result, retry_cleaned):
+            raise ValueError('Answer format repair did not return usable answer JSON')
         if retry_cleaned == "[]":
+            if not require_code:
+                return retry_cleaned
             raise ValueError(f"Language correction retry returned no usable result: {validation_error}")
         try:
             validated = validate_code_results(retry_cleaned, language, require_code=require_code, starter_code=starter_code,
@@ -1663,6 +1701,41 @@ def vision_retry_after(error, error_text):
     return seconds or 10
 
 
+def vision_failure_detail(errors, *, unconfirmed, sentence=False, comparison=None, writing=False):
+    """Expose an actionable failure category without inventing a visual cause."""
+    text = ' '.join(errors).lower()
+    reason, action = 'unconfirmed', 'review_question'
+    message = ("The sentence order could not be confirmed. Include every slash-delimited fragment clearly; no guessed sentence was returned."
+               if sentence else "The chart values and percentage could not be verified against the options."
+               if comparison else "No answer was confirmed from the supplied question and evidence. Review this question before scanning again; no unverified answer was returned.")
+    if re.search(r'disagree|could not agree|could not confirm the same', text):
+        reason = 'disagreement'
+        message = ('The independent visual checks disagreed on the sentence order. Review the supplied fragments; no unconfirmed answer was returned.'
+                   if sentence else 'The independent visual checks disagreed. Review the complete question and evidence; no unconfirmed answer was returned.')
+    elif re.search(r'writing review|written response must', text):
+        reason, action = 'writing_review', 'review_writing'
+        message = 'The written response could not pass its word-count, required-points, style or grammar checks. Review the writing task before retrying.'
+    elif re.search(r'unreadable|cropped', text):
+        reason, action = 'unreadable_evidence', 'capture_complete_question'
+        message = 'A required part of the visual evidence was unreadable. Show the complete question and its relevant image clearly, then scan again.'
+    elif re.search(r'missing|required for verification|complete.*required|requires.*complete', text):
+        reason, action = 'incomplete_context', 'capture_complete_question'
+        message = 'Required question context was missing. Include the complete prompt and any answer choices, code or illustration, then scan again.'
+    elif 'output token limit' in text:
+        reason, action = 'output_limit', 'retry_scan'
+        message = 'The vision response exceeded its output budget even after a bounded retry. Scan one complete question at a time or use Text Scan when the question is available as text.'
+    elif re.search(r'malformed|invalid|does not match|did not match|did not use every original|did not include every|did not provide every|empty/unparseable|no usable result|answer format repair', text):
+        reason, action = 'invalid_response', 'retry_scan'
+        message = 'The vision provider returned an incomplete or invalid answer format. Please retry the scan; no unverified answer was returned.'
+    if writing and unconfirmed and reason == 'unconfirmed':
+        reason, action = 'writing_review', 'review_writing'
+        message = 'The written response could not be confirmed against the writing requirements. Review its required points, style and grammar before retrying.'
+    if not unconfirmed and reason == 'unconfirmed':
+        reason, action, message = 'provider_failed', 'retry_scan', 'All vision providers failed. Retry after checking the provider connection.'
+    return {'errors': sanitize_data(errors, _groq_keys), 'code': 'vision_unconfirmed' if unconfirmed else 'vision_provider_failed',
+            'reason': reason, 'action': action, 'message': message}
+
+
 async def _solve_vision(content: VisionContent):
     if content.language:
         try:
@@ -1686,11 +1759,13 @@ async def _solve_vision(content: VisionContent):
     writing = None if is_code_scan else writing_constraints(content.text)
     if not is_code_scan and sentence_rearrangement_requested(content.text) and not sentence:
         raise HTTPException(422, detail={'code': 'vision_unconfirmed',
+                                         'reason': 'incomplete_context', 'action': 'capture_complete_question',
                                          'message': 'Include the complete slash-delimited sentence fragments before scanning.'})
     if ((checkbox_question is not None and not checkbox_question[1])
             or (content.require_answer_agreement and checkbox_question is None
                 and not displayed_single_choices(content.text) and not free_response_question(content.text))):
         raise HTTPException(422, detail={'code': 'vision_unconfirmed',
+                                         'reason': 'incomplete_context', 'action': 'capture_complete_question',
                                          'message': 'The complete question and every displayed option are required for verification.'})
     if not is_code_scan and checkbox_question is None and not content.require_answer_agreement and content.practice_type in {'auto', 'mcq', 'math', 'aptitude'}:
         local_result = local_choice_result(content.text, content.language or CODE_DEFAULT_LANGUAGE)
@@ -1722,6 +1797,8 @@ async def _solve_vision(content: VisionContent):
         attempts = len(clients) + 3
         image_sizes = iter((1280, 1024))
         messages = copy.deepcopy(messages)
+        output_retry_used = False
+        output_budget = max(4096, vision_token_limit) if len(image_blocks) > 3 else vision_token_limit
         for attempt in range(attempts):
             now = loop.time()
             key = next((index for index in key_order if reset_at(index) <= now), None)
@@ -1734,7 +1811,7 @@ async def _solve_vision(content: VisionContent):
                         model=m,
                         messages=copy.deepcopy(messages),
                         temperature=0.0,
-                        max_completion_tokens=max(4096, vision_token_limit) if len(image_blocks) > 3 else vision_token_limit,
+                        max_completion_tokens=output_budget,
                         **options,
                     )
 
@@ -1746,6 +1823,12 @@ async def _solve_vision(content: VisionContent):
                     raise RuntimeError('Vision provider returned no completion choices')
                 choice = completion.choices[0]
                 if getattr(choice, "finish_reason", None) == "length":
+                    if not output_retry_used and output_budget < 8192 and attempt + 1 < attempts:
+                        output_retry_used = True
+                        output_budget = min(8192, max(4096, output_budget * 2))
+                        messages.append({'role': 'user', 'content': 'Return compact JSON in the original requested schema. Keep reasoning brief and include the complete answer. The original question and all original images remain required; do not guess missing evidence.'})
+                        logger.info('Vision response reached its output limit; retrying once with %d tokens.', output_budget)
+                        continue
                     raise RuntimeError(f"{vision_model} stopped at the output token limit")
                 return choice.message.content or ""
             except Exception as exc:
@@ -1935,7 +2018,7 @@ async def _solve_vision(content: VisionContent):
                     "code_reviewed": code_reviewed,
                     "language": language,
                 }
-            errors.append(f"{vision_model}: returned empty/unparseable results")
+            errors.append(f"{vision_model}: no confirmed answer from the supplied evidence")
             unconfirmed = True
         except VisionRateLimitError as exc:
             rate_limit_resets.append(loop.time() + exc.retry_after)
@@ -1960,14 +2043,9 @@ async def _solve_vision(content: VisionContent):
                 "retry_after_seconds": delay,
             },
         )
-    unconfirmed_message = ("The sentence order could not be confirmed. Include every slash-delimited fragment clearly; no guessed sentence was returned."
-                           if sentence else "The chart values and percentage could not be verified against the options."
-                           if comparison else
-                           "Vision answer could not be confirmed. Include the complete question and every option in a clear image; no guessed answer was returned.")
     raise HTTPException(
         status_code=422 if unconfirmed else 502,
-        detail={"errors": errors, "code": "vision_unconfirmed" if unconfirmed else "vision_provider_failed",
-                "message": unconfirmed_message if unconfirmed else "All vision providers failed"},
+        detail=vision_failure_detail(errors, unconfirmed=unconfirmed, sentence=sentence, comparison=comparison, writing=writing),
     )
 
 

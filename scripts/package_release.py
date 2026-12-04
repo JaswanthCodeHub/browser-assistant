@@ -31,7 +31,7 @@ def release_files():
         'package.json','package-lock.json','tsconfig.json','.gitignore','.editorconfig','AGENTS.md','scripts/check_repo.py',
         'scripts/package_release.py','scripts/mark_workspace_build.cjs','scripts/start_journal_assistant.ps1','scripts/smoke_backend.py','scripts/test_separate_panel.cjs',
         'scripts/test_classroom_browser.cjs', 'scripts/test_manual_scan_browser.cjs', 'scripts/test_external_ide_browser.cjs', 'scripts/test_pseudocode_browser.cjs', 'scripts/test_sentence_scan_browser.cjs', 'scripts/test_keyword_transform_browser.cjs',
-        'scripts/test_writing_browser.cjs', '.github/workflows/ci.yml','.github/workflows/release.yml')))
+        'scripts/test_writing_browser.cjs', 'scripts/test_vision_recovery_browser.cjs', '.github/workflows/ci.yml','.github/workflows/release.yml')))
     return [('extension',extension),('backend',BACKEND),('source',source)]
 
 

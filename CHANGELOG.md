@@ -1,3 +1,9 @@
+# 2.9.52
+
+- Regenerate incomplete/malformed non-code answers in their original question format instead of requesting implementation code.
+- Retry a truncated Vision response once with a bounded larger output budget, retaining the original question and images and requiring the normal verification afterward.
+- Use complete supplied question/code text alongside the screenshot, report specific confirmation failure reasons, and reject option-labeled answers for typed fields.
+
 # 2.9.51
 
 - Support word-limited written responses such as essays and reviews as complete typed answers.

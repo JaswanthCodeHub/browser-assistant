@@ -1,0 +1,151 @@
+import json
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from fastapi import HTTPException
+import main
+
+
+TEXT = 'Which number is shown?\nQuestion format: select one answer.\nA. 4\nB. 5'
+ANSWER = [{'type': 'mcq', 'answer': 'Option A: 4'}]
+CHECK = {'readable': True, 'answers': [{'id': 1, 'answer': 'Option A: 4'}]}
+
+
+def response(payload, finish='stop'):
+    return SimpleNamespace(choices=[SimpleNamespace(finish_reason=finish,
+        message=SimpleNamespace(content=json.dumps(payload)))])
+
+
+class VisionRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    def fixture(self, replies):
+        create = Mock(side_effect=replies)
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        self.enterContext(patch.object(main, '_groq_clients', [client]))
+        self.enterContext(patch.object(main, 'VISION_MODELS', ['test-vision']))
+        self.enterContext(patch.object(main, 'VISION_MAX_TOKENS', 1200))
+        self.enterContext(patch.object(main, '_groq_key_index', 0))
+        self.enterContext(patch.object(main, '_vision_key_cooldowns', {}))
+        self.enterContext(patch.object(main, 'compress_image_base64', return_value='fixture-image'))
+        return create
+
+    async def solve(self):
+        return await main.solve_vision(main.VisionContent(image='fixture-image', text=TEXT,
+            url='https://example.test', practice_type='mcq', verify_answer=True,
+            require_answer_agreement=True))
+
+    async def test_invalid_mcq_repairs_in_original_answer_schema_then_requires_agreement(self):
+        create = self.fixture([response([{'type': 'mcq', 'answer': ''}]), response(ANSWER), response(CHECK)])
+        result = await self.solve()
+        self.assertTrue(result['answer_agreement'])
+        self.assertEqual(json.loads(result['results']), ANSWER)
+        repair = create.call_args_list[1].kwargs['messages'][-1]['content']
+        self.assertIn('same original question', repair)
+        self.assertNotIn('in Python only', repair)
+        self.assertNotIn('language field', repair)
+        self.assertEqual(create.call_count, 3)
+
+    async def test_nonempty_malformed_json_gets_one_schema_repair_then_verification(self):
+        malformed = SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop',
+            message=SimpleNamespace(content='{"type":"mcq","answer":'))])
+        create = self.fixture([malformed, response(ANSWER), response(CHECK)])
+        result = await self.solve()
+        self.assertTrue(result['answer_agreement'])
+        self.assertEqual(create.call_count, 3)
+        repair = create.call_args_list[1].kwargs['messages'][-1]['content']
+        self.assertIn('same original question', repair)
+        self.assertIn('Return [] when required evidence is insufficient', repair)
+
+    async def test_explicit_empty_or_blank_response_stays_uncertain_without_format_repair(self):
+        for raw in ('[]', '```json\n[]\n```', '', '{"results":[]}', '{"readable":false,"answers":[]}',
+                    '```json\n[{"readable":false,"answers":[]}]\n```'):
+            with self.subTest(raw=raw):
+                create = self.fixture([SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop',
+                    message=SimpleNamespace(content=raw))])])
+                with self.assertRaises(HTTPException) as caught:
+                    await self.solve()
+                self.assertEqual(caught.exception.status_code, 422)
+                self.assertEqual(caught.exception.detail['reason'], 'unconfirmed')
+                self.assertEqual(create.call_count, 1)
+
+    async def test_plain_option_extraction_is_repaired_before_any_answer_is_verified(self):
+        plain = SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop',
+            message=SimpleNamespace(content='Option A: 4'))])
+        create = self.fixture([plain, response(ANSWER), response(CHECK)])
+        result = await self.solve()
+        self.assertTrue(result['answer_verified'])
+        self.assertEqual(create.call_count, 3)
+        self.assertIn('failed validation', create.call_args_list[1].kwargs['messages'][-1]['content'])
+
+    async def test_one_output_budget_retry_preserves_images_and_still_checks_answer(self):
+        create = self.fixture([response([], finish='length'), response(ANSWER), response(CHECK)])
+        result = await self.solve()
+        self.assertTrue(result['answer_verified'])
+        self.assertEqual([call.kwargs['max_completion_tokens'] for call in create.call_args_list], [1200, 4096, 1200])
+        original = create.call_args_list[0].kwargs['messages']
+        retried = create.call_args_list[1].kwargs['messages']
+        self.assertEqual(retried[:len(original)], original)
+        self.assertIn('compact JSON', retried[-1]['content'])
+
+    async def test_complete_offscreen_code_context_reaches_primary_and_verifier(self):
+        full_text = ('What does the supplied function return?\nComplete code snippets:\n'
+                     'f(root) {\n' + '// full model row\n' * 50 + 'return ROOT_TAIL_VALUE;\n}\n'
+                     'Question format: select one answer.\nA. 4\nB. 5')
+        create = self.fixture([response(ANSWER), response(CHECK)])
+        result = await main.solve_vision(main.VisionContent(image='viewport-only', text=full_text,
+            url='https://example.test', practice_type='mcq', verify_answer=True,
+            require_answer_agreement=True))
+        self.assertTrue(result['answer_verified'])
+        primary = create.call_args_list[0].kwargs['messages']
+        self.assertIn('SOURCE COMPLETENESS', primary[0]['content'])
+        self.assertIn('offscreen when it is fully present in that text', primary[0]['content'])
+        for call in create.call_args_list:
+            self.assertIn(full_text, call.kwargs['messages'][1]['content'][0]['text'])
+
+    async def test_persistent_output_limit_is_bounded_and_explained(self):
+        create = self.fixture([response([], finish='length'), response([], finish='length')])
+        with self.assertRaises(HTTPException) as caught:
+            await self.solve()
+        self.assertEqual(create.call_count, 2)
+        self.assertEqual(caught.exception.status_code, 502)
+        self.assertEqual(caught.exception.detail['reason'], 'output_limit')
+        self.assertEqual(caught.exception.detail['action'], 'retry_scan')
+
+    async def test_output_retry_and_two_image_resizes_leave_room_for_success_and_verification(self):
+        class TooLarge(Exception):
+            status_code = 413
+        create = self.fixture([response([], finish='length'), TooLarge('input too large'),
+                               TooLarge('input too large'), response(ANSWER), response(CHECK)])
+        result = await self.solve()
+        self.assertTrue(result['answer_verified'])
+        self.assertEqual(create.call_count, 5)
+        self.assertEqual([call.kwargs['max_completion_tokens'] for call in create.call_args_list],
+                         [1200, 4096, 4096, 4096, 1200])
+
+    async def test_disagreement_is_not_retried_or_returned_as_a_verified_answer(self):
+        different = {'readable': True, 'answers': [{'id': 1, 'answer': 'Option B: 5'}]}
+        create = self.fixture([response(ANSWER), response(different)])
+        with self.assertRaises(HTTPException) as caught:
+            await self.solve()
+        self.assertEqual(create.call_count, 2)
+        self.assertEqual(caught.exception.detail['reason'], 'disagreement')
+        self.assertEqual(caught.exception.detail['code'], 'vision_unconfirmed')
+
+    def test_failure_categories_are_actionable_and_errors_are_sanitized(self):
+        cases = [
+            ('Required visual evidence was reported unreadable.', 'unreadable_evidence'),
+            ('The verification response did not include every answer in order.', 'invalid_response'),
+            ('Complete sentence fragments are required for verification.', 'incomplete_context'),
+            ('Writing review could not confirm all required points.', 'writing_review'),
+            ('vision: returned empty/unparseable results', 'invalid_response'),
+            ('The proposed answer does not match one complete displayed option.', 'invalid_response'),
+            ('The final visual solve did not use every original sentence fragment exactly once.', 'invalid_response'),
+        ]
+        for error, reason in cases:
+            with self.subTest(reason=reason):
+                detail = main.vision_failure_detail([error], unconfirmed=True)
+                self.assertEqual(detail['reason'], reason)
+                self.assertTrue(detail['action'])
+        detail = main.vision_failure_detail(['error gsk_fake'], unconfirmed=False)
+        self.assertNotIn('gsk_', str(detail))
+        self.assertEqual(detail['reason'], 'provider_failed')

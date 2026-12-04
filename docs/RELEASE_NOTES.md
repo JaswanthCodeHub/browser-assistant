@@ -1,3 +1,11 @@
+# Browser Assistant 2.9.52
+
+- MCQ response repair now preserves the original question and answer format. It no longer asks for Python implementation code after a non-code answer fails validation. Nonempty malformed responses get a bounded format repair; explicit empty answers remain unconfirmed.
+- A Vision completion that reaches its output limit gets one retry with a larger budget (capped at 8192 tokens), unchanged evidence and a compact-JSON reminder. Recovered answers still require normal verification. Confirmed disagreement is not retried into acceptance.
+- Primary and independent visual solves can use full supplied code/question text for portions outside the screenshot viewport. Actual chart/image facts still require readable visual evidence. Typed-answer checks reject option labels and preserve signs, case and significant spaces.
+- Failed scans distinguish disagreement, unreadable evidence, incomplete context, invalid output, exhausted output budget and writing-review failure. These changes fix reproduced recovery gaps; they cannot guarantee every model answer or eliminate genuine uncertainty.
+- Regression tests use mocked providers and locally fulfilled browser fixtures. Chrome 158.0.8127.108 checks verify useful errors, successful verified recovery, and no displayed answer when agreement is absent. No live course submission was used.
+
 # Browser Assistant 2.9.51
 
 - Recognize writing prompts with an explicit word range, including 100–140-word reviews and essays. Preserve the full instructions and notes, request a finished response, and use the existing single-field fill/submission flow after verification.
