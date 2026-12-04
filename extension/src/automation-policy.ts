@@ -13,6 +13,32 @@
             capabilities: { detect: true, read: true, fill: true, select: true, click: true, navigate: true, validate: true, submit: true },
         },
         {
+            id: 'sidus-net',
+            origins: ['https://www.sidus.net', 'https://sidus.net'],
+            domainSuffix: 'sidus.net',
+            paths: [],
+            adapter: 'semantic-mcq',
+            pageTypes: ['practice', 'quiz', 'code'],
+            capabilities: { detect: true, read: true, fill: true, select: true, click: true, navigate: true, validate: true, submit: true },
+        },
+        {
+            id: 'topin-tech',
+            origins: ['https://www.topin.tech', 'https://topin.tech'],
+            domainSuffix: 'topin.tech',
+            paths: [],
+            adapter: 'semantic-mcq',
+            pageTypes: ['practice', 'quiz', 'code'],
+            capabilities: { detect: true, read: true, fill: true, select: true, click: true, navigate: true, validate: true, submit: true },
+        },
+        {
+            id: 'aurora-admissions',
+            origins: ['https://admissions.aurora.edu.in'],
+            paths: [],
+            adapter: 'semantic-mcq',
+            pageTypes: ['practice', 'quiz', 'code'],
+            capabilities: { detect: true, read: true, fill: true, select: true, click: true, navigate: true, validate: true, submit: true },
+        },
+        {
             id: 'ccbp-learning-practice',
             origins: ['https://learning.ccbp.in'],
             paths: [],
@@ -45,7 +71,8 @@
         try { url = new URL(location.href); } catch { return null; }
         if (!['http:', 'https:'].includes(url.protocol)) return null;
         const origin = url.origin;
-        return targets.find((target) => target.origins.includes(origin)
+        const hostname = url.hostname;
+        return targets.find((target) => (target.origins.includes(origin) || (target.domainSuffix && (hostname === target.domainSuffix || hostname.endsWith('.' + target.domainSuffix))))
             && (!target.paths?.length || target.paths.some((path) => location.pathname === path || location.pathname.startsWith(path)))
             && (!target.marker || doc.querySelector(target.marker))) || {
             id: `website:${origin}`,
@@ -93,6 +120,17 @@
         id: 'semantic-mcq',
         getQuestion(doc) {
             const visible = (element) => element.getClientRects().length > 0;
+            // Login, signup, and OTP screens never contain practice questions.
+            if ([...doc.querySelectorAll('input[type="password"]')].some(el => visible(el) && !el.closest('#assistant-root'))) {
+                return null;
+            }
+            try {
+                const path = doc.defaultView?.location?.pathname || '';
+                if (/\/(?:login|sign-?in|sign-?up|register|auth|sso|forgot-password|reset-password|otp|verify-otp)(?:\/|$)/i.test(path)
+                    && !doc.querySelector('.ace_editor,.monaco-editor,.CodeMirror,#generic-question-container')) {
+                    return null;
+                }
+            } catch {}
             const preserveMatrices = (clone) => {
                 for (const math of clone.querySelectorAll('math')) {
                     const tables = math.querySelectorAll('mtable');
@@ -113,7 +151,7 @@
                     renderer.replaceWith(doc.createTextNode(` ${JSON.stringify(cells).replace(/"/g, '')} `));
                 }
             };
-            const textOf = (element, preserveCode = false) => {
+            const textOf = (element, preserveLines = false) => {
                 if (!element) return '';
                 const clone = element.cloneNode(true);
                 preserveMatrices(clone);
@@ -122,16 +160,10 @@
                     const source = typeof browserAssistantCachedMcqSnippet === 'function'
                         ? browserAssistantCachedMcqSnippet(editors[index]) : undefined;
                     if (typeof source === 'string') block.textContent = '\n' + source + '\n';
-                    else if (preserveCode) {
-                        const lines = [...editors[index].querySelectorAll('.ace_line,.view-line,.CodeMirror-line')];
-                        if (lines.length) block.textContent = '\n' + lines.map(line => line.textContent || '').join('\n') + '\n';
-                    }
                 });
                 clone.querySelectorAll('.ace_gutter,.line-numbers,.line-numbers-rows,.linenumber,.margin-view-overlays,script,style').forEach(node => node.remove());
-                if (preserveCode && element.querySelector('pre,code,.ace_editor,.CodeMirror,.monaco-editor')) {
-                    return (clone.textContent || '').trim();
-                }
-                return (clone.textContent || '').replace(/\s+/g, ' ').trim();
+                const value = clone.textContent || '';
+                return preserveLines ? value.replace(/\r\n?/g, '\n').trim() : value.replace(/\s+/g, ' ').trim();
             };
             const optionIdentity = element => {
                 if (!element) return '';
@@ -312,10 +344,10 @@
                 if (gapSet || phraseSet || (headings.length && /read the (?:text|comments|passage)/i.test(pageText))) return null;
             }
             const nativeRegion = doc.querySelector('#generic-question-container');
-            const nativeLabels = [...(nativeRegion?.querySelectorAll('.drag-and-drop-option-label') || [])]
-                .filter(label => visible(label) && label.parentElement?.querySelector('.drag-icon-container[draggable="true"]'));
+            const nativeLabels = [...(nativeRegion?.querySelectorAll('.drag-and-drop-option-label') || [])].filter(visible);
             const nativePrompt = nativeRegion?.querySelector('#generic-question-wrapper-id');
-            if (nativeLabels.length >= 2 && nativeLabels.length <= 30 && nativePrompt) {
+            if (nativeLabels.length >= 2 && nativeLabels.length <= 30 && nativePrompt
+                && nativeLabels.every(label => label.parentElement.querySelector('.drag-icon-container[draggable="true"]'))) {
                 const options = nativeLabels.map((label, index) => ({ index, text: textOf(label), node: label.parentElement }));
                 if (new Set(options.map(option => option.text)).size === options.length) return {
                     type: 'ordering', dragKind: 'native-ccbp', text: textOf(nativePrompt), container: nativeRegion, options,
@@ -330,7 +362,7 @@
                         const clone = region.cloneNode(true);
                         clone.querySelectorAll(`${dragSelector},button,[role="button"],script,style`).forEach(node => node.remove());
                         const prompt = textOf(clone);
-                        if (/rearrange|correct order|order the|sort the/i.test(prompt) && prompt.length < 7000) return {
+                        if (/rearrange|correct order|order the|sort the|\b(?:un)?jumbl(?:e|ed|ing)?\b|\bchronological(?:ly)?\b|\bsequence of (?:events|steps)\b/i.test(prompt) && prompt.length < 7000) return {
                             type: 'ordering', text: prompt, container: region, options: rows.map((row, index) => ({
                                 index, text: textOf(row), node: row,
                                 id: row.getAttribute('data-rbd-draggable-id') || row.getAttribute('data-rfd-draggable-id'),
@@ -339,8 +371,19 @@
                     }
                 }
             }
+            const uiCheckboxPattern = /^(?:remember\s*me|keep\s+me\s+(?:signed|logged)\s+in|stay\s+signed\s+in|show\s+password|accept.*terms|privacy\s*policy|agree\s+to)/i;
             const allControls = [...doc.querySelectorAll('input[type="radio"]:not(:disabled),input[type="checkbox"]:not(:disabled),[role="radio"]:not([aria-disabled="true"]),[role="checkbox"]:not([aria-disabled="true"])')]
-                .filter((control) => visible(control) || (control.matches('input[type="radio"],input[type="checkbox"]') && [...(control.labels || [])].some(visible)));
+                .filter((control) => visible(control) || (control.matches('input[type="radio"],input[type="checkbox"]') && [...(control.labels || [])].some(visible)))
+                .filter((control) => {
+                    if (control.closest('nav,aside,header,footer,#assistant-root')) return false;
+                    if (control.closest('form')?.querySelector('input[type="password"]')) return false;
+                    if (control.matches('input[type="checkbox"],[role="checkbox"]')) {
+                        const labelEl = control.labels?.[0] || control.closest('label');
+                        const lbl = (labelEl?.textContent || control.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+                        if (lbl && uiCheckboxPattern.test(lbl)) return false;
+                    }
+                    return true;
+                });
             const groups = new Map();
             for (const control of allControls) {
                 // Radio buttons with the same name are one question even when
@@ -379,10 +422,10 @@
                         || input?.closest('label')
                         || (control.matches('label') ? control : null);
                     const optionControl = label && input ? label : control;
-                    const optionText = textOf(label, true) || textOf(control, true) || control.getAttribute('aria-label') || control.getAttribute('value') || '';
+                    const optionText = textOf(label) || textOf(control) || control.getAttribute('aria-label') || control.getAttribute('value') || '';
                     return {
                         index, input, control: optionControl, node: label || control,
-                        text: optionText.trim(),
+                        text: optionText.replace(/\s+/g, ' ').trim(),
                         identityText: optionIdentity(label || control) || optionText.replace(/\s+/g, ' ').trim(),
                         isSelected: () => Boolean(input?.checked || optionControl.getAttribute('aria-checked') === 'true'),
                     };

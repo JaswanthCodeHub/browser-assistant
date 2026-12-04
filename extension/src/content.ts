@@ -14,7 +14,7 @@ function mountJournalCountdown(signal: AbortSignal) {
     function getCountdownLabel() {
         const now = Date.now();
         const path = location.pathname.replace(/\/$/, '');
-        const aurora = location.origin === 'https://sidus.net' || location.origin === 'https://www.sidus.net';
+        const aurora = location.origin === 'https://sidus.net' || location.origin === 'https://www.sidus.net' || location.origin === 'https://admissions.aurora.edu.in' || location.origin.includes('topin.tech');
         const visible = timers.filter(timer => timer.deadline > now
             && (!aurora || (path.startsWith('/modules/reflective-journal/') && timer.path !== path)));
         if (!visible.length) return '';
@@ -283,6 +283,7 @@ function mountJournalCountdown(signal: AbortSignal) {
     let extensionAlive = true; // false after extension reload invalidates context
     let historyItems = [];
     let isHistoryOpen = false;
+    let customQuestionText = '';
     const automationPolicy = window.BrowserAssistantAutomationPolicy;
     const automation: AssistantAutomationState = {
         state: 'IDLE', running: false, paused: false, runId: 0,
@@ -304,7 +305,7 @@ function mountJournalCountdown(signal: AbortSignal) {
 
     let panelToken = '';
     let floatingMinimal = false;
-    const panelControlSelector = 'button,select,textarea,summary';
+    const panelControlSelector = 'button,input,select,textarea,summary';
     const panelControls = new WeakMap<Element, string>();
     const panelDocumentId = crypto.randomUUID();
     let panelControlId = 0;
@@ -334,6 +335,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             const clone = copies[index];
             clone.setAttribute('data-panel-control', id);
             if (control instanceof HTMLTextAreaElement) clone.textContent = control.value;
+            if (control instanceof HTMLInputElement) clone.setAttribute('value', control.value);
             if (control instanceof HTMLSelectElement) {
                 clone.querySelectorAll('option').forEach((option, optionIndex) => {
                     option.toggleAttribute('selected', control.options[optionIndex].selected);
@@ -349,6 +351,14 @@ function mountJournalCountdown(signal: AbortSignal) {
             toggleDirectAutomation();
             return {ok: true};
         }
+        if (request.operation === 'answer-submit') {
+            runSingleQuestionAutomation(true);
+            return {ok: true};
+        }
+        if (request.operation === 'select-only') {
+            runSingleQuestionAutomation(false);
+            return {ok: true};
+        }
         if (request.operation === 'journal') {
             if (window.BrowserAssistantJournal?.matches()) void window.BrowserAssistantJournal.start();
             return {ok: true};
@@ -361,7 +371,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         if (request.operation === 'click' && control.matches('button,summary')) {
             control.click();
         } else if (request.operation === 'value' && typeof request.value === 'string' && request.value.length <= 20000
-            && (control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement)) {
+            && (control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement || control instanceof HTMLInputElement)) {
             if (control instanceof HTMLSelectElement && ![...control.options].some(option => option.value === request.value)) {
                 return {error: 'That choice is no longer available.'};
             }
@@ -406,23 +416,44 @@ function mountJournalCountdown(signal: AbortSignal) {
         }
         const busy = automation.running || isScanning || dragState.dragging || Boolean(window.BrowserAssistantJournalBusy)
             || Boolean(root.contains(document.activeElement) && document.activeElement?.matches('textarea,input,select,[contenteditable="true"]'));
+        const cleanupLifecycle = (preserveReopenState = true) => {
+            if (disposed) return;
+            if (preserveReopenState) {
+                try {
+                    sessionStorage.setItem('browserAssistantReopenAfterUpdate', JSON.stringify({
+                        isCollapsed, isHidden, selectedTab, selectedMode,
+                    }));
+                } catch {}
+            }
+            disposed = true; extensionAlive = false; automation.running = false; automation.runId++;
+            lifecycle.abort();
+            for (const cleanup of navigationCleanup) cleanup();
+            for (const timer of pendingTimeouts) window.clearTimeout(timer);
+            pendingTimeouts.clear(); root.remove();
+            try { chrome.runtime.onMessage.removeListener(updateListener); } catch {}
+        };
         if (request.action === 'assistantUpdateStatus') {sendResponse({busy});return false;}
         if (request.action !== 'assistantPrepareUpdate') return false;
         if (busy) {sendResponse({ready:false});return false;}
+        cleanupLifecycle(true);
+        sendResponse({ready:true});
+        return false;
+    };
+    const teardownOnExtensionCleanup = () => {
+        if (disposed) return;
         try {
             sessionStorage.setItem('browserAssistantReopenAfterUpdate', JSON.stringify({
                 isCollapsed, isHidden, selectedTab, selectedMode,
             }));
         } catch {}
-        disposed = true; extensionAlive = false; automation.runId++;
+        disposed = true; extensionAlive = false; automation.running = false; automation.runId++;
         lifecycle.abort();
         for (const cleanup of navigationCleanup) cleanup();
         for (const timer of pendingTimeouts) window.clearTimeout(timer);
         pendingTimeouts.clear(); root.remove();
-        chrome.runtime.onMessage.removeListener(updateListener);
-        sendResponse({ready:true});
-        return false;
+        try { chrome.runtime.onMessage.removeListener(updateListener); } catch {}
     };
+    document.addEventListener('browser-assistant-cleanup', teardownOnExtensionCleanup, {signal: lifecycle.signal});
     chrome.runtime.onMessage.addListener(updateListener);
     function requestWorkspaceUpdate() {
         if (!document.hidden && !disposed) void chrome.runtime.sendMessage({action:'checkWorkspaceUpdate'}).catch(() => {});
@@ -500,17 +531,32 @@ function mountJournalCountdown(signal: AbortSignal) {
             ]) };
         }
         if (question.type !== 'short-answer' && question.options.length < 2) return null;
-        // Keep snippet line breaks/indentation in the model input. Identity
-        // comparison and signatures normalize presentation whitespace separately.
-        return { ...question, text: question.text.trim(), options: question.options.map((option, index) => ({
-            ...option, index, text: option.text.trim(),
+        return { ...question, text: question.text, options: question.options.map((option, index) => ({
+            ...option, index, text: option.text,
         })), signature: questionSignature(question.identityText || question.text, question.options)
             + (window.BrowserAssistantQuestionVisuals?.nodes(question).length ? `|visual:${window.BrowserAssistantQuestionVisuals.fingerprint(question)}` : '') };
     }
 
     const AUTO_RESUME_KEY = 'browserAssistantResumeAuthorizedQa';
 
+    function isPortalLoginPage() {
+        try {
+            const passwords = [...document.querySelectorAll('input[type="password"]')]
+                .filter(node => node.getClientRects().length > 0 && !node.closest('#assistant-root'));
+            if (passwords.length > 0) return true;
+            const path = window.location?.pathname || '';
+            if (/\/(?:login|sign-?in|sign-?up|register|auth|sso|forgot-password|reset-password|otp|verify-otp)(?:\/|$)/i.test(path)
+                && !document.querySelector('.ace_editor,.monaco-editor,.CodeMirror,#generic-question-container')) {
+                return true;
+            }
+        } catch {}
+        return false;
+    }
+
     function questionDetectionError() {
+        if (typeof isPortalLoginPage === 'function' && isPortalLoginPage()) {
+            return 'Portal requires sign-in. Sign in first, then click Start or Resume.';
+        }
         const codingPage = window.location.origin === 'https://learning.ccbp.in'
             && /^\/question\//.test(window.location.pathname);
         if (codingPage) return window.BrowserAssistantCoding?.getDetectionError()
@@ -524,6 +570,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             const pausedAt = Date.now();
             if (!(await waitWhilePaused(runId))) return null;
             if (deadline !== null) deadline += Date.now() - pausedAt;
+            if (typeof isPortalLoginPage === 'function' && isPortalLoginPage()) return null;
             const context = getAutomationContext();
             if (context.mode !== 'FULL' || context.target.id !== automation.targetId) return null;
             if (context.target.id === 'ccbp-learning-practice' && getAutomationAdapter(context)?.isWaitingForInstructor?.(document)) {
@@ -618,8 +665,11 @@ function mountJournalCountdown(signal: AbortSignal) {
             return cells.length && cells.every(row => row.length === cells[0].length
                 && row.every(cell => /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(cell))) ? JSON.stringify(cells) : '';
         };
+        const softNorm = (str: string) => (str || '').trim().toLowerCase().replace(/\s+/g, ' ');
         const matchesOption = (option: string, candidate: string) => {
+            if (!option || !candidate) return false;
             if (normalize(option) === normalize(candidate)) return true;
+            if (!/[\r\n]/.test(option + candidate) && softNorm(option) === softNorm(candidate)) return true;
             const complexity = complexityKey(option);
             if (complexity && complexity === complexityKey(candidate)) return true;
             const matrix = matrixQuestion && matrixKey(option);
@@ -654,6 +704,8 @@ function mountJournalCountdown(signal: AbortSignal) {
         const start = document.getElementById('assistant-auto-start-btn') as HTMLButtonElement;
         const pause = document.getElementById('assistant-auto-pause-btn') as HTMLButtonElement;
         const stop = document.getElementById('assistant-auto-stop-btn') as HTMLButtonElement;
+        const answerSubmit = document.getElementById('assistant-auto-answer-submit-btn') as HTMLButtonElement;
+        const selectOnlyBtn = document.getElementById('assistant-auto-select-only-btn') as HTMLButtonElement;
         const backend = document.getElementById('assistant-backend-build');
         if (backend) {
             backend.hidden = !backendVersion || backendVersion === extensionVersion;
@@ -665,7 +717,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             journal.mount(document.getElementById('assistant-journal-slot'));
             if (status) status.textContent = `Build ${extensionVersion} · Reflective Journal · ${current.state}`;
             if (statusBadge) {statusBadge.textContent = current.state; statusBadge.dataset.state = current.state.toLowerCase();}
-            if (page) page.textContent = 'Aurora · Reflective Journal';
+            if (page) page.textContent = location.origin.includes('topin.tech') ? 'Topin · Coding & MCQ Practice' : 'Aurora · Reflective Journal';
             if (completed) completed.textContent = String(current.completed || 0);
             if (question) question.textContent = current.title || 'Select an ongoing reflective journal';
             if (progress) progress.textContent = `${current.completed || 0} / 1`;
@@ -673,6 +725,8 @@ function mountJournalCountdown(signal: AbortSignal) {
             if (start) {start.disabled = current.running; start.textContent = '▶ Start journal automation';}
             if (pause) {pause.disabled = !current.running || current.submitting; pause.textContent = current.paused ? 'Resume' : 'Pause';}
             if (stop) stop.disabled = !current.running;
+            if (answerSubmit) answerSubmit.disabled = Boolean(current.running);
+            if (selectOnlyBtn) selectOnlyBtn.disabled = true;
             const diagnostic = document.getElementById('assistant-export-question-btn');
             if (diagnostic) diagnostic.hidden = true;
             return;
@@ -682,8 +736,9 @@ function mountJournalCountdown(signal: AbortSignal) {
         if (diagnostic) diagnostic.hidden = false;
         const context = getAutomationContext();
         const authorized = context.mode === 'FULL';
+        const loginPage = typeof isPortalLoginPage === 'function' && isPortalLoginPage();
         let currentQuestion = automation.batch?.title || (automation.running && automation.codingQuestionText);
-        if (!currentQuestion && authorized) {
+        if (!currentQuestion && authorized && !loginPage) {
             const detected = getAuthorizedQuestion(context);
             currentQuestion = detected?.title || detected?.text;
         }
@@ -700,20 +755,26 @@ function mountJournalCountdown(signal: AbortSignal) {
         }
         if (page) page.textContent = pageName;
         if (completed) completed.textContent = String(automation.completed);
-        if (question) question.textContent = currentQuestion || '—';
+        if (question) question.textContent = loginPage ? 'Sign-in screen' : (currentQuestion || '—');
         if (progress) progress.textContent = deferred ? `${automation.completed} completed · ${deferred} deferred` : `${automation.completed} / —`;
         if (latest) {
-            const reviewing = ['WAITING_FOR_REVIEW', 'DEFERRING_QUESTION', 'REVIEW_NEEDED'].includes(automation.state);
+            const reviewing = ['WAITING_FOR_REVIEW', 'DEFERRING_QUESTION', 'REVIEW_NEEDED', 'SELECTED'].includes(automation.state);
             latest.textContent = automation.error
                 ? reviewing ? automation.error : `⚠ ${automation.error}`
-                : authorized
-                    ? `Current status: ${automation.state.replace(/_/g, ' ').toLowerCase()}.`
-                    : 'Automation is available only on an authorized QA page.';
+                : loginPage
+                    ? 'Sign in on the portal first, then click Start automation.'
+                    : automation.state === 'SELECTED'
+                        ? 'Answer selected without submitting. Review and submit manually.'
+                        : authorized
+                            ? `Current status: ${automation.state.replace(/_/g, ' ').toLowerCase()}.`
+                            : 'Automation is available only on an authorized QA page.';
             latest.classList.toggle('has-error', Boolean(automation.error) && !reviewing);
         }
         if (start) start.disabled = !authorized || automation.running;
         if (pause) { pause.disabled = !automation.running; pause.textContent = automation.paused ? 'Resume' : 'Pause'; }
         if (stop) stop.disabled = !automation.running;
+        if (answerSubmit) answerSubmit.disabled = !authorized || automation.running || loginPage;
+        if (selectOnlyBtn) selectOnlyBtn.disabled = !authorized || automation.running || loginPage;
     }
 
     function pauseOrResumeAutomation() {
@@ -732,6 +793,8 @@ function mountJournalCountdown(signal: AbortSignal) {
         automation.running = false;
         automation.paused = false;
         automation.pendingNavigation = false;
+        automation.singleQuestion = false;
+        automation.selectOnly = false;
         automation.state = reason;
         if (reason === 'REVIEW_NEEDED') automation.error = 'Review deferred questions on the portal.';
         updateAutomationUI();
@@ -936,7 +999,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         return null;
     }
 
-    async function runCodingAutomation(question, runId, repairAttempt = 0, feedback = '', starterCode = null) {
+    async function runCodingAutomation(question, runId, repairAttempt = 0, feedback = '', starterCode = null, submitAfterFill = true) {
         automation.codingQuestionText = question.title || 'Coding question';
         const active = () => automation.running && automation.runId === runId;
         const webProject = question.language === 'web';
@@ -990,6 +1053,12 @@ function mountJournalCountdown(signal: AbortSignal) {
             if (!active()) return;
             const current = getAutomationContext();
             if (!verified?.ok || verified.value !== code || getAuthorizedQuestion(current)?.signature !== question.signature) throw new Error('Editor or question changed before submission.');
+            if (!submitAfterFill) {
+                automation.error = '';
+                stopAutomation('SELECTED');
+                if (typeof showAutomationNotice === 'function') showAutomationNotice('Code inserted without submitting. Review and submit manually.');
+                return true;
+            }
             const submit = window.BrowserAssistantCoding.getSubmit(document);
             if (!automationPolicy.canExecute('submit', current) || !submit) throw new Error('Code filled. No unique enabled Submit button found.');
             const previousResult = window.BrowserAssistantCoding.getResult(document);
@@ -1213,7 +1282,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         return true;
     }
 
-    async function runOnlineIdeAutomation(question: AssistantOnlineIdeQuestion) {
+    async function runOnlineIdeAutomation(question: AssistantOnlineIdeQuestion, submitAfterFill = true) {
         if (question.solved) {
             stopAutomation('ALREADY_SOLVED');
             return;
@@ -1293,7 +1362,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             if (solution.language && solution.language !== 'javascript') throw new Error('The IDE solution did not use the required JavaScript language.');
             let instructions = `Copy into ${targetFile} in the matching IDE tab, then save.`;
             const context = getAutomationContext();
-            if (ide?.found && question.workspace && response.data.code_reviewed === true
+            if (submitAfterFill && ide?.found && question.workspace && response.data.code_reviewed === true
                 && automationPolicy.canExecute('fill',context) && automationPolicy.canExecute('submit',context)) {
                 automation.state = 'WAITING_FOR_IDE';
                 updateAutomationUI();
@@ -1348,11 +1417,6 @@ function mountJournalCountdown(signal: AbortSignal) {
         const adapter = getAutomationAdapter(initial);
         if (!adapter || initial.target.id !== automation.targetId) {
             stopAutomation('UNAUTHORIZED');
-            return false;
-        }
-        if (initial.target.id === 'ccbp-learning-practice' && isClassQuizRoute(location.pathname)) {
-            automation.error = `${reason} Classroom quiz paused for review; no unconfirmed answer was submitted.`;
-            stopAutomation('PAUSED');
             return false;
         }
         const fresh = getAuthorizedQuestion(initial);
@@ -1415,7 +1479,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         return false;
     }
 
-    async function solveCompoundQuestion(compound, runId, adapter) {
+    async function solveCompoundQuestion(compound, runId, adapter, submitAfterFill = true) {
         const url = location.href;
         const freeResponse = compound.type === 'compound-short-answer';
         const findCurrent = (position) => {
@@ -1507,6 +1571,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             }
             if (!selected) throw new Error(`The answer could not be entered for linked question ${position + 1}. Review the group before submitting.`);
         }
+        if (!submitAfterFill) return { selectedOnly: true };
         return waitForQuestionSubmit(compound, runId, adapter, null, '', answers);
     }
 
@@ -1549,7 +1614,16 @@ function mountJournalCountdown(signal: AbortSignal) {
     }
 
     async function startPracticeAutomation() {
+        const singleQuestion = typeof automation !== 'undefined' && Boolean(automation.singleQuestion);
+        const selectOnly = typeof automation !== 'undefined' && Boolean(automation.selectOnly);
         if (window.BrowserAssistantJournal?.matches()) {
+            if (selectOnly) {
+                automation.state = 'PAUSED';
+                automation.error = 'Journal automation submits when ready. Use Alt + A or Alt + Shift + J on journal pages.';
+                updateAutomationUI();
+                if (typeof showAutomationNotice === 'function') showAutomationNotice(automation.error);
+                return;
+            }
             await window.BrowserAssistantJournal.start(); updateAutomationUI(); return;
         }
         if (window.location.origin === 'https://learning.ccbp.in' && window.location.pathname === '/') {
@@ -1558,10 +1632,23 @@ function mountJournalCountdown(signal: AbortSignal) {
             updateAutomationUI();
             return;
         }
+        if (typeof isPortalLoginPage === 'function' && isPortalLoginPage()) {
+            automation.state = 'PAUSED';
+            automation.error = 'Sign in on the portal first, then click Start automation.';
+            updateAutomationUI();
+            return;
+        }
         // A question opened by the user uses the one-question solver below.
         // Only an explicit Start on the problem list begins a filtered batch.
         // Do not enter the batch's return phase before solving this question.
         if (window.location.pathname.replace(/\/$/, '') === '/problems-set') {
+            if (singleQuestion) {
+                automation.state = 'OPEN_PRACTICE';
+                automation.error = 'Open a coding question first before using single-question shortcuts.';
+                updateAutomationUI();
+                if (typeof showAutomationNotice === 'function') showAutomationNotice(automation.error);
+                return;
+            }
             await startCodingBatch(); return;
         }
         const initialContext = getAutomationContext();
@@ -1574,14 +1661,14 @@ function mountJournalCountdown(signal: AbortSignal) {
         }
         const onlineIde = window.BrowserAssistantCoding?.getOnlineIdeQuestion?.(document, location);
         if (onlineIde && automationPolicy.canExecute('navigate', initialContext)) {
-            await runOnlineIdeAutomation(onlineIde);
+            await runOnlineIdeAutomation(onlineIde, !selectOnly);
             return;
         }
         // Course instruction pages have no options yet. Start the selected
         // practice first, then resume when its first question is available.
         const waitingForInstructor = initialContext.target.id === 'ccbp-learning-practice'
             && adapter.isWaitingForInstructor?.(document);
-        if (!waitingForInstructor && !getAuthorizedQuestion(initialContext)) {
+        if (!singleQuestion && !waitingForInstructor && !getAuthorizedQuestion(initialContext)) {
             const startPractice = adapter.getStartPractice?.(document);
             if (startPractice && automationPolicy.canExecute('navigate', initialContext)) {
                 automation.state = 'STARTING_PRACTICE';
@@ -1626,7 +1713,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                 continue;
             }
             const finalSubmit = currentAdapter.getFinalQuizSubmit?.(document);
-            if (finalSubmit && getAuthorizedQuestion(context)?.compoundSubmit !== finalSubmit) {
+            if (finalSubmit && !selectOnly && getAuthorizedQuestion(context)?.compoundSubmit !== finalSubmit) {
                 const submitted = await submitCompletedQuiz(finalSubmit, currentAdapter, runId);
                 if (!automation.running || automation.runId !== runId) break;
                 if (!submitted) automation.error = 'Final Submit was clicked; the portal did not show a submission confirmation. Check its status.';
@@ -1639,7 +1726,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                 continue;
             }
             const submittedAdvance = currentAdapter.getSubmittedAdvance?.(document);
-            if (submittedAdvance) {
+            if (submittedAdvance && !singleQuestion) {
                 if (!automationPolicy.canExecute('click', context)) {
                     automation.error = 'Target policy does not permit Next.'; stopAutomation('UNAUTHORIZED'); break;
                 }
@@ -1663,7 +1750,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                     stopAutomation('REVIEW_NEEDED');
                     break;
                 }
-                const nextPractice = currentAdapter.getNextPractice?.(document);
+                const nextPractice = !singleQuestion ? currentAdapter.getNextPractice?.(document) : null;
                 if (!nextPractice) { stopAutomation('COMPLETED'); break; }
                 if (!automationPolicy.canExecute('navigate', context) && !automationPolicy.canExecute('click', context)) {
                     stopAutomation('COMPLETED');
@@ -1692,7 +1779,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                 automation.error = questionDetectionError();
                 stopAutomation('PAUSED'); break;
             }
-            if (question.type === 'code') { await runCodingAutomation(question, runId); break; }
+            if (question.type === 'code') { await runCodingAutomation(question, runId, 0, '', null, !selectOnly); break; }
             if (automation.deferredQuestions.has(question.signature)) {
                 automation.currentSignature = question.signature;
                 if (automation.retriedDeferredQuestions.has(question.signature)) {
@@ -1705,9 +1792,20 @@ function mountJournalCountdown(signal: AbortSignal) {
             automation.currentSignature = question.signature;
             if (question.compoundQuestions) {
                 try {
-                    const ready = await solveCompoundQuestion(question, runId, currentAdapter);
-                    if (ready?.button && automation.running && automation.runId === runId
-                        && await submitPracticeAnswer(question, ready.button, runId, currentAdapter)) continue;
+                    const ready = await solveCompoundQuestion(question, runId, currentAdapter, !selectOnly);
+                    if (selectOnly && ready && 'selectedOnly' in ready && ready.selectedOnly) {
+                        if (typeof showAutomationNotice === 'function') showAutomationNotice('Answers selected without submitting. Review and submit manually.');
+                        stopAutomation('SELECTED');
+                        break;
+                    }
+                    if (ready && 'button' in ready && ready.button && automation.running && automation.runId === runId
+                        && await submitPracticeAnswer(question, ready.button, runId, currentAdapter)) {
+                        if (singleQuestion) {
+                            if (automation.running && automation.runId === runId) stopAutomation('COMPLETED');
+                            break;
+                        }
+                        continue;
+                    }
                 } catch (error) {
                     if (automation.running && automation.runId === runId) {
                         automation.error = error.message || 'Linked questions could not be completed.';
@@ -1718,7 +1816,8 @@ function mountJournalCountdown(signal: AbortSignal) {
             }
             automation.state = 'SOLVING'; updateAutomationUI();
             const requireClassQuizAgreement = location.origin === 'https://learning.ccbp.in'
-                && question.selectionType === 'single' && isClassQuizRoute(location.pathname);
+                && question.selectionType === 'single' && typeof isClassQuizRoute === 'function'
+                && isClassQuizRoute(location.pathname);
             const requireCodeQuestionAgreement = location.origin === 'https://learning.ccbp.in'
                 && question.selectionType === 'single'
                 && (Boolean(document.querySelector('.ace_editor,.monaco-editor,.CodeMirror'))
@@ -1734,8 +1833,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                         throw new Error(`Drag-and-drop needs backend 2.9.10 or newer. Backend ${backendVersion} is running. Restart it, then start automation again.`);
                     }
                 }
-                if (location.origin === 'https://learning.ccbp.in'
-                    && (/^\/primitive-coding(?:-review)?\/practice\//.test(location.pathname) || isClassQuizRoute(location.pathname))
+                if (location.origin === 'https://learning.ccbp.in' && /^\/primitive-coding(?:-review)?\/(?:practice|quiz)\//.test(location.pathname)
                     && document.querySelector('.ace_editor,.monaco-editor,.CodeMirror')) {
                     const snapshot = await readMcqSnippetSnapshot(question, runId);
                     if (!snapshot?.ok) throw new Error(snapshot?.error || 'Full code snippet could not be read.');
@@ -1778,6 +1876,11 @@ function mountJournalCountdown(signal: AbortSignal) {
                 if (!automation.running || automation.runId !== runId) break;
                 automation.error = error.message || 'Local AI server unavailable.';
                 if (['answer_unconfirmed', 'vision_unconfirmed'].includes(error.code)) {
+                    if (requireClassQuizAgreement || requireCodeQuestionAgreement) {
+                        automation.error = `${automation.error} no unconfirmed answer was submitted; review this question manually.`;
+                        stopAutomation('PAUSED');
+                        break;
+                    }
                     if (await continueAfterUnverifiedQuestion(question, runId, automation.error)) continue;
                 } else stopAutomation('ERROR');
                 break;
@@ -1881,16 +1984,32 @@ function mountJournalCountdown(signal: AbortSignal) {
                 if (current.submitted) break;
             }
             if (!automation.running) break;
-            if (current.submitted || currentAdapter.getSubmittedAdvance?.(document)) continue;
+            if (current.submitted || currentAdapter.getSubmittedAdvance?.(document)) {
+                if (singleQuestion) { stopAutomation(selectOnly ? 'SELECTED' : 'COMPLETED'); break; }
+                continue;
+            }
             if (!shortAnswer && !ordering && current.selectionType === 'multiple' && current.options.some(option => Boolean(option.isSelected?.() || option.input?.checked) !== answerIndexes.includes(option.index))) {
                 automation.error = 'Multiple-answer selection could not be verified.'; stopAutomation('PAUSED'); break;
+            }
+            if (selectOnly) {
+                automation.error = '';
+                if (typeof showAutomationNotice === 'function') showAutomationNotice('Answer selected without submitting. Review and submit manually.');
+                stopAutomation('SELECTED');
+                break;
             }
             let ready;
             try { ready = await waitForQuestionSubmit(question, runId, currentAdapter, answerIndexes, answerText); }
             catch (error) { automation.error = error.message; stopAutomation('PAUSED'); break; }
             if (!ready || !automation.running || automation.runId !== runId) break;
-            if (ready.submitted) continue;
+            if (ready.submitted) {
+                if (singleQuestion) { stopAutomation('COMPLETED'); break; }
+                continue;
+            }
             if (!(await submitPracticeAnswer(question, ready.button, runId, currentAdapter))) break;
+            if (singleQuestion) {
+                if (automation.running && automation.runId === runId) stopAutomation('COMPLETED');
+                break;
+            }
         }
     }
 
@@ -1962,8 +2081,24 @@ function mountJournalCountdown(signal: AbortSignal) {
      *  - No response from background (unknown action)
      *  - Timeout (background hung)
      */
+    function handleContextInvalidated() {
+        extensionAlive = false;
+        try {
+            sessionStorage.setItem('browserAssistantReopenAfterUpdate', JSON.stringify({
+                isCollapsed, isHidden, selectedTab, selectedMode,
+            }));
+        } catch {}
+        disposed = true; automation.running = false; automation.runId++;
+        lifecycle.abort();
+        for (const timer of pendingTimeouts) window.clearTimeout(timer);
+        pendingTimeouts.clear();
+        root.remove();
+        document.dispatchEvent(new CustomEvent('browser-assistant-cleanup'));
+    }
+
     function safeSendMessage(msg: AssistantMessage, timeoutMs = 10000): Promise<AssistantMessageResponse> {
-        if (!extensionAlive) {
+        if (!extensionAlive || !chrome.runtime?.id) {
+            handleContextInvalidated();
             return Promise.reject(new Error("Extension was reloaded — please refresh the page"));
         }
         return new Promise<AssistantMessageResponse>((resolve, reject) => {
@@ -1976,7 +2111,9 @@ function mountJournalCountdown(signal: AbortSignal) {
                     if (chrome.runtime.lastError) {
                         const errMsg = chrome.runtime.lastError.message || "";
                         if (errMsg.includes("Extension context invalidated")) {
-                            extensionAlive = false;
+                            handleContextInvalidated();
+                            reject(new Error("Extension was reloaded — please refresh the page"));
+                            return;
                         }
                         reject(new Error(errMsg || "Message failed"));
                     } else {
@@ -1986,7 +2123,9 @@ function mountJournalCountdown(signal: AbortSignal) {
             } catch (e) {
                 clearTimeout(timer);
                 if (e.message && e.message.includes("Extension context invalidated")) {
-                    extensionAlive = false;
+                    handleContextInvalidated();
+                    reject(new Error("Extension was reloaded — please refresh the page"));
+                    return;
                 }
                 reject(e);
             }
@@ -2076,7 +2215,7 @@ function mountJournalCountdown(signal: AbortSignal) {
     // Check once on load
     checkServer();
     const backendStatusTimer = window.setInterval(() => {
-        if (!document.hidden && !isCollapsed && (!serverOnline || (backendVersion && backendVersion !== extensionVersion))) {
+        if (!document.hidden && (!serverOnline || !isCollapsed || (backendVersion && backendVersion !== extensionVersion))) {
             void checkServer();
         }
     }, 6000);
@@ -2194,6 +2333,33 @@ function mountJournalCountdown(signal: AbortSignal) {
         return text.substring(0, textLimit);
     }
 
+    function readSummaryPageText() {
+        const source = document.querySelector('main,article,[role="main"]') || document.body;
+        const ignored = 'script,style,noscript,template,nav,footer,header,[aria-hidden="true"],[hidden],[data-private],#assistant-root,input,textarea,select';
+        const walker = document.createTreeWalker(source, NodeFilter.SHOW_TEXT);
+        const chunks: string[] = [];
+        let total = 0;
+        while (walker.nextNode() && total < 60000) {
+            const node = walker.currentNode;
+            const parent = node.parentElement;
+            if (!parent || parent.closest(ignored)) continue;
+            let visible = true;
+            for (let element: Element | null = parent; element && element !== source.parentElement; element = element.parentElement) {
+                const style = getComputedStyle(element);
+                if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse'
+                    || Number(style.opacity) === 0) { visible = false; break; }
+            }
+            if (!visible) continue;
+            const raw = node.textContent || '';
+            const value = parent.closest('pre,code') ? raw : raw.replace(/\s+/g, ' ');
+            if (!value.trim()) continue;
+            const prefix = parent.closest('pre,code') || /^(P|DIV|H[1-6]|LI|TR|SECTION|ARTICLE)$/.test(parent.tagName) ? '\n' : ' ';
+            chunks.push(prefix + value);
+            total += prefix.length + value.length;
+        }
+        return chunks.join('').trim().slice(0, 60000);
+    }
+
     // ── Panel open/close helpers (idempotent) ──────────────────────────────
     /**
      * OPEN the panel. Idempotent: if already open, does nothing.
@@ -2264,6 +2430,11 @@ function mountJournalCountdown(signal: AbortSignal) {
             if (changed) saveDirectRun();
             return;
         }
+        if (current.state === 'SELECTED') {
+            showAutomationNotice('Answer selected without submitting. Review and submit manually.');
+            finishDirectRun('Completed');
+            return;
+        }
         const status = current.state === 'COMPLETED' ? 'Completed' : current.state === 'STOPPED' ? 'Stopped' : 'Failed';
         if (status === 'Failed' && directRun.failed === 0) directRun.failed = 1;
         showAutomationNotice(status === 'Failed' ? (journal?.message || automation.error || 'Automation could not continue.') : 'Automation ' + status.toLowerCase() + '.');
@@ -2281,6 +2452,8 @@ function mountJournalCountdown(signal: AbortSignal) {
             return;
         }
         if (directRun) return;
+        automation.singleQuestion = false;
+        automation.selectOnly = false;
         const context = getAutomationContext();
         const adapter = getAutomationAdapter(context);
         const question = getAuthorizedQuestion(context);
@@ -2311,13 +2484,46 @@ function mountJournalCountdown(signal: AbortSignal) {
         });
     }
 
+    function runSingleQuestionAutomation(submitAfterAnswer: boolean) {
+        if (directRunStarting) return;
+        const journal = window.BrowserAssistantJournal;
+        if (automation.running || directRun || (journal?.matches() && journal.getState().running)) {
+            showAutomationNotice('Automation is already running. Pause or stop it first.');
+            return;
+        }
+        automation.singleQuestion = true;
+        automation.selectOnly = !submitAfterAnswer;
+        const started = startPracticeAutomation();
+        void started.catch(error => {
+            automation.error = error?.message || 'Single-question action could not start.';
+            stopAutomation('ERROR');
+        });
+    }
+
     function handleAutomationShortcut(e: KeyboardEvent, isTyping = false) {
-        if (isTyping || e.repeat || e.isComposing || e.defaultPrevented || !e.altKey || e.ctrlKey || e.metaKey
-            || (e.code !== 'KeyA' && String(e.key).toLowerCase() !== 'a')) return false;
-        e.preventDefault();
-        e.stopPropagation();
-        toggleDirectAutomation();
-        return true;
+        if (isTyping || e.repeat || e.isComposing || e.defaultPrevented) return false;
+        if (e.altKey && !e.ctrlKey && !e.metaKey
+            && (e.code === 'KeyA' || String(e.key).toLowerCase() === 'a')) {
+            e.preventDefault();
+            e.stopPropagation();
+            toggleDirectAutomation();
+            return true;
+        }
+        if (e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+            if (e.code === 'Digit4' || e.key === '$' || e.key === '4') {
+                e.preventDefault();
+                e.stopPropagation();
+                runSingleQuestionAutomation(true);
+                return true;
+            }
+            if (e.code === 'Digit3' || e.key === '#' || e.key === '3') {
+                e.preventDefault();
+                e.stopPropagation();
+                runSingleQuestionAutomation(false);
+                return true;
+            }
+        }
+        return false;
     }
 
     // ⌃⇧ chords: Control + Shift. Control never rewrites the typed character,
@@ -2383,13 +2589,16 @@ function mountJournalCountdown(signal: AbortSignal) {
         if (e.repeat || e.isComposing) return;
         if (panelToken && (e.key === '`' || e.key === ']' || e.key === '[')) return;
         const active = document.activeElement;
+        const nonTypingInputTypes = new Set(['radio', 'checkbox', 'button', 'submit', 'reset', 'image', 'file']);
+        const isTextInput = active instanceof HTMLInputElement
+            && !nonTypingInputTypes.has((active.type || 'text').toLowerCase());
         const isTyping =
-            active instanceof HTMLInputElement ||
+            isTextInput ||
             active instanceof HTMLTextAreaElement ||
             active instanceof HTMLSelectElement ||
             (active as HTMLElement)?.isContentEditable ||
             active?.getAttribute?.('role') === 'textbox';
-        const editorSelector = 'input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],.monaco-editor,.CodeMirror,.ace_editor';
+        const editorSelector = 'input:not([type="radio"]):not([type="checkbox"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="image"]):not([type="file"]),textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],.monaco-editor,.CodeMirror,.ace_editor';
         const shortcutTyping = isTyping
             || Boolean((active as Element | null)?.closest?.(editorSelector))
             || e.composedPath().some(node => node instanceof Element && node.matches(editorSelector));
@@ -2434,6 +2643,95 @@ function mountJournalCountdown(signal: AbortSignal) {
     }, {capture:true,signal:lifecycle.signal});
 
     // ── Vision scan ───────────────────────────────────────────────────────────
+    async function captureFullPageScreenshots(requestUrl: string): Promise<string[]> {
+        if (typeof window?.scrollTo !== 'function' || !document?.documentElement) {
+            if (!panelToken) await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const single = await safeSendMessage({ action: "captureVisibleTab", url: requestUrl });
+            if (!single?.dataUrl || single.error) throw new Error(single?.error || 'Screenshot capture failed');
+            return [single.dataUrl];
+        }
+        const docEl = document.scrollingElement || document.documentElement;
+        const winH = window.innerHeight || docEl.clientHeight || 800;
+        let scroller: Element | null = null;
+        let origWinX = window.scrollX || 0;
+        let origWinY = window.scrollY || 0;
+        let origScrollTop = 0;
+
+        const docMax = Math.max(0, (docEl.scrollHeight || 0) - winH);
+        let maxScroll = docMax;
+        if (maxScroll <= 20) {
+            const candidates = [...document.querySelectorAll('main,article,[role="main"],section,div')];
+            let best: Element | null = null;
+            let bestDiff = 20;
+            for (const el of candidates) {
+                if (el.closest('#assistant-root')) continue;
+                const diff = el.scrollHeight - el.clientHeight;
+                if (el.clientHeight >= 250 && diff > bestDiff) {
+                    const oy = typeof getComputedStyle === 'function' ? getComputedStyle(el).overflowY : 'auto';
+                    if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
+                        bestDiff = diff;
+                        best = el;
+                    }
+                }
+            }
+            if (best) {
+                scroller = best;
+                origScrollTop = best.scrollTop;
+                maxScroll = bestDiff;
+            }
+        }
+
+        const viewH = scroller ? scroller.clientHeight : winH;
+        const targets: number[] = [0];
+        if (maxScroll > 20) {
+            const step = Math.max(250, Math.floor(viewH * 0.85));
+            const rawCount = Math.ceil(maxScroll / step) + 1;
+            const maxSlices = 6;
+            if (rawCount <= maxSlices) {
+                for (let y = step; y < maxScroll; y += step) targets.push(Math.round(y));
+                targets.push(Math.round(maxScroll));
+            } else {
+                for (let i = 1; i < maxSlices - 1; i++) {
+                    targets.push(Math.round((maxScroll * i) / (maxSlices - 1)));
+                }
+                targets.push(Math.round(maxScroll));
+            }
+        }
+        const uniqueTargets = [...new Set(targets)];
+        const captures: string[] = [];
+        const seenData = new Set<string>();
+        try {
+            for (let i = 0; i < uniqueTargets.length; i++) {
+                const y = uniqueTargets[i];
+                if (scroller) {
+                    scroller.scrollTop = y;
+                } else {
+                    window.scrollTo({ top: y, left: origWinX, behavior: 'instant' as ScrollBehavior });
+                }
+                await new Promise(resolve => setTimeout(resolve, i === 0 ? 120 : 540));
+                if (!panelToken) await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                if (uniqueTargets.length > 1) {
+                    setLoading(`Scanning page top to bottom (${i + 1}/${uniqueTargets.length})…`);
+                }
+                const response = await safeSendMessage({ action: "captureVisibleTab", url: requestUrl });
+                if (!response?.dataUrl || response.error) {
+                    if (captures.length > 0 && /MAX_CAPTURE_VISIBLE_TAB|quota/i.test(String(response?.error || ''))) {
+                        break;
+                    }
+                    throw new Error(response?.error || 'Screenshot capture failed');
+                }
+                if (!seenData.has(response.dataUrl)) {
+                    seenData.add(response.dataUrl);
+                    captures.push(response.dataUrl);
+                }
+            }
+        } finally {
+            if (scroller) scroller.scrollTop = origScrollTop;
+            else window.scrollTo({ top: origWinY, left: origWinX, behavior: 'instant' as ScrollBehavior });
+        }
+        return captures;
+    }
+
     async function visionScan(continueExistingScan = false, requestedLanguage = null, practiceType = selectedMode) {
         if (isScanning && !continueExistingScan) return;
         const scanWasAlreadyRunning = isScanning;
@@ -2452,12 +2750,15 @@ function mountJournalCountdown(signal: AbortSignal) {
             if (journalCountdownBadge) journalCountdownBadge.style.visibility = 'hidden';
             const context = await prepareVisionQuestionContext();
             const visuals = window.BrowserAssistantQuestionVisuals;
+            const generalScan = !context.question && !context.codingQuestion && practiceType === 'auto' && !requestedLanguage;
             let images;
             if (context.question && visuals?.nodes(context.question).length) {
                 setLoading('Reading complete question illustrations…');
                 const snapshot = await visuals.capture(context.question, safeSendMessage);
                 images = snapshot.images;
                 context.visualSnapshot = snapshot.fingerprint;
+            } else if (generalScan) {
+                images = await captureFullPageScreenshots(context.url);
             } else {
                 if (!panelToken) await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
                 const response = await safeSendMessage({ action: "captureVisibleTab", url: context.url });
@@ -2469,14 +2770,28 @@ function mountJournalCountdown(signal: AbortSignal) {
             await assertVisionQuestionCurrent(context);
             setLoading("Analyzing and cross-checking…");
 
+            const typedQuestion = (typeof document?.getElementById === 'function'
+                ? (document.getElementById('assistant-question-input') as HTMLInputElement | null)?.value?.trim() : '')
+                || (typeof customQuestionText === 'string' ? customQuestionText.trim() : '');
+            let requestText = context.text;
+            if (generalScan) {
+                const pageBodyText = typeof readSummaryPageText === 'function'
+                    ? readSummaryPageText()
+                    : (typeof extractSmartText === 'function' ? extractSmartText() : '');
+                requestText = typedQuestion
+                    ? `[USER QUESTION]\n${typedQuestion}\n\n[FULL PAGE CONTENT]\n${pageBodyText}`
+                    : pageBodyText;
+            }
+
             const res = await apiRequest('/solve-vision', 'POST', {
-                image: images[0], images: images.slice(1), text: context.text,
+                image: images[0], images: images.slice(1), text: requestText,
                 url: context.url,
                 practice_type: context.question ? 'mcq' : practiceType,
                 language: context.question ? undefined : requestedLanguage,
-                verify_answer: true,
+                verify_answer: !generalScan,
                 require_answer_agreement: context.question?.selectionType === 'single' || context.question?.selectionType === 'multiple' || context.question?.type === 'short-answer',
                 allow_overview: !context.question && practiceType === 'auto' && !requestedLanguage,
+                general_scan: generalScan,
             });
 
             if (!res.ok) {
@@ -2566,8 +2881,13 @@ function mountJournalCountdown(signal: AbortSignal) {
         }
         let sources = [];
         if (location.origin === 'https://learning.ccbp.in' && document.querySelector('.ace_editor,.monaco-editor,.CodeMirror')) {
-            let snapshot = await safeSendMessage({action:'mcqSnippets'});
-            if (!snapshot?.ok && typeof browserAssistantReadMcqSnippets === 'function') snapshot = browserAssistantReadMcqSnippets();
+            let snapshot;
+            for (let attempt = 0; attempt < 3; attempt++) {
+                snapshot = await safeSendMessage({action:'mcqSnippets'});
+                if (!snapshot?.ok && typeof browserAssistantReadMcqSnippets === 'function') snapshot = browserAssistantReadMcqSnippets();
+                if (snapshot?.ok && snapshot.sources?.length) break;
+                if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 180));
+            }
             if (!snapshot?.ok || !snapshot.sources?.length) throw new Error('Complete option code could not be read. No answer was guessed from partial lines.');
             if (typeof browserAssistantCacheMcqSnippets === 'function') browserAssistantCacheMcqSnippets(snapshot);
             const fresh = getAuthorizedQuestion();
@@ -2644,11 +2964,26 @@ function mountJournalCountdown(signal: AbortSignal) {
                     require_answer_agreement: question.selectionType === 'single' || question.selectionType === 'multiple' || question.type === 'short-answer',
                 });
             } else {
+                const generalScan = !question && practiceType === 'auto';
+                const typedQuestion = (typeof document?.getElementById === 'function'
+                    ? (document.getElementById('assistant-question-input') as HTMLInputElement | null)?.value?.trim() : '')
+                    || (typeof customQuestionText === 'string' ? customQuestionText.trim() : '');
+                let rawPageText = question
+                    ? context.text
+                    : (generalScan && typeof readSummaryPageText === 'function'
+                        ? (readSummaryPageText() || extractSmartText())
+                        : extractSmartText());
+                if (!question && typedQuestion) {
+                    rawPageText = `[USER QUESTION]\n${typedQuestion}\n\n[FULL PAGE CONTENT]\n${rawPageText}`;
+                }
                 res = await apiRequest('/solve', 'POST', {
-                    text: question ? context.text : extractSmartText(), url: context.url,
-                    practice_type: question ? 'mcq' : practiceType, verify_answer: Boolean(question) || practiceType !== 'code',
+                    text: rawPageText, url: context.url,
+                    practice_type: question ? 'mcq' : practiceType,
+                    verify_answer: Boolean(question) || (practiceType !== 'code' && !generalScan),
                     require_answer_agreement: question?.selectionType === 'single' || question?.selectionType === 'multiple' || question?.type === 'short-answer',
                     review_before_submit: !question && practiceType === 'code',
+                    allow_overview: generalScan,
+                    general_scan: generalScan,
                 });
             }
 
@@ -2657,7 +2992,8 @@ function mountJournalCountdown(signal: AbortSignal) {
                 if (res.status === 422 && err.detail?.code === 'no_readable_question') {
                     console.info('No usable page text; automatically falling back to Vision scan.');
                     setLoading("Text isn't readable — analyzing the visible screen…");
-                    await visionScan(true, practiceType === 'code' ? err.detail?.language : null, practiceType);
+                    const fallbackType = selectedMode === 'auto' && !codingQuestion && !question ? 'auto' : practiceType;
+                    await visionScan(true, fallbackType === 'code' ? err.detail?.language : null, fallbackType);
                     return;
                 }
                 const msg = typeof err.detail === 'string' ? err.detail : (err.detail?.message || err.message || 'Backend error');
@@ -2701,6 +3037,40 @@ function mountJournalCountdown(signal: AbortSignal) {
         }
     }
 
+    async function askQuestion() {
+        if (isScanning) return;
+        const question = (document.getElementById('assistant-question-input') as HTMLInputElement | null)?.value.trim() || customQuestionText.trim();
+        if (!question) { showError('Enter a question first.'); return; }
+        isScanning = true;
+        setLoading('Answering question…');
+        updateScanControls();
+        try {
+            const response = await apiRequest('/ask', 'POST', {question});
+            if (!response.ok) throw new Error(typeof response.data?.detail === 'string' ? response.data.detail : response.data?.detail?.message || 'Question request failed.');
+            if (customQuestionText.trim() !== question) return;
+            const container = document.getElementById('assistant-results');
+            if (!container) return;
+            container.replaceChildren();
+            const card = document.createElement('div');
+            card.className = 'assistant-answer';
+            const heading = document.createElement('div');
+            heading.className = 'assistant-question-text';
+            heading.textContent = question;
+            const evidence = document.createElement('small');
+            evidence.textContent = `${response.data.provider} (${response.data.model}) · ${response.data.uncertain ? 'Uncertain' : 'AI answer; independently unverified'}`;
+            const body = document.createElement('div');
+            body.className = 'assistant-summary-body';
+            body.textContent = response.data.answer;
+            card.append(heading, evidence, body);
+            container.append(card);
+        } catch (error) {
+            showError(`Question error: ${error.message}`);
+        } finally {
+            isScanning = false;
+            updateScanControls();
+        }
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
     function setLoading(msg) {
         const c = document.getElementById('assistant-results');
@@ -2716,7 +3086,7 @@ function mountJournalCountdown(signal: AbortSignal) {
     // the panel afterwards (that would erase the result); just unlock its
     // buttons so the next Text or Vision scan works immediately.
     function updateScanControls() {
-        for (const id of ['assistant-scan-btn', 'assistant-vision-btn']) {
+        for (const id of ['assistant-scan-btn', 'assistant-vision-btn', 'assistant-ask-btn']) {
             const button = document.getElementById(id) as HTMLButtonElement;
             if (button) button.disabled = isScanning;
         }
@@ -2823,10 +3193,30 @@ function mountJournalCountdown(signal: AbortSignal) {
 
     function detectPracticeType() {
         if (selectedMode !== 'auto') return selectedMode;
-        const hasInputs = document.querySelectorAll('input[type="radio"], input[type="checkbox"]').length > 0;
-        // textContent avoids expensive layout reflow (B12)
-        const upperText = (document.body.textContent || '').substring(0, 2000).toUpperCase();
-        const title = document.title.toUpperCase();
+        const visible = (node: Element) => !node.closest('#assistant-root,nav,header,footer,aside');
+        const hasPassword = [...document.querySelectorAll('input[type="password"]')].some(visible);
+        const path = window.location?.pathname || '';
+        const isLoginPath = /\/(?:login|sign-?in|sign-?up|register|auth|sso|forgot-password|reset-password|otp|verify-otp)(?:\/|$)/i.test(path);
+        const hasEditor = Boolean(document.querySelector('.ace_editor,.monaco-editor,.CodeMirror'));
+        if (hasPassword || (isLoginPath && !hasEditor)) return "auto";
+
+        const radios = [...document.querySelectorAll('input[type="radio"],[role="radio"]')].filter(visible);
+        const checkboxes = [...document.querySelectorAll('input[type="checkbox"],[role="checkbox"]')].filter(node => {
+            if (!visible(node)) return false;
+            const form = node.closest('form');
+            if (form?.querySelector('input[type="password"]')) return false;
+            const lbl = (node.closest('label')?.textContent || node.getAttribute('aria-label') || '').trim();
+            return !/^(?:remember\s*me|keep\s+me\s+(?:signed|logged)\s+in|stay\s+signed\s+in|show\s+password|accept.*terms|privacy\s*policy|cookie)/i.test(lbl);
+        });
+        const hasInputs = radios.length >= 2 || checkboxes.length >= 2;
+        // Sample main content rather than navigation chrome so sidebar labels
+        // (e.g. "MCQ Practice" / "Coding Practice") do not misclassify pages.
+        const mainRegion = document.querySelector('main, [role="main"], article');
+        const sourceText = mainRegion
+            ? (mainRegion.textContent || '')
+            : (document.body.textContent || '');
+        const upperText = sourceText.substring(0, 2000).toUpperCase();
+        const title = (document.title || '').toUpperCase();
 
         // Detect aptitude/math pages FIRST (before generic MCQ detection)
         const aptitudeKeywords = ["APTITUDE", "QUANTITATIVE", "PERCENTAGE", "PROFIT AND LOSS", "PROFIT & LOSS",
@@ -2838,10 +3228,10 @@ function mountJournalCountdown(signal: AbortSignal) {
         const isAptitude = aptitudeKeywords.some(kw => upperText.includes(kw) || title.includes(kw));
         if (isAptitude) return "aptitude";
 
-        // Generic MCQ detection
+        // Generic MCQ / Coding detection
         if (hasInputs) return "mcq";
-        if (upperText.includes("MCQ PRACTICE") || upperText.includes("QUIZ") || upperText.includes("MCQ")) return "mcq";
-        if (upperText.includes("CODING PRACTICE") || upperText.includes("CODING")) return "code";
+        if (upperText.includes("MCQ PRACTICE") || /\bQUIZ\b|\bMCQ\b/.test(upperText)) return "mcq";
+        if (upperText.includes("CODING PRACTICE") || hasEditor) return "code";
         if (title.includes("MCQ")) return "mcq";
         if (title.includes("CODING")) return "code";
         return "auto";
@@ -2872,11 +3262,16 @@ function mountJournalCountdown(signal: AbortSignal) {
     }
 
     function scanPanelMarkup() {
+        const safeQuestion = escapeHtml(customQuestionText);
         return `
             <section class="assistant-scan-panel" id="assistant-scan-panel" role="tabpanel" aria-labelledby="mode-${selectedTab === 'aptitude' ? 'apt' : selectedTab}">
+                <div class="assistant-question-controls">
+                    <input id="assistant-question-input" type="text" value="${safeQuestion}" maxlength="6000" placeholder="Ask a question or guide a scan..." />
+                </div>
                 <div class="assistant-btn-row">
                     <button class="assistant-btn" id="assistant-scan-btn">⚡ Scan (Text)</button>
                     <button class="assistant-btn secondary" id="assistant-vision-btn">⌁ Scan (Vision)</button>
+                    <button class="assistant-btn secondary" id="assistant-ask-btn" type="button">Ask question</button>
                 </div>
                 <div class="assistant-body" id="assistant-results">
                     <div class="assistant-placeholder">No results yet.<br><small>Press <kbd>\`</kbd> to open or <kbd>]</kbd> to close.</small></div>
@@ -2911,7 +3306,16 @@ function mountJournalCountdown(signal: AbortSignal) {
                     <button class="assistant-auto-btn" id="assistant-auto-pause-btn" aria-keyshortcuts="Alt+A Alt+Shift+A" title="Pause or resume (Alt + A)" disabled>Pause</button>
                     <button class="assistant-auto-btn stop" id="assistant-auto-stop-btn" disabled>■ Stop</button>
                 </div>
-                <p class="assistant-automation-status">Alt + A: Start / Pause / Resume</p>
+                <div class="assistant-automation-actions assistant-qa-single-actions">
+                    <button class="assistant-auto-btn" id="assistant-auto-answer-submit-btn" type="button" aria-keyshortcuts="Shift+4" title="Answer and submit current question (Shift + 4)">✓ Answer &amp; submit</button>
+                    <button class="assistant-auto-btn" id="assistant-auto-select-only-btn" type="button" aria-keyshortcuts="Shift+3" title="Select answer without submitting (Shift + 3)">◎ Select only</button>
+                </div>
+                <div class="assistant-qa-shortcuts" aria-label="QA Control keyboard shortcuts">
+                    <div class="assistant-qa-shortcuts-title">Keyboard Shortcuts</div>
+                    <div class="assistant-qa-shortcut-row"><span>Start / Pause / Resume</span><kbd>Alt + A</kbd></div>
+                    <div class="assistant-qa-shortcut-row"><span>Answer and submit</span><kbd>Shift + 4</kbd></div>
+                    <div class="assistant-qa-shortcut-row"><span>Select without submitting</span><kbd>Shift + 3</kbd></div>
+                </div>
                 <button class="assistant-auto-btn" id="assistant-export-question-btn">Export question details</button>
             </section>
         `;
@@ -3014,7 +3418,18 @@ function mountJournalCountdown(signal: AbortSignal) {
             document.getElementById('assistant-history-btn').onclick = openHistory;
             document.getElementById('assistant-scan-btn')?.addEventListener('click', scanPage);
             document.getElementById('assistant-vision-btn')?.addEventListener('click', () => { void visionScan(); });
+            document.getElementById('assistant-ask-btn')?.addEventListener('click', askQuestion);
+            const questionInput = document.getElementById('assistant-question-input') as HTMLInputElement | null;
+            questionInput?.addEventListener('input', () => { customQuestionText = questionInput.value; });
+            questionInput?.addEventListener('keydown', (ev) => {
+                if (ev.key === 'Enter' && !ev.shiftKey) {
+                    ev.preventDefault();
+                    void askQuestion();
+                }
+            });
             document.getElementById('assistant-auto-start-btn')?.addEventListener('click', startPracticeAutomation);
+            document.getElementById('assistant-auto-answer-submit-btn')?.addEventListener('click', () => runSingleQuestionAutomation(true));
+            document.getElementById('assistant-auto-select-only-btn')?.addEventListener('click', () => runSingleQuestionAutomation(false));
             document.getElementById('assistant-export-question-btn')?.addEventListener('click', exportQuestionDiagnostic);
             document.getElementById('assistant-auto-pause-btn')?.addEventListener('click', pauseOrResumeAutomation);
             document.getElementById('assistant-auto-stop-btn')?.addEventListener('click', () => stopAutomation());
@@ -3024,8 +3439,10 @@ function mountJournalCountdown(signal: AbortSignal) {
             if (isScanning) {
                 const textScan = document.getElementById('assistant-scan-btn') as HTMLButtonElement;
                 const visionScanButton = document.getElementById('assistant-vision-btn') as HTMLButtonElement;
+                const askBtn = document.getElementById('assistant-ask-btn') as HTMLButtonElement;
                 if (textScan) textScan.disabled = true;
                 if (visionScanButton) visionScanButton.disabled = true;
+                if (askBtn) askBtn.disabled = true;
             }
         }
     }
@@ -3102,13 +3519,28 @@ function mountJournalCountdown(signal: AbortSignal) {
                 codeBox.innerHTML = `
                     <div class="assistant-code-header">
                         <span>${escapeHtml(res.title || 'Solution')} — Language: ${escapeHtml(formatLanguageName(res.language))}</span>
-                        <button class="assistant-copy-btn" id="copy-btn-${index}">Copy</button>
+                        <button class="assistant-copy-btn" id="copy-btn-${index}" type="button" aria-label="Copy code">Copy code</button>
                     </div>
                     ${approach}${complexityHtml}
                     <pre class="assistant-code-block"><code class="language-${language}">${escapeHtml(codeContent)}</code></pre>
                 `;
                 container.appendChild(codeBox);
                 document.getElementById(`copy-btn-${index}`).onclick = () => copyToClipboard(codeContent, `copy-btn-${index}`);
+            } else if (res.type === 'theory') {
+                const item = document.createElement('div');
+                item.className = 'assistant-answer assistant-theory-container';
+                const reasoningHtml = res.reasoning
+                    ? `<details class="assistant-reasoning" style="margin-top:8px;">
+                         <summary>Show reasoning</summary>
+                         <div class="assistant-reasoning-text">${escapeHtml(res.reasoning)}</div>
+                       </details>`
+                    : '';
+                item.innerHTML = `
+                    <div class="assistant-question-text" style="font-weight:600; margin-bottom:6px;">${escapeHtml(res.question || res.title || 'Theory Question')}</div>
+                    <div class="assistant-theory-text" style="line-height:1.6; font-size:12.5px; color:#202124; white-space:pre-wrap;">${escapeHtml(res.answer || res.text || '')}</div>
+                    ${reasoningHtml}
+                `;
+                container.appendChild(item);
             } else if (res.type === 'overview') {
                 const item = document.createElement('div');
                 item.className = 'assistant-answer';
@@ -3170,12 +3602,20 @@ function mountJournalCountdown(signal: AbortSignal) {
             if (!btn) return; // Button may have been destroyed by re-render
             btn.innerText = 'Copied!';
             btn.classList.add('copied');
+            btn.classList.remove('copy-error');
+            btn.removeAttribute('title');
             setTimeout(() => {
                 const b = document.getElementById(btnId);
-                if (b) { b.innerText = 'Copy'; b.classList.remove('copied'); }
+                if (b) { b.innerText = 'Copy code'; b.classList.remove('copied'); }
             }, 2000);
         } catch (err) {
             console.error('Clipboard error:', err);
+            const btn = document.getElementById(btnId);
+            if (btn) {
+                btn.innerText = 'Copy failed';
+                btn.classList.add('copy-error');
+                btn.setAttribute('title', 'Clipboard permission was denied. Select the code and copy it manually.');
+            }
         }
     }
 

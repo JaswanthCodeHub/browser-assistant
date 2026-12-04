@@ -4,10 +4,7 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const {parseHTML}=require('linkedom');
 const source=fs.readFileSync(`${__dirname}/content.js`,'utf8');
-function load(ctx,start,end){
-    if(!ctx.isClassQuizRoute)vm.runInContext(source.slice(source.indexOf('    function isClassQuizRoute('),source.indexOf('    let lastObservedAutomationUrl')),ctx);
-    vm.runInContext(source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start))),ctx);
-}
+function load(ctx,start,end){vm.runInContext(source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start))),ctx);}
 function fixture(html){
     const {document,window}=parseHTML(`<html><body>${html}</body></html>`);
     window.HTMLElement.prototype.getClientRects=function(){return this.hidden||this.closest('[hidden]')?[]:[{}];};

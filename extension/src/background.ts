@@ -4,22 +4,6 @@ importScripts('editor-bridge.js', 'detached-panel-background.js');
 // Read the files from Chrome's own extension folder, independently of FastAPI.
 let updateCheckRunning = false;
 let lastWorkspaceCheck = -Infinity;
-const LOCAL_BACKEND_URL = 'http://127.0.0.1:8000';
-
-async function backendConnection() {
-    if (!chrome.storage?.local) return {url: LOCAL_BACKEND_URL, token: ''};
-    const saved = await chrome.storage.local.get(['assistantBackendUrl', 'assistantBackendToken']);
-    const rawUrl = typeof saved.assistantBackendUrl === 'string' ? saved.assistantBackendUrl.trim() : '';
-    const token = typeof saved.assistantBackendToken === 'string' ? saved.assistantBackendToken.trim() : '';
-    if (!rawUrl) return {url: LOCAL_BACKEND_URL, token: ''};
-    let parsed: URL;
-    try { parsed = new URL(rawUrl); }
-    catch { return {url: LOCAL_BACKEND_URL, token: ''}; }
-    const local = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
-    if (parsed.username || parsed.password || !['http:', 'https:'].includes(parsed.protocol)
-        || (!local && parsed.protocol !== 'https:')) return {url: LOCAL_BACKEND_URL, token: ''};
-    return {url: parsed.origin, token};
-}
 async function workspaceVersionFile(file: string) {
     const response = await fetch(`${chrome.runtime.getURL(file)}?workspace=${Date.now()}`, {
         cache: 'no-store', signal: AbortSignal.timeout(4000),
@@ -56,20 +40,68 @@ async function checkWorkspaceUpdate() {
     }
     finally {updateCheckRunning=false;}
 }
-async function attachUpdatedPanels() {
-    const manifest=chrome.runtime.getManifest();
-    const tabs=(await chrome.tabs.query({})).filter(tab=>/^https?:\/\//.test(tab.url || ''));
-    for(const tab of tabs) {
-        try {
-            const existing=await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>Boolean(document.getElementById('assistant-root'))});
-            if(existing[0]?.result) continue;
-            for(const group of manifest.content_scripts) {
-                await chrome.scripting.insertCSS({target:{tabId:tab.id},files:group.css || []});
-                await chrome.scripting.executeScript({target:{tabId:tab.id},files:group.js});
+const attachingTabs = new Set<number>();
+
+async function cleanupAndAttachTab(tabId: number) {
+    const manifest = chrome.runtime.getManifest();
+    const groups = manifest?.content_scripts || [];
+    if (!groups.length || !chrome.scripting?.executeScript) return false;
+    if (attachingTabs.has(tabId)) return false;
+    attachingTabs.add(tabId);
+    try {
+        const ping = await chrome.tabs.sendMessage(tabId, {action: 'assistantPanelPing'}, {frameId: 0}).catch(() => null);
+        if (ping?.ok) return false;
+        await chrome.scripting.executeScript({
+            target: {tabId},
+            func: () => {
+                document.dispatchEvent(new CustomEvent('browser-assistant-cleanup'));
+                for (const id of ['assistant-root', 'assistant-journal', 'assistant-journal-countdown-badge', 'assistant-automation-notice']) {
+                    document.getElementById(id)?.remove();
+                }
+            },
+        });
+        for (const group of groups) {
+            if (group.css?.length) {
+                await chrome.scripting.insertCSS({target: {tabId}, files: group.css});
             }
-        } catch { /* Chrome may restrict particular sites; leave them alone. */ }
+            if (group.js?.length) {
+                await chrome.scripting.executeScript({target: {tabId}, files: group.js});
+            }
+        }
+        return true;
+    } catch {
+        /* Chrome may restrict particular sites; leave them alone. */
+        return false;
+    } finally {
+        attachingTabs.delete(tabId);
     }
 }
+
+async function ensureTabAttached(tabId: number) {
+    if (!Number.isInteger(tabId) || !chrome.scripting?.executeScript) return;
+    try {
+        const tab = await chrome.tabs.get(tabId);
+        if (!/^https?:\/\//.test(tab?.url || '')) return;
+        await cleanupAndAttachTab(tabId);
+    } catch { /* Tab may have closed or be restricted. */ }
+}
+
+async function attachUpdatedPanels() {
+    if (!chrome.scripting?.executeScript) return;
+    const tabs = (await chrome.tabs.query({})).filter(tab => /^https?:\/\//.test(tab.url || ''));
+    await Promise.all(tabs.map(tab => cleanupAndAttachTab(tab.id)));
+}
+let activeAttachAndRestore: Promise<void> | null = null;
+function ensurePanelsAttachedAndRestored() {
+    if (!activeAttachAndRestore) {
+        activeAttachAndRestore = attachUpdatedPanels()
+            .then(() => restoreDetachedPanelAfterUpdate())
+            .catch(() => {})
+            .finally(() => { activeAttachAndRestore = null; });
+    }
+    return activeAttachAndRestore;
+}
+
 chrome.alarms.create('assistant-workspace-update',{periodInMinutes:0.5});
 chrome.alarms.onAlarm.addListener(alarm => {
     if (alarm.name !== 'assistant-workspace-update') return;
@@ -77,9 +109,24 @@ chrome.alarms.onAlarm.addListener(alarm => {
     void updateJournalBadge();
 });
 chrome.runtime.onInstalled.addListener(details => {
-    void attachUpdatedPanels().then(() => restoreDetachedPanelAfterUpdate()).catch(() => {});
+    void ensurePanelsAttachedAndRestored();
     if (details.reason === 'update') void clearRetiredReminderSettings();
 });
+chrome.runtime.onStartup?.addListener(() => {
+    void ensurePanelsAttachedAndRestored();
+});
+chrome.tabs?.onActivated?.addListener(info => {
+    void ensureTabAttached(info.tabId);
+});
+chrome.windows?.onFocusChanged?.addListener(windowId => {
+    if (!chrome.tabs?.query || windowId === -1) return;
+    void chrome.tabs.query({active: true, windowId}).then(tabs => {
+        if (tabs[0]?.id !== undefined) return ensureTabAttached(tabs[0].id);
+    }).catch(() => {});
+});
+if (chrome.scripting?.executeScript && chrome.tabs?.query) {
+    void ensurePanelsAttachedAndRestored();
+}
 
 async function clearRetiredReminderSettings() {
     try {
@@ -151,6 +198,15 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         sendResponse({ok:true});
         void checkWorkspaceUpdate();
         return false;
+    }
+    if (request.action === 'history:open') {
+        if (sender.id !== chrome.runtime.id) {
+            sendResponse({error: 'History access is not authorized.'}); return false;
+        }
+        chrome.tabs.create({url: chrome.runtime.getURL('history.html')})
+            .then(() => sendResponse({ok: true}))
+            .catch(() => sendResponse({error: 'Could not open saved history. Try again from the assistant.'}));
+        return true;
     }
     if (['panel:open', 'panel:snapshot', 'panel:action', 'panel:return', 'panel:target-status'].includes(request.action)) {
         if (request.action === 'panel:snapshot' && sender.id === chrome.runtime.id) void checkWorkspaceUpdate();
@@ -312,10 +368,19 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
 
     if (request.action === "apiRequest") {
         const allowedMethods = {'/health':['GET'],'/solve':['POST'],'/solve-vision':['POST'],
+            '/ask':['POST'],
             '/history':['GET','POST','DELETE'],'/automation-history':['GET','PUT'],'/journal':['POST']};
         const method = request.method || 'POST';
         if (sender.id !== chrome.runtime.id || !allowedMethods[request.path]?.includes(method)) {
             sendResponse({ error: "Blocked API sender, path or method" });
+            return false;
+        }
+        // History contains scans from other websites. Never return it to a
+        // content script where the webpage can observe the assistant's DOM.
+        const readsPrivateHistory = (request.path === '/history' && ['GET', 'DELETE'].includes(method))
+            || (request.path === '/automation-history' && method === 'GET');
+        if (readsPrivateHistory && sender.url !== chrome.runtime.getURL('history.html')) {
+            sendResponse({error: 'Open the extension history page to view or clear saved history.'});
             return false;
         }
         let body;
@@ -323,19 +388,30 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         catch { sendResponse({error:'Invalid API request body'}); return false; }
         // Chrome documents an API pulse for bounded long-running operations.
         // Keep only an active inference request alive; never run an idle timer.
-        const longRequest = ['/solve','/solve-vision','/journal'].includes(request.path);
+        const longRequest = ['/solve','/solve-vision','/journal','/ask'].includes(request.path);
         const keepAlive = longRequest && typeof chrome.runtime.getPlatformInfo === 'function'
             ? setInterval(()=>chrome.runtime.getPlatformInfo(()=>{ void chrome.runtime.lastError; }),25000) : null;
-        const sendToBackend = ({url, token}: {url: string; token: string}) => fetch(`${url}${request.path}`, {
-            signal: AbortSignal.timeout(['/solve', '/solve-vision', '/journal'].includes(request.path) ? 360000 : 8000),
-            method,
-            headers: { "Content-Type": "application/json", ...(token ? {Authorization: `Bearer ${token}`} : {}) },
-            body,
-        });
-        const backendRequest = chrome.storage?.local
-            ? backendConnection().then(sendToBackend)
-            : sendToBackend({url: LOCAL_BACKEND_URL, token: ''});
-        backendRequest
+        const requestTimeoutMs = longRequest ? 360000 : 8000;
+        const doFetch = async () => {
+            try {
+                return await fetch(`http://127.0.0.1:8000${request.path}`, {
+                    signal: AbortSignal.timeout(requestTimeoutMs),
+                    method,
+                    headers: { "Content-Type": "application/json" },
+                    body,
+                });
+            } catch (firstError) {
+                if (firstError?.name === 'TimeoutError') throw firstError;
+                await new Promise(resolve => setTimeout(resolve, 600));
+                return fetch(`http://127.0.0.1:8000${request.path}`, {
+                    signal: AbortSignal.timeout(requestTimeoutMs),
+                    method,
+                    headers: { "Content-Type": "application/json" },
+                    body,
+                });
+            }
+        };
+        doFetch()
             .then(async (response) => {
                 const text = await response.text();
                 let data;
@@ -343,7 +419,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                 catch { data = { detail: text || "Unexpected server response" }; }
                 sendResponse({ ok: response.ok, status: response.status, data });
             })
-            .catch(error => sendResponse({ error: error.name === 'TimeoutError' ? 'Backend request timed out.' : 'Backend is offline. Check the configured server.' }))
+            .catch(error => sendResponse({ error: error.name === 'TimeoutError' ? 'Local server request timed out.' : 'Local server is offline. Start it with the project virtual environment.' }))
             .finally(()=>{if(keepAlive !== null)clearInterval(keepAlive);});
         return true;
     }

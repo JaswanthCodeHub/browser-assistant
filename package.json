@@ -1,6 +1,6 @@
 {
   "name": "browser-assistant",
-  "version": "2.9.51",
+  "version": "2.9.52",
   "description": "Chrome extension and local Python backend for exploring webpage questions and coding exercises",
   "license": "MIT",
   "repository": {
@@ -28,6 +28,9 @@
     "extension/journal-automation.js",
     "extension/popup.html",
     "extension/popup.js",
+    "extension/history.html",
+    "extension/history.js",
+    "extension/history.css",
     "extension/styles.css",
     "server/.env.example",
     "server/code_contract.py",
@@ -36,6 +39,8 @@
     "server/journal_syllabus.json",
     "server/local_security.py",
     "server/main.py",
+    "server/study_tools.py",
+    "server/watchdog_server.py",
     "server/workspace_server.py",
     "server/practice_quiz.html",
     "server/requirements.lock.txt",
@@ -46,7 +51,7 @@
     "build": "tsc --project tsconfig.json && node scripts/mark_workspace_build.cjs",
     "prepack": "npm run build",
     "typecheck": "tsc --project tsconfig.json --noEmit",
-    "test": "npm run build && node --test extension/*.test.cts",
+    "test": "npm run build && node scripts/test_extension.cjs",
     "test:browser": "npm run build && node --test scripts/test_separate_panel.cjs",
     "test:shortcuts": "npm run build && node --test scripts/test_keyboard_shortcuts.cjs",
     "test:tone": "npm run build && node --test scripts/test_panel_tone.cjs"

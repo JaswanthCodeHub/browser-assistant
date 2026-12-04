@@ -413,3 +413,10 @@
 The original publication preparation identified itself as 2.6.6. No earlier public
 release history was substantiated; these local maintenance versions do not imply
 that tags or public releases have been created.
+# 2.9.52
+
+- Merge upstream 2.9.46–2.9.51 while retaining local history, practice controls, launcher, and question tools.
+- Add Ask for general questions and remove the webpage Summary control; keep Text and Vision scans for page questions.
+- Recognize jumbled event ordering in QA Control, including Select only and Answer & submit flows.
+- Bound Groq calls per request, honor cooldowns, and surface rate-limit errors instead of silently dropping question content.
+

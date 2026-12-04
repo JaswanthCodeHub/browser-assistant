@@ -10,12 +10,11 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from fastapi import HTTPException
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
 
 import main
-from local_security import redact, install_local_guards
+from local_security import redact
 from vision_images import compress_image_base64
 
 
@@ -140,6 +139,11 @@ class VisionBatchTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        cooldowns = patch.object(main, '_groq_key_cooldowns', {})
+        cooldowns.start()
+        self.addCleanup(cooldowns.stop)
+
     async def test_unavailable_text_model_falls_back_without_changing_the_primary_setting(self):
         provider=AsyncMock(side_effect=[RuntimeError('404 model_not_found'),ANSWER])
         with patch.object(main,'TEXT_MODELS',['custom-primary','openai/gpt-oss-20b']), \
@@ -153,8 +157,10 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
             return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(side_effect=RuntimeError('HTTP 429 rate_limit')))))
         clients=[client(),client()]
         with patch.object(main,'_groq_clients',clients),patch.object(main,'_groq_key_index',0),patch.object(main,'_groq_disabled_until',0):
-            with self.assertRaisesRegex(RuntimeError,'429'):
+            with self.assertRaises(HTTPException) as caught:
                 await main.try_groq([],model='test')
+        self.assertEqual(caught.exception.status_code, 429)
+        self.assertGreaterEqual(int(caught.exception.headers['Retry-After']), 1)
         self.assertEqual(sum(c.chat.completions.create.call_count for c in clients),2)
 
     async def test_auth_failure_tries_the_backup_key(self):
@@ -223,23 +229,6 @@ class LocalApiTests(unittest.TestCase):
         self.assertEqual(self.client.get('/history',headers={'Origin':'https://evil.example'}).status_code,403)
         self.assertEqual(self.client.get('/history',headers={'Host':'evil.example'}).status_code,400)
         self.assertEqual(self.client.get('/history',headers={'Origin':'null'}).status_code,403)
-
-    def test_hosted_api_requires_the_configured_bearer_token(self):
-        with patch.dict('os.environ', {'SERVER_API_TOKEN': 'test-hosted-token'}, clear=False):
-            hosted = FastAPI()
-            install_local_guards(hosted)
-
-            @hosted.get('/health')
-            def hosted_health():
-                return {'status': 'ok'}
-
-            with TestClient(hosted, base_url='https://browser-assistant.onrender.com') as client:
-                self.assertEqual(client.get('/health').status_code, 401)
-                self.assertEqual(client.get('/health', headers={'Authorization': 'Bearer wrong'}).status_code, 401)
-                self.assertEqual(client.get('/health', headers={'Authorization': 'Bearer test-hosted-token'}).status_code, 200)
-                self.assertEqual(client.get('/health', headers={
-                    'Origin': 'https://evil.example', 'Authorization': 'Bearer test-hosted-token'
-                }).status_code, 403)
 
     def test_unreadable_journal_syllabus_does_not_disable_other_routes(self):
         missing = self.path.with_name('missing-syllabus.json')

@@ -231,7 +231,8 @@ class PreSubmitQualityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_local_fallback_cannot_bypass_the_requested_review(self):
         reviewer=AsyncMock(return_value='{"verdict":"pass","issues":[]}')
-        with patch.object(main,'try_groq',AsyncMock(side_effect=RuntimeError('unavailable'))), \
+        with patch.object(main,'ENABLE_OLLAMA_FALLBACK',True), \
+             patch.object(main,'try_groq',AsyncMock(side_effect=RuntimeError('unavailable'))), \
              patch.object(main,'try_ollama',AsyncMock(return_value=result(CORRECT))), \
              patch.object(main,'try_independent_code_review',reviewer):
             response=await main.solve_questions(main.PageContent(text='Implement minimumBalls.',

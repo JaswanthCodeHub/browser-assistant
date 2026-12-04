@@ -51,6 +51,12 @@ interface AssistantMessageResponse {
     source?: string;
     data?: {
         results?: string;
+        summary?: string;
+        answer?: string;
+        uncertain?: boolean;
+        evidence?: { source: string; characters: number; complete: boolean };
+        model?: string;
+        questions?: Array<{ type: string; question: string; options?: string[]; answer: string; explanation: string }>;
         provider?: string;
         language?: string;
         code_reviewed?: boolean;
@@ -110,6 +116,8 @@ interface AssistantAutomationState {
     batch?: AssistantBatch;
     pendingNavigation?: boolean;
     codingQuestionText?: string;
+    singleQuestion?: boolean;
+    selectOnly?: boolean;
 }
 interface AssistantJournalSession {
     path: string;

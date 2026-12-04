@@ -324,3 +324,11 @@ This rollback restores the Browser Assistant v2.8.26 implementation after the v2
 The extension and backend ZIPs with SHA-256 checksums are also available. Follow the [GitHub installation instructions](https://github.com/JaswanthCodeHub/browser-assistant/blob/main/README.md#install-from-github).
 
 See the [changelog](https://github.com/JaswanthCodeHub/browser-assistant/blob/main/CHANGELOG.md) for earlier changes.
+# Browser Assistant 2.9.52
+
+- Merges upstream changes through 2.9.51, including strict manual scan verification, sentence rearrangement, keyword transformations, external IDE safety, and word-limited writing checks. Local history, practice helpers, and launcher tools remain available.
+- The panel now offers Ask for general typed questions. It sends only the question and displays the answer as text. The webpage Summary control is removed. Existing Text and Vision scans continue to use detected page questions.
+- QA Control recognizes jumbled events as ordering questions, checks the order, and supports both Select only and Answer & submit modes.
+- Text and Vision requests share an explicit Groq call/output reservation budget. When all keys are cooling down, the API returns a rate-limit response with Retry-After. Oversized questions fail clearly instead of being silently shortened.
+- Automated regression checks use mocked providers and local fixtures. They do not establish perfect answer accuracy or an unlimited provider quota. App 2 compatibility was not tested because no App 2 integration interface is available.
+
