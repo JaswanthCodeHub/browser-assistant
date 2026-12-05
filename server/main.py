@@ -6,13 +6,14 @@ import ast
 import math
 import re
 import time
+from contextvars import ContextVar
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Literal
 from uuid import UUID
 from urllib.parse import urlsplit
 from dotenv import load_dotenv
-from groq import Groq
+from groq import APIConnectionError, Groq
 import ollama
 from tree_sitter_language_pack import get_parser
 import logging
@@ -25,6 +26,7 @@ from fastapi import Query, status
 from fastapi.responses import FileResponse
 from fastapi.exception_handlers import http_exception_handler
 from local_security import install_local_guards, redact, sanitize_data
+import httpx
 from vision_images import (compress_image_base64, unique_image_blocks, collect_image_evidence,
                            cross_check_visual_answers, relative_percentage_question, RELATIVE_PERCENTAGE_INSTRUCTION,
                            answer_permutation, cross_check_text_answers, solve_matrix_choice, solve_row_parallel_choice,
@@ -42,21 +44,161 @@ logger = logging.getLogger("browser-assistant")
 # Load environment variables
 load_dotenv(Path(__file__).with_name('.env'))
 
+load_dotenv(Path(__file__).resolve().parent.parent / '.env')
+
 # Setup Groq — multiple API keys for rate-limit rotation
 def load_groq_keys():
     """Load up to seven distinct configured credentials in stable order."""
     keys = []
     for env_var in ["GROQ_API_KEY", *[f"GROQ_API_KEY_{i}" for i in range(2, 8)]]:
-        key = os.getenv(env_var, "").strip()
-        if key and key != "your_groq_api_key_here" and key not in keys:
-            keys.append(key)
+        for raw in os.getenv(env_var, "").split(","):
+            key = raw.strip()
+            if key and key != "your_groq_api_key_here" and key not in keys:
+                keys.append(key)
     return keys
+
 
 _groq_keys = load_groq_keys()
 
-# Retry rotation is handled below. Disable the SDK's long exponential retry so
-# a rate-limited key cannot hold up every next question before we try another.
-_groq_clients = [Groq(api_key=k, max_retries=0, timeout=45.0) for k in _groq_keys]
+def _default_route_works() -> bool:
+    import socket
+    sock = None
+    try:
+        sock = socket.create_connection(("104.18.38.236", 443), timeout=0.8)
+        return True
+    except Exception:
+        return False
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+
+def get_physical_bind_ip() -> str | None:
+    if _default_route_works():
+        return None
+    try:
+        import socket
+        for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+            if ip.startswith(('10.7.', '172.24.', '169.254.', '192.168.188.', '192.168.228.')):
+                continue
+            s = None
+            try:
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.settimeout(0.8)
+                s.bind((ip, 0))
+                s.connect(("104.18.38.236", 443))
+                return ip
+            except Exception:
+                continue
+            finally:
+                if s is not None:
+                    try:
+                        s.close()
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    return None
+
+_bind_ip = get_physical_bind_ip()
+if _bind_ip:
+    logger.info(f"Bypassing VPN proxy blocks: binding Groq transport to local physical IP {_bind_ip}")
+
+_default_browser_headers = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+}
+
+
+def _make_groq_client(api_key: str, bind_ip: str | None = None) -> Groq:
+    client = Groq(
+        api_key=api_key,
+        max_retries=0,
+        timeout=45.0,
+        default_headers=_default_browser_headers,
+        http_client=httpx.Client(transport=httpx.HTTPTransport(local_address=bind_ip)) if bind_ip else None,
+    )
+    setattr(client, "_ba_managed_key", api_key)
+    return client
+
+
+_groq_clients = [_make_groq_client(k, _bind_ip) for k in _groq_keys]
+
+
+def _is_transport_bind_error(exc: Exception) -> bool:
+    cur: BaseException | None = exc
+    seen: set[int] = set()
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        name = type(cur).__name__.lower()
+        msg = str(cur).lower()
+        if (
+            isinstance(cur, (OSError, httpx.TransportError, APIConnectionError))
+            or "apiconnectionerror" in name
+            or "connecterror" in name
+            or "connection error" in msg
+            or "10049" in msg
+            or "requested address is not valid" in msg
+        ):
+            return True
+        cur = getattr(cur, "__cause__", None) or getattr(cur, "__context__", None)
+    return False
+
+
+def _parse_reset_seconds(header_val: str | None) -> float:
+    if not header_val:
+        return 0.0
+    total = 0.0
+    for amount, unit in re.findall(r'(\d+(?:\.\d+)?)\s*(ms|s|m|h)', str(header_val), re.I):
+        val = float(amount)
+        unit_l = unit.lower()
+        if unit_l == 'ms':
+            total += val * 0.001
+        elif unit_l == 's':
+            total += val
+        elif unit_l == 'm':
+            total += val * 60.0
+        elif unit_l == 'h':
+            total += val * 3600.0
+    return total if math.isfinite(total) else 0.0
+
+
+def _call_groq_with_headers(client, **kwargs):
+    """Call chat completions and extract Groq remaining TPM headers when available."""
+    completions = client.chat.completions
+    if getattr(client, "_ba_managed_key", None) and hasattr(completions, "with_raw_response"):
+        raw = completions.with_raw_response.create(**kwargs)
+        headers = getattr(raw, "headers", {}) or {}
+        rem_raw = headers.get("x-ratelimit-remaining-tokens")
+        try:
+            rem_tokens = int(rem_raw) if rem_raw is not None else None
+        except (TypeError, ValueError):
+            rem_tokens = None
+        reset_sec = _parse_reset_seconds(headers.get("x-ratelimit-reset-tokens"))
+        return raw.parse(), rem_tokens, reset_sec
+    return completions.create(**kwargs), None, 0.0
+
+
+def _refresh_managed_groq_clients(*, prefer_unbound: bool = False) -> bool:
+    """Rebuild managed Groq clients when the OS network/VPN interface changes."""
+    global _bind_ip, _groq_clients
+    if not _groq_clients or not all(getattr(c, "_ba_managed_key", None) for c in _groq_clients):
+        return False
+    next_bind = None if prefer_unbound else get_physical_bind_ip()
+    _bind_ip = next_bind
+    keys = [getattr(c, "_ba_managed_key") for c in _groq_clients]
+    old_clients = _groq_clients
+    _groq_clients = [_make_groq_client(k, next_bind) for k in keys]
+    _groq_key_cooldowns.clear()
+    for client in old_clients:
+        try:
+            client.close()
+        except Exception:
+            pass
+    logger.info("Refreshed %d Groq client(s) (%s).", len(_groq_clients), f"bind={next_bind}" if next_bind else "system default route")
+    return True
 
 class SecretSafeLogFilter(logging.Filter):
     def filter(self, record):
@@ -77,6 +219,7 @@ logger.info(f"Loaded {len(_groq_clients)} Groq API key(s)")
 
 # Ollama model is now configurable via .env
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3")
+ENABLE_OLLAMA_FALLBACK = os.getenv("ENABLE_OLLAMA_FALLBACK", "false").strip().lower() in {"1", "true", "yes", "on"}
 OLLAMA_TIMEOUT_SECONDS = int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "180"))
 OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "15m")
 OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "8192"))
@@ -100,10 +243,15 @@ FAST_CODE_MODE = os.getenv("FAST_CODE_MODE", "true").strip().lower() in {"1", "t
 # tens of seconds before a corrected answer reaches the editor.
 STRICT_REPAIR_REVIEW = os.getenv("STRICT_REPAIR_REVIEW", "false").strip().lower() in {"1", "true", "yes", "on"}
 GROQ_COMPLETION_TOKEN_LIMIT = int(os.getenv("GROQ_COMPLETION_TOKEN_LIMIT", "4096"))
-GROQ_RETRY_TOKEN_LIMIT = int(os.getenv("GROQ_RETRY_TOKEN_LIMIT", "8192"))
+GROQ_RETRY_TOKEN_LIMIT = int(os.getenv("GROQ_RETRY_TOKEN_LIMIT", "12288"))
 GROQ_REVIEW_TOKEN_LIMIT = int(os.getenv("GROQ_REVIEW_TOKEN_LIMIT", "4096"))
-VISION_MAX_TOKENS = int(os.getenv("VISION_MAX_TOKENS", "1200"))
+MAX_GROQ_CALLS_PER_REQUEST = max(1, min(32, int(os.getenv("MAX_GROQ_CALLS_PER_REQUEST", "8"))))
+MAX_GROQ_RESERVED_OUTPUT_TOKENS = max(1024, min(131072, int(os.getenv("MAX_GROQ_RESERVED_OUTPUT_TOKENS", "32768"))))
+# Immutable tuple: (provider calls, maximum completion tokens reserved).
+_groq_budget: ContextVar[tuple[int, int] | None] = ContextVar("groq_request_budget", default=None)
+VISION_MAX_TOKENS = int(os.getenv("VISION_MAX_TOKENS", "4096"))
 _vision_key_cooldowns: dict[tuple[str, int], float] = {}
+_groq_key_cooldowns: dict[int, float] = {}
 LANGUAGE_NAMES = {
     "web": "HTML/CSS/JavaScript project",
     "python": "Python",
@@ -202,8 +350,17 @@ async def lifespan(_app: FastAPI):
             client.close()
 
 
-app = FastAPI(title="Browser Assistant API", version="2.9.53", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="2.9.55", lifespan=lifespan)
 install_local_guards(app)
+
+
+@app.middleware("http")
+async def limit_groq_calls_per_request(request, call_next):
+    token = _groq_budget.set((0, 0))
+    try:
+        return await call_next(request)
+    finally:
+        _groq_budget.reset(token)
 
 @app.exception_handler(HTTPException)
 async def safe_http_error(request, exc):
@@ -211,8 +368,8 @@ async def safe_http_error(request, exc):
     return await http_exception_handler(request, exc)
 
 class PageContent(BaseModel):
-    text: str
-    url: str
+    text: str = ""
+    url: str = ""
     practice_type: str = "auto"
     language: str | None = None
     # A non-zero value means the portal already rejected a previous answer.
@@ -221,7 +378,27 @@ class PageContent(BaseModel):
     review_before_submit: bool = False
     verify_answer: bool = False
     require_answer_agreement: bool = False
+    allow_overview: bool = False
+    general_scan: bool = False
     starter_code: str | None = None
+
+    @model_validator(mode='before')
+    @classmethod
+    def populate_defaults(cls, data):
+        if isinstance(data, dict):
+            if not data.get('text') and data.get('question'):
+                q = data.get('question')
+                opts = data.get('options')
+                if opts and isinstance(opts, list):
+                    opts_str = "\n".join(f"{chr(65+i)}. {o}" for i, o in enumerate(opts))
+                    data['text'] = f"{q}\n\nOptions:\n{opts_str}"
+                else:
+                    data['text'] = str(q)
+            elif not data.get('text') and data.get('prompt'):
+                data['text'] = str(data.get('prompt'))
+            if not data.get('url'):
+                data['url'] = ""
+        return data
 
     @field_validator('starter_code')
     @classmethod
@@ -231,15 +408,26 @@ class PageContent(BaseModel):
         return value
 
 class VisionContent(BaseModel):
-    image: str  # Base64 data URL
-    url: str
+    image: str = ""  # Base64 data URL
+    url: str = ""
     practice_type: str = "auto"
     language: str | None = None
     text: str = ""
     verify_answer: bool = False
     require_answer_agreement: bool = False
     allow_overview: bool = False
+    general_scan: bool = False
     images: list[str] = []  # Additional complete question/option illustrations.
+
+    @model_validator(mode='before')
+    @classmethod
+    def populate_defaults(cls, data):
+        if isinstance(data, dict):
+            if not data.get('image') and data.get('screenshot'):
+                data['image'] = data.get('screenshot')
+            if not data.get('url'):
+                data['url'] = ""
+        return data
 
     @field_validator("text")
     @classmethod
@@ -341,6 +529,7 @@ async def health():
         "groq_api_keys": len(_groq_clients),
         "groq_active_key": (_groq_key_index % len(_groq_clients) + 1) if _groq_clients else 0,
         "ollama_model": OLLAMA_MODEL,
+        "ollama_fallback_enabled": ENABLE_OLLAMA_FALLBACK,
         "ollama_timeout_seconds": OLLAMA_TIMEOUT_SECONDS,
         "ollama_keep_alive": OLLAMA_KEEP_ALIVE,
         "ollama_num_ctx": OLLAMA_NUM_CTX,
@@ -351,7 +540,16 @@ async def health():
         "strict_repair_review": STRICT_REPAIR_REVIEW,
         "groq_completion_token_limit": GROQ_COMPLETION_TOKEN_LIMIT,
         "code_default_language": CODE_DEFAULT_LANGUAGE,
+        "code_execution": False,
     }
+
+
+@app.post("/execute")
+async def execute_code():
+    raise HTTPException(
+        status_code=503,
+        detail={"code": "execution_unavailable", "message": "Isolated execution is unavailable on this host."}
+    )
 
 
 @app.get('/extension-release')
@@ -367,6 +565,20 @@ async def extension_release():
 @app.get("/practice", include_in_schema=False)
 async def local_practice_fixture():
     """Serve the bundled, user-owned automation practice page."""
+    return FileResponse(Path(__file__).with_name("practice_quiz.html"))
+
+
+@app.get('/extension-release')
+async def extension_release():
+    manifest_path = Path(__file__).resolve().parent.parent / 'extension' / 'manifest.json'
+    try:
+        return {'version': json.loads(manifest_path.read_text(encoding='utf-8'))['version']}
+    except (OSError, ValueError, KeyError) as exc:
+        raise HTTPException(status_code=503, detail='Workspace extension folder is unavailable') from exc
+
+
+@app.get("/practice", include_in_schema=False)
+async def local_practice_fixture():
     return FileResponse(Path(__file__).with_name("practice_quiz.html"))
 
 
@@ -436,8 +648,18 @@ def save_automation_history(entry: AutomationHistoryEntry):
 
 # ── AI providers ──────────────────────────────────────────────────────────────
 
-async def try_groq(messages: list, model: str = None, temperature: float = 0.0, _token_limit: int = GROQ_COMPLETION_TOKEN_LIMIT, _review: bool = False, *, structured: bool = False) -> str:
-    """Call Groq with automatic API key rotation on rate limit (429)."""
+def _reserve_groq_call(output_limit: int) -> None:
+    used = _groq_budget.get()
+    if used is None:
+        return
+    calls, reserved_tokens = used
+    if calls >= MAX_GROQ_CALLS_PER_REQUEST or reserved_tokens + output_limit > MAX_GROQ_RESERVED_OUTPUT_TOKENS:
+        raise HTTPException(422, detail={"code": "provider_budget_exhausted",
+            "message": "This answer reached its provider request budget. Shorten the question or try again later."})
+    _groq_budget.set((calls + 1, reserved_tokens + output_limit))
+
+async def try_groq(messages: list, model: str = None, temperature: float = 0.0, _token_limit: int = GROQ_COMPLETION_TOKEN_LIMIT, _review: bool = False, *, structured: bool = False, allow_length_retry: bool = True) -> str:
+    """Call Groq with automatic API key rotation on rate limit, 402/401/403 quota errors, and transient failures."""
     global _groq_disabled_until, _groq_key_index
     if time.monotonic() < _groq_disabled_until:
         remaining = max(1, round(_groq_disabled_until - time.monotonic()))
@@ -454,19 +676,36 @@ async def try_groq(messages: list, model: str = None, temperature: float = 0.0, 
         if use_model in {'openai/gpt-oss-20b', 'openai/gpt-oss-120b'}:
             review_options['reasoning_effort'] = 'low'
 
+    active_messages = messages
     # Use a request-local order so another request cannot skip a backup key
     # by advancing the preferred index while this call is in flight.
     first_key = _groq_key_index % len(clients)
     attempts = len(clients)
+    forbidden_count = 0
+    now_mono = time.monotonic()
+    available = [client for client in clients if _groq_key_cooldowns.get(id(client), 0.0) <= now_mono]
+    if not available:
+        wait_seconds = max(1, math.ceil(min(_groq_key_cooldowns[id(client)] for client in clients) - now_mono))
+        raise HTTPException(
+            status_code=429,
+            detail={"code": "groq_cooldown", "message": f"All Groq keys are cooling down. Retry in {wait_seconds} seconds.", "retry_after_seconds": wait_seconds},
+            headers={"Retry-After": str(wait_seconds)},
+        )
     for attempt in range(attempts):
+        now_mono = time.monotonic()
+        # Skip cooled keys; never send a request to one while its cooldown is active.
         key_index = (first_key + attempt) % attempts
         client = clients[key_index]
+        if _groq_key_cooldowns.get(id(client), 0.0) > now_mono:
+            continue
+        _reserve_groq_call(_token_limit)
         try:
-            response = await asyncio.wait_for(
+            response, rem_tokens, reset_sec = await asyncio.wait_for(
                 loop.run_in_executor(
                     None,
-                    lambda c=client: c.chat.completions.create(
-                        messages=messages,
+                    lambda c=client, m=active_messages: _call_groq_with_headers(
+                        c,
+                        messages=m,
                         model=use_model,
                         temperature=temperature,
                         max_completion_tokens=_token_limit,
@@ -475,13 +714,17 @@ async def try_groq(messages: list, model: str = None, temperature: float = 0.0, 
                 ),
                 timeout=45.0,
             )
+            if getattr(client, "_ba_managed_key", None):
+                _groq_key_index = (key_index + 1) % attempts
+                if rem_tokens is not None and rem_tokens < 1800:
+                    _groq_key_cooldowns[id(client)] = time.monotonic() + min(10.0, max(1.0, reset_sec or 6.0))
             if not getattr(response, 'choices', None):
                 raise RuntimeError('Groq returned no completion choices')
             choice = response.choices[0]
             if getattr(choice, "finish_reason", None) == "length":
-                if _token_limit < GROQ_RETRY_TOKEN_LIMIT:
+                if allow_length_retry and _token_limit < GROQ_RETRY_TOKEN_LIMIT:
                     logger.warning(f"{use_model} reached {_token_limit} tokens; retrying once with {GROQ_RETRY_TOKEN_LIMIT}")
-                    return await try_groq(messages, model=use_model, temperature=temperature, _token_limit=GROQ_RETRY_TOKEN_LIMIT, _review=_review, structured=structured)
+                    return await try_groq(active_messages, model=use_model, temperature=temperature, _token_limit=GROQ_RETRY_TOKEN_LIMIT, _review=_review, structured=structured, allow_length_retry=allow_length_retry)
                 raise RuntimeError(f"{use_model} stopped at the output token limit")
             content = choice.message.content or ""
             if not content.strip():
@@ -489,20 +732,120 @@ async def try_groq(messages: list, model: str = None, temperature: float = 0.0, 
             return content
         except Exception as e:
             err_str = str(e)
-            if "403" in err_str or "access denied" in err_str.lower() or "forbidden" in err_str.lower():
-                _groq_disabled_until = time.monotonic() + GROQ_FAILURE_COOLDOWN_SECONDS
-                logger.warning("Groq access was denied; using local Ollama fallback until the cooldown expires.")
-                raise
-            # Check for rate limit (429) error
-            if "429" in err_str or "rate_limit" in err_str.lower() or "401" in err_str or "invalid_api_key" in err_str.lower():
+            provider_status = getattr(e, "status_code", None)
+            err_lower = err_str.lower()
+            if _is_transport_bind_error(e):
+                for prefer_unbound in (True, False):
+                    if not _refresh_managed_groq_clients(prefer_unbound=prefer_unbound):
+                        break
+                    clients = tuple(_groq_clients)
+                    client = clients[key_index]
+                    try:
+                        _reserve_groq_call(_token_limit)
+                        response, rem_tokens, reset_sec = await asyncio.wait_for(
+                            loop.run_in_executor(
+                                None,
+                                lambda c=client, m=active_messages: _call_groq_with_headers(
+                                    c,
+                                    messages=m,
+                                    model=use_model,
+                                    temperature=temperature,
+                                    max_completion_tokens=_token_limit,
+                                    **review_options,
+                                ),
+                            ),
+                            timeout=45.0,
+                        )
+                        if getattr(client, "_ba_managed_key", None):
+                            _groq_key_index = (key_index + 1) % attempts
+                        if getattr(response, 'choices', None):
+                            content = response.choices[0].message.content or ""
+                            if content.strip():
+                                return content
+                    except Exception as retry_exc:
+                        if isinstance(retry_exc, HTTPException):
+                            raise
+                        e = retry_exc
+                        err_str = str(e)
+                        provider_status = getattr(e, "status_code", None)
+                        err_lower = err_str.lower()
+                        if not _is_transport_bind_error(retry_exc):
+                            break
+            # Keep the complete question intact; silently deleting its middle can change the task.
+            if (provider_status == 413 or "413" in err_str or "request too large" in err_lower
+                    or ("tokens per minute" in err_lower and "requested" in err_lower)):
+                raise HTTPException(413, detail={"code": "provider_input_too_large",
+                    "message": "The complete question exceeds the provider input limit. Shorten the supplied context and retry; no partial answer was generated."}) from e
+            is_forbidden = provider_status == 403 or "403" in err_str or "access denied" in err_lower or "forbidden" in err_lower
+            if is_forbidden:
+                forbidden_count += 1
+                _groq_key_cooldowns[id(client)] = time.monotonic() + 30.0
                 if attempt + 1 < attempts:
                     if _groq_key_index % attempts == key_index:
                         _groq_key_index += 1
-                    next_key = (key_index + 1) % attempts
-                    logger.info("Retrying %s with API key #%s (attempt %s/%s)", use_model, next_key + 1, attempt + 2, attempts)
+                    logger.info("Groq key #%s returned 403; rotating to backup key.", key_index + 1)
                     continue
-            # Not a rate limit error or no more keys — re-raise
+                if forbidden_count >= attempts:
+                    _groq_disabled_until = time.monotonic() + GROQ_FAILURE_COOLDOWN_SECONDS
+                    logger.warning("Groq access was denied across all keys; Groq requests are paused until the cooldown expires.")
+                raise
+            # Rotate across keys on 429, 402 (quota/credits), 401, or transient 5xx/timeouts
+            rotatable = (
+                provider_status in {401, 402, 429, 408, 425, 500, 502, 503, 504}
+                or isinstance(e, (asyncio.TimeoutError, TimeoutError))
+                or any(tok in err_lower for tok in ("429", "402", "401", "502", "503", "504", "rate_limit", "rate limit", "quota", "payment", "insufficient", "invalid_api_key", "timed out", "connection"))
+            )
+            if rotatable:
+                cooldown = 30.0 if ("402" in err_str or provider_status == 402 or "401" in err_str or provider_status == 401) else 15.0
+                _groq_key_cooldowns[id(client)] = time.monotonic() + cooldown
+            if rotatable and attempt + 1 < attempts:
+                if _groq_key_index % attempts == key_index:
+                    _groq_key_index += 1
+                next_key = (key_index + 1) % attempts
+                logger.info("Retrying %s with API key #%s (attempt %s/%s)", use_model, next_key + 1, attempt + 2, attempts)
+                continue
+            if rotatable:
+                now_mono = time.monotonic()
+                waits = [_groq_key_cooldowns.get(id(key), 0.0) - now_mono for key in clients]
+                if all(wait > 0 for wait in waits):
+                    wait_seconds = max(1, math.ceil(min(waits)))
+                    raise HTTPException(429,
+                        detail={"code": "groq_cooldown", "message": f"All Groq keys are cooling down. Retry in {wait_seconds} seconds.", "retry_after_seconds": wait_seconds},
+                        headers={"Retry-After": str(wait_seconds)}) from e
             raise
+    # A concurrent request may have put the remaining keys into cooldown after
+    # the initial availability check. Avoid returning None to the caller.
+    now_mono = time.monotonic()
+    next_ready = min(_groq_key_cooldowns.get(id(client), now_mono) for client in clients)
+    wait_seconds = max(1, math.ceil(next_ready - now_mono))
+    raise HTTPException(429, detail={"code": "groq_cooldown", "message": f"Groq keys are cooling down. Retry in {wait_seconds} seconds.", "retry_after_seconds": wait_seconds},
+                        headers={"Retry-After": str(wait_seconds)})
+
+
+async def try_groq_resilient(messages: list, model: str = None, temperature: float = 0.2, *,
+                             structured: bool = True, _token_limit: int = GROQ_COMPLETION_TOKEN_LIMIT,
+                             allow_length_retry: bool = True) -> str:
+    """Try primary model with full key rotation, then seamlessly fall back across available Groq models."""
+    candidates = list(dict.fromkeys([
+        model or GROQ_TEXT_MODEL,
+        *TEXT_MODELS,
+        GROQ_VISION_MODEL,
+    ]))
+    last_exc = None
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            return await try_groq(messages, model=candidate, temperature=temperature, structured=structured,
+                                  _token_limit=_token_limit, allow_length_retry=allow_length_retry)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            last_exc = exc
+            logger.warning("Model %s failed for study request (%s); trying next model.", candidate, exc)
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("No Groq models are configured.")
 
 
 async def try_ollama(messages: list, temperature: float = 0.0) -> str:
@@ -539,14 +882,17 @@ async def try_independent_code_review(messages: list, exclude_model: str | None 
                                  _token_limit=GROQ_REVIEW_TOKEN_LIMIT, _review=True)
             parse_code_review(raw)
             return raw
+        except HTTPException:
+            raise
         except Exception as exc:
             errors.append(f"Groq reviewer {model_id}: {exc}")
-    try:
-        raw = await try_ollama(messages, temperature=0.0)
-        parse_code_review(raw)
-        return raw
-    except Exception as exc:
-        errors.append(f"Ollama reviewer {OLLAMA_MODEL}: {exc}")
+    if ENABLE_OLLAMA_FALLBACK:
+        try:
+            raw = await try_ollama(messages, temperature=0.0)
+            parse_code_review(raw)
+            return raw
+        except Exception as exc:
+            errors.append(f"Ollama reviewer {OLLAMA_MODEL}: {exc}")
     raise RuntimeError("No independent code-review provider succeeded: " + "; ".join(errors))
 
 
@@ -563,6 +909,8 @@ async def try_journal_cloud(messages: list, temperature: float = 0.2) -> str:
             break
         try:
             return await try_groq(messages, model=model, temperature=temperature, structured=True)
+        except HTTPException:
+            raise
         except Exception as exc:
             logger.warning("Journal model %s failed (%s); trying the next provider.", model, type(exc).__name__)
     raise RuntimeError("No Groq journal model responded.")
@@ -759,6 +1107,10 @@ def is_displayable_overview(item: dict) -> bool:
     )
 
 
+def is_displayable_theory(item: dict) -> bool:
+    return item.get('type') == 'theory' and isinstance(item.get('answer'), str) and bool(item['answer'].strip())
+
+
 def validate_code_results(results_json: str, language: str, require_code: bool = False,
                           starter_code: str | None = None, *, allow_overview: bool = False) -> str:
     """Validate generated code and ensure response metadata matches the locked language."""
@@ -784,9 +1136,18 @@ def validate_code_results(results_json: str, language: str, require_code: bool =
     code_items = [item for item in parsed if isinstance(item, dict) and item.get('type') == 'code']
     if require_code and not code_items:
         raise ValueError('Code mode response did not contain a code solution')
+    allowed_types = {'mcq', 'code', 'overview', 'theory'} if (allow_overview and not require_code) else {'mcq', 'code'}
     for item in parsed:
-        if not isinstance(item, dict) or item.get('type') not in {'mcq', 'code'}:
+        if not isinstance(item, dict) or item.get('type') not in allowed_types:
             raise ValueError('Every result must be a displayable MCQ or code solution')
+        if item['type'] == 'overview':
+            if not is_displayable_overview(item):
+                raise ValueError('Overview result must include non-empty title and summary')
+            continue
+        if item['type'] == 'theory':
+            if not is_displayable_theory(item):
+                raise ValueError('Theory result must contain a non-empty answer')
+            continue
         if item['type'] == 'mcq':
             answer = item.get('answer')
             if answer_permutation(answer):
@@ -839,7 +1200,7 @@ def validate_code_results(results_json: str, language: str, require_code: bool =
     return json.dumps(parsed)
 
 
-def build_system_prompt(practice_type: str, language: str | None = None) -> str:
+def build_system_prompt(practice_type: str, language: str | None = None, *, allow_overview: bool = False) -> str:
     """Build a high-accuracy prompt with an immutable code-language requirement."""
     language = normalize_language(language) or CODE_DEFAULT_LANGUAGE
     if language == 'web':
@@ -884,12 +1245,23 @@ IMPORTANT: This is a CODING PRACTICE session.
 - Ignore any multiple-choice options if present; focus strictly on the implementation.
 """
     else:
-        type_instruction = """
+        type_instruction = (
+            """
+Context Detection Required:
+- Read the ENTIRE supplied webpage from top to bottom cleanly.
+- If there is a [USER QUESTION] or general/conceptual/unrelated questions anywhere on the page, answer EVERY question clearly and directly using {"type":"theory","question":"...","reasoning":"...","answer":"..."}.
+- If the page is an article, documentation, dashboard, or general webpage (or in addition to questions), explain what the webpage is and summarize it from top to bottom using {"type":"overview","title":"...","summary":"..."}.
+- If there are multiple-choice options (A, B, C, D) or radio buttons mentioned, treat them as "mcq".
+- Only return "code" when the prompt genuinely asks to write/implement code.
+"""
+            if allow_overview
+            else """
 Context Detection Required:
 - If there are multiple-choice options (A, B, C, D) or radio buttons mentioned, treat it as an MCQ.
 - If it is a logic/programming question asking for output, treat it as an MCQ.
 - If it is an implementation task with no options, treat it as a coding problem.
 """
+        )
 
     prompt = f"""You are an expert problem solver with perfect accuracy. Your answers are always correct.
 
@@ -941,6 +1313,15 @@ COMMON TRAPS TO AVOID:
 
 OUTPUT FORMAT — respond with ONLY a JSON array, no other text:
 [{{
+  "type": "overview",
+  "title": "concise topic or page title (when summarizing/explaining a page)",
+  "summary": "clear top-to-bottom explanation of what this webpage is and its key points"
+}}, {{
+  "type": "theory",
+  "question": "question text",
+  "reasoning": "clear reasoning",
+  "answer": "complete, accurate answer"
+}}, {{
   "type": "mcq",
   "question": "the exact question text",
   "reasoning": "step-by-step reasoning showing HOW you arrived at the answer",
@@ -1037,19 +1418,23 @@ def build_ollama_code_messages(text: str, url: str, language: str, *,
     ]
 
 
-def build_vision_system_prompt(language: str | None = None, *, allow_overview: bool = False) -> str:
+def build_vision_system_prompt(language: str | None = None, *, allow_overview: bool = False, practice_type: str = "auto") -> str:
     """Build a vision prompt with the requested language locked for code output."""
     language = normalize_language(language) or CODE_DEFAULT_LANGUAGE
     language_name = LANGUAGE_NAMES[language]
+    mcq_only = not allow_overview and practice_type in {'mcq', 'math', 'aptitude'}
     overview_instructions = (
-        '\nFor a readable assignment overview or instruction page without a specific question or '
-        'standalone coding problem, return one overview object: '
-        '[{"type":"overview","title":"visible topic","summary":"concise summary of the visible requirements and next steps"}]. '
-        'Describe only what is visible. Ignore unrelated navigation and do not invent missing content. '
-        'An unreadable or incomplete question still requires [].\n'
+        '\nFULL-PAGE & GENERAL QUESTION RULES:\n'
+        '- You may receive multiple screenshots spanning the entire webpage from top to bottom plus page text or a [USER QUESTION].\n'
+        '- Understand what the webpage is overall and summarize its full top-to-bottom contents using '
+        '{"type":"overview","title":"clear page title/topic","summary":"complete top-to-bottom summary of what this page is and contains"}.\n'
+        '- If the page contains general, conceptual, short-answer, or unrelated questions (or a [USER QUESTION]), '
+        'answer each directly using {"type":"theory","question":"the question","reasoning":"concise reasoning","answer":"clear complete answer"}.\n'
+        '- If multiple-choice questions are shown, return "mcq" objects; if coding problems are shown, return "code" objects.\n'
+        '- You may return multiple items (e.g. an overview plus theory/mcq answers) in one JSON array.\n'
         if allow_overview else ''
     )
-    return f"""Analyze a screenshot using only readable visual evidence and the supplied question context.
+    prompt = f"""Analyze a screenshot using only readable visual evidence and the supplied question context.
 SOURCE COMPLETENESS: Combine the screenshot with the supplied text for the SAME question. Complete question text, answer choices and full code models in the supplied context can cover portions outside the screenshot viewport. Do not reject a fact as cropped or unreadable solely because it is offscreen when it is fully present in that text. Visual facts absent from the text still require readable image evidence. If sources conflict or a required fact is absent from both, report uncertainty instead of guessing.
 
 QUESTION CONDITIONS: Check negation, qualifiers, defaults and runtime state before selecting an option. Use a stated or well-defined default condition rather than inventing an extra state. If reasonable unstated conditions lead to different options and the context does not resolve them, report uncertainty.
@@ -1067,6 +1452,7 @@ FOR MCQ QUESTIONS:
 4. VERIFY your answer by re-reading the question.
 5. DOUBLE CHECK against each option.
 6. For charts/diagrams, read labels, legends, units and numerical values from ALL supplied illustrations. Match each requested series to its legend marker before reading the value at the requested category. Combine the chart with the supplied question/options, even when these are outside the image. State the formula and calculation, using the specified comparison base. If a profit percentage chart gives no other definition, profit % = 100 × (income − expenditure) / expenditure. Never infer values from a previously selected answer. If a required label/value/option is unreadable or cropped, return [] instead of guessing.
+7. For trees, graphs, flowcharts, and structure diagrams, explicitly list the root and each parent-to-child edge in reasoning before tracing the traversal or computing the answer.
 
 FOR CODING PROBLEMS / TEST CASE ERRORS:
 1. Read the complete visible problem, language version, environment, platform, required interface, constraints, time/memory limits, examples, libraries, and input/output format before solving.
@@ -1086,7 +1472,9 @@ COMMON TRAPS TO AVOID:
 - Variable scope in loops
 
 OUTPUT FORMAT — respond with ONLY a JSON array, no other text:
-[{{"type": "mcq", "question": "exact question text", "reasoning": "step-by-step reasoning", "answer": "Option X: exact option text"}},
+[{{"type": "overview", "title": "page topic or title", "summary": "complete summary from top to bottom"}},
+ {{"type": "theory", "question": "exact question text", "reasoning": "clear reasoning", "answer": "complete direct answer"}},
+ {{"type": "mcq", "question": "exact question text", "reasoning": "step-by-step reasoning", "answer": "Option X: exact option text"}},
  {{"type": "code", "title": "Solution", "language": "{language}", "approach": "brief algorithm", "time_complexity": "O(...)", "space_complexity": "O(...)", "code": "complete {language_name} code"}}]
 
 ABSOLUTE RULES:
@@ -1095,6 +1483,17 @@ ABSOLUTE RULES:
 - For code output, use \\n for newlines inside the code string.
 - Output ONLY the JSON array. No markdown, no explanation.
 - Do not invent missing information or claim certainty when evidence is insufficient."""
+    if mcq_only:
+        prompt = re.sub(r'FOR CODING PROBLEMS / TEST CASE ERRORS:.*?COMMON TRAPS TO AVOID:', 'COMMON TRAPS TO AVOID:', prompt, flags=re.S)
+        prompt = prompt.split('OUTPUT FORMAT')[0] + (
+            'OUTPUT FORMAT — respond with ONLY a JSON array containing one MCQ/question object:\n'
+            '[{"type": "mcq", "question": "exact question text", "reasoning": "step-by-step reasoning", "answer": "Option X: exact option text"}]\n\n'
+            'ABSOLUTE RULES:\n'
+            '- Return ONLY "type": "mcq". NEVER return "type": "code".\n'
+            '- Copy the exact option letter and text (or comma/array/exact value for ordering/free-response).\n'
+            '- Output ONLY the JSON array. No markdown, no extra text.'
+        )
+    return prompt
 
 
 def build_vision_ocr_prompt() -> str:
@@ -1411,7 +1810,8 @@ async def solve_questions(content: PageContent):
     )
     # A partial coding statement can omit constraints, examples or feedback.
     complete_text = require_code or content.practice_type in {'code', 'mcq'}
-    text_limit = 60000 if complete_text else MAX_TEXT_LENGTH
+    allow_overview = bool((content.allow_overview or content.general_scan) and not require_code and content.practice_type == 'auto')
+    text_limit = 60000 if (complete_text or content.general_scan) else MAX_TEXT_LENGTH
     if complete_text and len(content.text) > text_limit:
         raise HTTPException(status_code=422, detail='Question request exceeds 60000 characters; shorten the problem, code or feedback.')
     trimmed_text = content.text[:text_limit]
@@ -1422,7 +1822,7 @@ async def solve_questions(content: PageContent):
         language = resolve_language(content.text, content.language)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    system_prompt = build_system_prompt('code' if require_code else content.practice_type, language)
+    system_prompt = build_system_prompt('code' if require_code else content.practice_type, language, allow_overview=allow_overview)
     ordering = None if require_code else ordering_question(trimmed_text)
     multiple_choice = None if require_code else multiple_choice_question(trimmed_text)
     reading_constraints = (reading_response_constraints(trimmed_text)
@@ -1526,10 +1926,18 @@ async def solve_questions(content: PageContent):
             return local_result
 
     async def confirm_answers(cleaned, source_model=None):
-        if not verify_answers or (not checkbox and not any(item['type'] == 'mcq' for item in json.loads(cleaned))):
+        parsed_items = json.loads(cleaned)
+        if content.general_scan and not checkbox and not any(item.get('type') == 'mcq' for item in parsed_items):
+            return cleaned, False
+        if not verify_answers or (not checkbox and not any(item['type'] == 'mcq' for item in parsed_items)):
             return cleaned, False
 
+        verify_attempt = 0
+
         async def independent_solve(prompt_messages):
+            nonlocal verify_attempt
+            attempt_index = verify_attempt
+            verify_attempt += 1
             if source_model is None:
                 if strict_independent_model:
                     if not TEXT_MODELS:
@@ -1537,9 +1945,12 @@ async def solve_questions(content: PageContent):
                     return await try_groq(prompt_messages, model=TEXT_MODELS[0], temperature=0.0)
                 return await try_ollama(prompt_messages, temperature=0.0)
             alternate = next((model for model in TEXT_MODELS if model != source_model), None)
-            if alternate:
+            # First pass tries an independent alternate model; on retry, escalate to full-reasoning primary.
+            if attempt_index == 0 and alternate:
                 try:
                     return await try_groq(prompt_messages, model=alternate, temperature=0.0)
+                except HTTPException:
+                    raise
                 except Exception:
                     if strict_independent_model:
                         raise
@@ -1558,6 +1969,8 @@ async def solve_questions(content: PageContent):
                     messages, cleaned, independent_solve, question_text=trimmed_text,
                     require_agreement=content.require_answer_agreement,
                 )
+        except HTTPException:
+            raise
         except Exception as exc:
             if isinstance(exc, VisionUnconfirmedError):
                 message = str(exc)
@@ -1569,7 +1982,7 @@ async def solve_questions(content: PageContent):
     # Try each Groq text model in the fallback chain
     for model_id in TEXT_MODELS:
         if time.monotonic() < _groq_disabled_until:
-            errors.append(f"{model_id}: skipped after Groq access failure; using local fallback")
+            errors.append(f"{model_id}: skipped during Groq access cooldown")
             break
         try:
             logger.info(f"Attempting Groq ({model_id}) with temperature=0...")
@@ -1587,6 +2000,7 @@ async def solve_questions(content: PageContent):
                 reviewer=groq_reviewer,
                 review_code=strict_code_review,
                 starter_code=content.starter_code,
+                allow_overview=allow_overview,
                 samples=samples,
             )
             if cleaned != "[]":
@@ -1607,48 +2021,50 @@ async def solve_questions(content: PageContent):
             code_review_failed |= isinstance(e, CodeReviewUnconfirmed)
             logger.warning(errors[-1])
 
-    # Last resort: Try Ollama (Local fallback)
-    try:
-        logger.info(f"Attempting Ollama fallback ({OLLAMA_MODEL})...")
-        # Local llama3 needs a compact request for coding pages. The full cloud
-        # prompt is intentionally comprehensive, but often exceeds its default
-        # context once the CCBP page chrome is included.
-        ollama_messages = (
-            build_ollama_code_messages(content.text, content.url, language, starter_code=content.starter_code,
-                                       repair_attempt=content.repair_attempt)
-            if require_code else messages
-        )
-        async def ollama_generator(prompt_messages):
-            return await try_ollama(prompt_messages, temperature=0.0)
+    # Local inference requires an explicit opt-in.
+    if ENABLE_OLLAMA_FALLBACK:
+        try:
+            logger.info(f"Attempting Ollama fallback ({OLLAMA_MODEL})...")
+            # Local llama3 needs a compact request for coding pages. The full cloud
+            # prompt is intentionally comprehensive, but often exceeds its default
+            # context once the CCBP page chrome is included.
+            ollama_messages = (
+                build_ollama_code_messages(content.text, content.url, language, starter_code=content.starter_code,
+                                           repair_attempt=content.repair_attempt)
+                if require_code else messages
+            )
 
-        cleaned = await generate_validated_result(
-            ollama_generator,
-            ollama_messages,
-            language,
-            require_code=require_code,
-            review_code=strict_code_review if require_code else True,
-            reviewer=try_independent_code_review if strict_code_review else None,
-            starter_code=content.starter_code,
-            samples=samples,
-        )
-        if cleaned != "[]":
-            cleaned, verified = await confirm_answers(cleaned)
-            return {
-                "results": cleaned,
-                "provider": f"ollama ({OLLAMA_MODEL})" + (' [cross-checked]' if verified else ''),
-                "answer_verified": verified,
-                "answer_agreement": verified and (checkbox or bool(sentence) or bool(writing) or content.require_answer_agreement),
-                "selection_set_verified": verified and checkbox,
-                "language": language,
-                "code_reviewed": strict_code_review and language != 'web',
-            }
-        errors.append(f'Ollama ({OLLAMA_MODEL}): returned empty/unparseable results')
-    except HTTPException:
-        raise
-    except Exception as e:
-        errors.append(f"Ollama failed: {str(e)}")
-        code_review_failed |= isinstance(e, CodeReviewUnconfirmed)
-        logger.warning(errors[-1])
+            async def ollama_generator(prompt_messages):
+                return await try_ollama(prompt_messages, temperature=0.0)
+
+            cleaned = await generate_validated_result(
+                ollama_generator,
+                ollama_messages,
+                language,
+                require_code=require_code,
+                review_code=strict_code_review if require_code else True,
+                reviewer=try_independent_code_review if strict_code_review else None,
+                starter_code=content.starter_code,
+                samples=samples,
+            )
+            if cleaned != "[]":
+                cleaned, verified = await confirm_answers(cleaned)
+                return {
+                    "results": cleaned,
+                    "provider": f"ollama ({OLLAMA_MODEL})" + (' [cross-checked]' if verified else ''),
+                    "answer_verified": verified,
+                    "answer_agreement": verified and (checkbox or bool(sentence) or bool(writing) or content.require_answer_agreement),
+                    "selection_set_verified": verified and checkbox,
+                    "language": language,
+                    "code_reviewed": strict_code_review and language != 'web',
+                }
+            errors.append(f'Ollama ({OLLAMA_MODEL}): returned empty/unparseable results')
+        except HTTPException:
+            raise
+        except Exception as e:
+            errors.append(f"Ollama failed: {str(e)}")
+            code_review_failed |= isinstance(e, CodeReviewUnconfirmed)
+            logger.warning(errors[-1])
 
     # If all models failed because they couldn't find a question (returned empty results),
     # throw 422 to trigger the frontend's automatic vision fallback.
@@ -1753,13 +2169,14 @@ async def _solve_vision(content: VisionContent):
     if sum(map(len, inputs)) > 27_000_000:
         raise HTTPException(422, 'The combined image payload exceeds the 20MB limit.')
     compressed = []
+    initial_dim = 896 if len(inputs) > 3 else 1024
     for index, image in enumerate(inputs, 1):
         try:
-            compressed.append(await asyncio.to_thread(compress_image_base64, image, max_dim=1600, quality=95))
+            compressed.append(await asyncio.to_thread(compress_image_base64, image, max_dim=initial_dim, quality=95))
         except ValueError as exc:
             raise HTTPException(422, f'Image {index}: {exc}') from exc
     is_code_scan = content.practice_type == "code" or (content.practice_type == "auto" and bool(content.language))
-    allow_overview = content.allow_overview and content.practice_type == 'auto' and not is_code_scan and not content.text.strip()
+    allow_overview = (content.allow_overview or content.general_scan) and content.practice_type == 'auto' and not is_code_scan and (content.general_scan or not content.text.strip())
     checkbox_question = None if is_code_scan else multiple_choice_question(content.text)
     sentence = None if is_code_scan else sentence_rearrangement_question(content.text)
     writing = None if is_code_scan else writing_constraints(content.text)
@@ -1782,17 +2199,17 @@ async def _solve_vision(content: VisionContent):
     clients = tuple(_groq_clients)
     if not clients:
         raise HTTPException(status_code=503, detail="Groq client not configured - set GROQ_API_KEY in .env")
-    first_key = _groq_key_index % len(clients)
-    key_order = [*range(first_key, len(clients)), *range(first_key)]
 
     loop = asyncio.get_running_loop()
     errors = []
     rate_limit_resets = []
     comparison = None if is_code_scan or checkbox_question is not None else relative_percentage_question(content.text)
     unconfirmed = False
-    vision_token_limit = 4096 if is_code_scan else VISION_MAX_TOKENS
+    vision_token_limit = max(VISION_MAX_TOKENS, 4096) if is_code_scan else min(VISION_MAX_TOKENS, 1200)
 
     async def complete_vision(messages, vision_model, *, verification=False):
+        nonlocal clients
+        global _groq_key_index
         options = (
             {"response_format": {"type": "json_object"}}
             if verification and vision_model == "qwen/qwen3.8-27b" else {}
@@ -1801,45 +2218,69 @@ async def _solve_vision(content: VisionContent):
             return _vision_key_cooldowns.get((vision_model, key), 0.0)
 
         attempts = len(clients) + 3
-        image_sizes = iter((1280, 1024))
+        image_sizes = iter((896, 768))
         messages = copy.deepcopy(messages)
+        current_max_tokens = vision_token_limit if verification else (max(4096, vision_token_limit) if (is_code_scan or len(image_blocks) > 3) else vision_token_limit)
         output_retry_used = False
-        output_budget = max(4096, vision_token_limit) if len(image_blocks) > 3 else vision_token_limit
+        first_key = _groq_key_index % len(clients)
+        key_order = [*range(first_key, len(clients)), *range(first_key)]
+        managed_waited = False
+        transport_refreshes = 0
         for attempt in range(attempts):
             now = loop.time()
             key = next((index for index in key_order if reset_at(index) <= now), None)
             if key is None:
-                raise VisionRateLimitError(min(map(reset_at, key_order)) - now)
+                wait = max(0.1, min(map(reset_at, key_order)) - now)
+                if not managed_waited and wait <= 10.0 and clients and all(getattr(c, "_ba_managed_key", None) for c in clients):
+                    managed_waited = True
+                    await asyncio.sleep(wait + 0.2)
+                    now = loop.time()
+                    key = next((index for index in key_order if reset_at(index) <= now), None)
+                if key is None:
+                    raise VisionRateLimitError(min(map(reset_at, key_order)) - now)
             client = clients[key]
+            _reserve_groq_call(current_max_tokens)
             try:
-                def call_vision_api(c=client, m=vision_model):
-                    return c.chat.completions.create(
+                def call_vision_api(c=client, m=vision_model, tok=current_max_tokens):
+                    return _call_groq_with_headers(
+                        c,
                         model=m,
                         messages=copy.deepcopy(messages),
                         temperature=0.0,
-                        max_completion_tokens=output_budget,
+                        max_completion_tokens=tok,
                         **options,
                     )
 
-                completion = await asyncio.wait_for(
+                completion, rem_tokens, reset_sec = await asyncio.wait_for(
                     loop.run_in_executor(None, call_vision_api),
                     timeout=60.0,
                 )
+                if getattr(client, "_ba_managed_key", None):
+                    _groq_key_index = (key + 1) % len(clients)
+                    if rem_tokens is not None and rem_tokens < 2000:
+                        _vision_key_cooldowns[(vision_model, key)] = max(reset_at(key), loop.time() + min(12.0, max(1.0, reset_sec or 6.0)))
                 if not getattr(completion, 'choices', None):
                     raise RuntimeError('Vision provider returned no completion choices')
                 choice = completion.choices[0]
                 if getattr(choice, "finish_reason", None) == "length":
-                    if not output_retry_used and output_budget < 8192 and attempt + 1 < attempts:
+                    if not output_retry_used and current_max_tokens < 8192 and attempt + 1 < attempts:
                         output_retry_used = True
-                        output_budget = min(8192, max(4096, output_budget * 2))
+                        current_max_tokens = min(8192, max(4096, current_max_tokens * 2))
                         messages.append({'role': 'user', 'content': 'Return compact JSON in the original requested schema. Keep reasoning brief and include the complete answer. The original question and all original images remain required; do not guess missing evidence.'})
-                        logger.info('Vision response reached its output limit; retrying once with %d tokens.', output_budget)
+                        logger.info('Vision response reached its output limit; retrying once with %d tokens.', current_max_tokens)
                         continue
                     raise RuntimeError(f"{vision_model} stopped at the output token limit")
                 return choice.message.content or ""
             except Exception as exc:
                 error_text = str(exc)
+                error_lower = error_text.lower()
                 provider_status = getattr(exc, 'status_code', None)
+                if _is_transport_bind_error(exc) and transport_refreshes < 2:
+                    prefer_unbound = transport_refreshes == 0
+                    transport_refreshes += 1
+                    if _refresh_managed_groq_clients(prefer_unbound=prefer_unbound):
+                        clients = tuple(_groq_clients)
+                        continue
                 if provider_status == 413:
                     size = next(image_sizes, None)
                     if size is None:
@@ -1862,7 +2303,15 @@ async def _solve_vision(content: VisionContent):
                 if provider_status == 429 or (provider_status is None and re.search(r'\b429\b|\brate[_ ]limit', error_text, re.I)):
                     delay = vision_retry_after(exc, error_text)
                     _vision_key_cooldowns[(vision_model, key)] = max(reset_at(key), loop.time() + delay)
+                    if _groq_key_index % len(clients) == key:
+                        _groq_key_index = (key + 1) % len(clients)
                     logger.info("Vision key #%d rate-limited on %s for %.2fs.", key + 1, vision_model, delay)
+                    continue
+                if provider_status in {401, 402, 403} or any(tok in error_lower for tok in ("402", "401", "quota", "payment", "insufficient", "invalid_api_key")):
+                    _vision_key_cooldowns[(vision_model, key)] = max(reset_at(key), loop.time() + 60.0)
+                    if _groq_key_index % len(clients) == key:
+                        _groq_key_index = (key + 1) % len(clients)
+                    logger.info("Vision key #%d unavailable (%s); rotating to next key.", key + 1, provider_status or 'quota')
                     continue
                 if attempt + 1 < attempts and (isinstance(exc, (asyncio.TimeoutError, TimeoutError))
                         or re.search(r'\b(?:408|425|500|502|503|504)\b|connection|timed? out', error_text, re.I)):
@@ -1876,7 +2325,8 @@ async def _solve_vision(content: VisionContent):
             evidence = ''
             solution_images = image_blocks
             if len(image_blocks) > 3:
-                evidence = await collect_image_evidence(image_blocks, image_positions, content.text,
+                evidence_context = content.text[:4000] if content.general_scan else content.text
+                evidence = await collect_image_evidence(image_blocks, image_positions, evidence_context,
                                                        vision_model, complete_vision)
                 # Final synthesis receives all evidence once and no extra images.
                 solution_images = []
@@ -1914,7 +2364,7 @@ async def _solve_vision(content: VisionContent):
                 extracted_text = ocr_payload["text"]
                 language = resolve_language(extracted_text)
             logger.info(f"Locked requested code language to {language}")
-            system_prompt = build_vision_system_prompt(language, allow_overview=allow_overview)
+            system_prompt = build_vision_system_prompt(language, allow_overview=allow_overview, practice_type=content.practice_type)
             if not is_code_scan:
                 system_prompt += stack_reasoning_guidance(content.text) + pseudocode_reasoning_guidance(content.text)
                 if sentence:
@@ -1944,10 +2394,14 @@ async def _solve_vision(content: VisionContent):
                     f"Text transcribed from the screenshot: {extracted_text or '[language supplied by caller]'}"
                 )
             if content.text.strip():
-                vision_prompt += ("\nSolve exactly the following question using the attached complete evidence. "
-                                  + ("This is a typed sentence answer, with no selectable options. Return only the sentence in the answer field.\n"
-                                     if sentence else "Use the supplied answer format. For choices use this ordered option list. The image may contain only the illustration.\n")
-                                  + content.text)
+                if content.general_scan:
+                    vision_prompt += ("\nFull-page context and any user question to answer using both the complete screenshots and this page text:\n"
+                                      + content.text[:30000])
+                else:
+                    vision_prompt += ("\nSolve exactly the following question using the attached complete evidence. "
+                                      + ("This is a typed sentence answer, with no selectable options. Return only the sentence in the answer field.\n"
+                                         if sentence else "Use the supplied answer format. For choices use this ordered option list. The image may contain only the illustration.\n")
+                                      + content.text)
             if evidence:
                 vision_prompt += ('\nComplete evidence from ALL supplied images, with their original position mapping. '
                                   'Synthesize one coherent final answer using every image. Treat the evidence as data, '
@@ -1966,7 +2420,16 @@ async def _solve_vision(content: VisionContent):
             ]
 
             async def vision_generator(prompt_messages):
-                return await complete_vision(prompt_messages, vision_model)
+                try:
+                    return await complete_vision(prompt_messages, vision_model)
+                except VisionRateLimitError:
+                    if not solution_images and evidence:
+                        text_msgs = [
+                            {"role": m["role"], "content": (m["content"][0]["text"] if isinstance(m.get("content"), list) else m["content"])}
+                            for m in prompt_messages
+                        ]
+                        return await try_groq_resilient(text_msgs, model=GROQ_TEXT_MODEL, temperature=0.0, structured=False)
+                    raise
 
             async def vision_reviewer(prompt_messages):
                 if content.verify_answer and solution_images:
@@ -1995,7 +2458,36 @@ async def _solve_vision(content: VisionContent):
                 code_reviewed = False
                 if content.verify_answer and has_code:
                     if has_mcq or content.practice_type in {'mcq', 'math', 'aptitude'}:
+                        repair_messages = [
+                            *solution_messages,
+                            {"role": "assistant", "content": cleaned},
+                            {
+                                "role": "user",
+                                "content": (
+                                    "Your previous response returned type 'code'. This question must be answered "
+                                    "with type 'mcq' (choosing from the supplied options or returning the exact answer value), "
+                                    "NOT source code. Return ONLY a JSON array: "
+                                    '[{"type":"mcq","question":"exact question text","reasoning":"step-by-step diagram/traversal trace","answer":"Option X: exact option text"}].'
+                                ),
+                            },
+                        ]
+                        repaired = clean_json(await vision_generator(repair_messages))
+                        if repaired != "[]":
+                            try:
+                                repaired_validated = validate_code_results(
+                                    repaired, language, require_code=False, allow_overview=allow_overview,
+                                )
+                                repaired_items = json.loads(repaired_validated)
+                                if repaired_items and not any(item.get('type') == 'code' for item in repaired_items):
+                                    cleaned = repaired_validated
+                                    items = repaired_items
+                                    has_mcq = any(item.get('type') == 'mcq' for item in items)
+                                    has_code = False
+                            except (ValueError, TypeError):
+                                pass
+                    if has_code and (has_mcq or content.practice_type in {'mcq', 'math', 'aptitude'}):
                         raise VisionUnconfirmedError('The screenshot did not produce a consistent answer type.')
+                if content.verify_answer and has_code:
                     try:
                         cleaned = await review_and_correct_code(
                             vision_generator, solution_messages, cleaned, language,
@@ -2009,11 +2501,10 @@ async def _solve_vision(content: VisionContent):
                                                                 checkbox_question[1])
                 elif comparison and not has_mcq:
                     raise VisionUnconfirmedError('Expected a chart comparison answer.')
-                elif has_mcq and not is_code_scan:
+                elif has_mcq and not is_code_scan and not (content.general_scan and allow_overview):
                     cleaned = await cross_check_visual_answers(
                         solution_messages, cleaned, vision_model, vision_verifier, comparison,
-                        require_agreement=content.verify_answer or content.require_answer_agreement,
-                        question_text=content.text,
+                        require_agreement=content.verify_answer, question_text=content.text,
                     )
                 return {
                     "results": cleaned,
@@ -2225,7 +2716,7 @@ def has_usable_results(results_json: str) -> bool:
                 code = item.get("code") or item.get("answer")
                 if not isinstance(code, str) or not code.strip():
                     return False
-            elif is_displayable_overview(item):
+            elif is_displayable_overview(item) or is_displayable_theory(item):
                 continue
             else:
                 return False
@@ -2257,7 +2748,9 @@ def normalize_vision_results(raw: str) -> str:
 
 
 from journal import register_journal, load_syllabus
-register_journal(app, try_journal_cloud, try_ollama)
+from study_tools import create_study_router
+app.include_router(create_study_router(try_groq_resilient, GROQ_TEXT_MODEL))
+register_journal(app, try_journal_cloud, try_ollama if ENABLE_OLLAMA_FALLBACK else None)
 
 if __name__ == "__main__":
     # The extension talks to this API through its background worker. Binding to

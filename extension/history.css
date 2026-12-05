@@ -1,0 +1,20 @@
+:root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+body { margin: 0; }
+main { max-width: 900px; margin: 0 auto; padding: 24px; }
+h1 { margin: 8px 0; }
+h2 { font-size: 1.15rem; }
+section { margin-top: 24px; }
+button { font: inherit; padding: 8px 12px; border: 1px solid currentColor; border-radius: 4px; cursor: pointer; }
+button:disabled { opacity: .55; cursor: default; }
+button:focus-visible, pre:focus-visible { outline: 3px solid Highlight; outline-offset: 3px; }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; }
+ul { padding: 0; list-style: none; }
+li { margin: 10px 0; overflow-wrap: anywhere; }
+#history-list button { display: block; width: 100%; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
+#history-confirmation { padding: 16px; border: 1px solid currentColor; }
+#history-confirmation button { margin: 4px 8px 4px 0; }
+#history-result-meta { white-space: pre-wrap; overflow-wrap: anywhere; }
+pre { font: 14px/1.6 ui-monospace, monospace; padding: 16px; border: 1px solid currentColor; white-space: pre-wrap; overflow-wrap: anywhere; }
+#history-status[data-error="true"] { font-weight: 600; }
+[hidden] { display: none !important; }
+@media (max-width: 480px) { main { padding: 16px; } }

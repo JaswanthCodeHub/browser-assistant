@@ -87,7 +87,7 @@ class CheckboxVerificationTests(unittest.IsolatedAsyncioTestCase):
         primary = json.dumps([{'type': 'mcq', 'answer': 'A. Apple'}])
         text = checkbox_request('Which displayed item is an apple?', FRUITS)
         provider = AsyncMock(side_effect=[primary, complete_verdict('A')])
-        with patch.object(main, 'try_ollama', provider), patch.object(main, 'TEXT_MODELS', []):
+        with patch.object(main, 'ENABLE_OLLAMA_FALLBACK', True), patch.object(main, 'try_ollama', provider), patch.object(main, 'TEXT_MODELS', []):
             result = await self.solve(text)
         self.assertEqual(json.loads(result['results'])[0]['answer'], 'Option A: Apple')
         self.assertTrue(result['selection_set_verified'])
@@ -115,7 +115,7 @@ class CheckboxVerificationTests(unittest.IsolatedAsyncioTestCase):
     async def test_two_complete_checks_with_no_supported_option_explain_the_mismatch(self):
         primary = json.dumps([{'type': 'mcq', 'answer': 'Option A: Apple'}])
         provider = AsyncMock(side_effect=[primary, complete_verdict(''), complete_verdict('')])
-        with patch.object(main, 'try_ollama', provider), patch.object(main, 'TEXT_MODELS', []), \
+        with patch.object(main, 'ENABLE_OLLAMA_FALLBACK', True), patch.object(main, 'try_ollama', provider), patch.object(main, 'TEXT_MODELS', []), \
                 self.assertRaises(HTTPException) as error:
             await self.solve(checkbox_request('Which option describes popping a stack?', FRUITS))
         self.assertEqual(error.exception.status_code, 422)
@@ -130,7 +130,7 @@ class CheckboxVerificationTests(unittest.IsolatedAsyncioTestCase):
                          (complete_verdict('AC'), complete_verdict('BC'))):
             with self.subTest(verdicts=verdicts):
                 provider = AsyncMock(side_effect=[primary, *verdicts])
-                with patch.object(main, 'try_ollama', provider), patch.object(main, 'TEXT_MODELS', []), \
+                with patch.object(main, 'ENABLE_OLLAMA_FALLBACK', True), patch.object(main, 'try_ollama', provider), patch.object(main, 'TEXT_MODELS', []), \
                         self.assertRaises(HTTPException) as error:
                     await self.solve(text)
                 self.assertEqual(error.exception.status_code, 422)

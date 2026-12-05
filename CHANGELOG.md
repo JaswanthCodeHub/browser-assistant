@@ -1,3 +1,20 @@
+# 2.9.55
+
+- Open saved scan history in the extension-owned history page so private history reads and deletion work under the existing authorization boundary.
+- Restore a code scratchpad in the scan panel and retain its text when the panel rerenders.
+- Verify the practice safety browser flow, including hidden-content exclusion, stored-markup rendering, deletion feedback, and exact code copy.
+- Permit a manual CI run on forks when automatic pull-request runs do not start.
+
+# 2.9.54
+
+- Merge upstream 2.9.46–2.9.53 while retaining local history, practice controls, launcher, and question tools.
+- Add Ask for general questions and remove the webpage Summary control; keep Text and Vision scans for page questions.
+- Recognize jumbled event ordering in QA Control, including Select only and Answer & submit flows.
+- Bound Groq calls per request, honor cooldowns, and surface rate-limit errors instead of silently dropping question content.
+- Keep Ask compatible with the active model wrapper, send retry timing to QA Control, and bound long-page text and Vision captures to backend limits.
+
+- Incorporate upstream single-choice Vision disagreement clarification and explicit ambiguity reporting while preserving local QA and question tools.
+
 # 2.9.53
 
 - Recover a single-choice Vision disagreement with one bounded clarification review and a fresh blind confirmation, both requiring explicit ambiguity checks, reasoning and exact option binding.

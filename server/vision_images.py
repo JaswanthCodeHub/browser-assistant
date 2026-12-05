@@ -824,11 +824,28 @@ def bind_displayed_choice(value, choices, *, matrix_math):
     def key(text):
         return normalize_checked_answer(text, matrix_math=matrix_math)
 
-    labeled = re.fullmatch(r'(?:Option\s+)?([A-Z])\s*[:.)]\s*(\S.*)', answer, re.I | re.S)
+    def soft_key(text):
+        cleaned = re.sub(r'[ \t]+', ' ', key(text).replace('`', '')).strip()
+        return cleaned.rstrip('. ') if len(cleaned) > 1 else cleaned
+
+    labeled = re.fullmatch(r'(?:Option\s+)?([A-Z])\s*[:.)]\s*(\S[\s\S]*)', answer, re.I)
     if labeled:
-        letter, body = labeled[1].upper(), labeled[2]
-        return letter if letter in choices and key(choices[letter]) == key(body) else None
+        letter, body = labeled[1].upper(), labeled[2].strip()
+        if letter not in choices:
+            return None
+        if key(choices[letter]) == key(body):
+            return letter
+        target_soft = soft_key(body)
+        if target_soft and soft_key(choices[letter]) == target_soft and all(
+            other == letter or soft_key(opt) != target_soft for other, opt in choices.items()
+        ):
+            return letter
+        return None
     matches = [letter for letter, body in choices.items() if key(body) == key(answer)]
+    if not matches:
+        target_soft = soft_key(answer)
+        if target_soft:
+            matches = [letter for letter, body in choices.items() if soft_key(body) == target_soft]
     letter_only = re.fullmatch(r'(?:Option\s+)?([A-Z])\s*[:.)]?', answer, re.I)
     if letter_only and letter_only[1].upper() in choices:
         matches.append(letter_only[1].upper())

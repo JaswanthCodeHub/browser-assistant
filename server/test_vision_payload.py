@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from groq import APIStatusError
+from groq import APIConnectionError, APIStatusError
 from httpx import Request, Response
 from fastapi import HTTPException
 import main
@@ -41,3 +41,87 @@ class VisionPayloadTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_persistent_oversize_returns_non_retryable_413(self):
         await self.exercise(True)
+
+    def test_mcq_vision_prompt_excludes_code_schema(self):
+        prompt = main.build_vision_system_prompt('python', practice_type='mcq')
+        self.assertIn('"type": "mcq"', prompt)
+        self.assertNotIn('"code": "', prompt)
+        self.assertNotIn('FOR CODING PROBLEMS', prompt)
+
+    async def test_mcq_vision_repairs_accidental_code_type_before_failing(self):
+        code_reply = SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop',
+            message=SimpleNamespace(content='[{"type":"code","language":"python","code":"print(1)"}]'))])
+        mcq_reply = SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop',
+            message=SimpleNamespace(content='[{"type":"mcq","question":"Traversal?","reasoning":"Root left right","answer":"Option B: 4 2 5 1"}]'))])
+        create = Mock(side_effect=[code_reply, mcq_reply])
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        request = main.VisionContent(image='fixture', text='Traversal?', url='https://example.test', practice_type='mcq')
+        with patch.object(main, '_groq_clients', [client]), patch.object(main, 'VISION_MODELS', ['fixture']), \
+             patch.object(main, '_vision_key_cooldowns', {}), \
+             patch.object(main, 'compress_image_base64', return_value='chart'), \
+             patch.object(main, 'cross_check_visual_answers', side_effect=lambda messages, result, *args, **kwargs: result):
+            result = await main.solve_vision(request)
+        self.assertIn('Option B: 4 2 5 1', result['results'])
+        self.assertEqual(create.call_count, 2)
+
+    async def test_stale_bind_ip_transport_error_refreshes_and_recovers(self):
+        create = Mock(return_value=SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop',
+            message=SimpleNamespace(content='ok'))]))
+        refreshed = SimpleNamespace(_ba_managed_key='k1', chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        broken = SimpleNamespace(_ba_managed_key='k1', chat=SimpleNamespace(completions=SimpleNamespace(
+            create=Mock(side_effect=OSError(10049, 'The requested address is not valid in its context'))
+        )))
+
+        def do_refresh(*, prefer_unbound=False):
+            main._groq_clients = [refreshed]
+            return True
+
+        with patch.object(main, '_groq_clients', [broken]), \
+             patch.object(main, '_refresh_managed_groq_clients', side_effect=do_refresh):
+            res = await main.try_groq([{'role': 'user', 'content': 'hi'}], model='openai/gpt-oss-120b')
+        self.assertEqual(res, 'ok')
+        create.assert_called_once()
+
+    async def test_managed_vision_keys_round_robin_and_use_compact_mcq_token_budgets(self):
+        solve = SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop',
+            message=SimpleNamespace(content='[{"type":"mcq","question":"Root?","reasoning":"Root is 1","answer":"Option A: 1"}]'))])
+        verify = SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop',
+            message=SimpleNamespace(content='{"readable":true,"answers":[{"id":1,"answer":"Option A: 1"}]}'))])
+        c1 = SimpleNamespace(_ba_managed_key='k1', chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=solve))))
+        c2 = SimpleNamespace(_ba_managed_key='k2', chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=verify))))
+        request = main.VisionContent(image='fixture', text='Root?', url='https://example.test', practice_type='mcq', verify_answer=True)
+        with patch.object(main, '_groq_clients', [c1, c2]), patch.object(main, 'VISION_MODELS', ['qwen/qwen3.8-27b']), \
+             patch.object(main, '_vision_key_cooldowns', {}), patch.object(main, '_groq_key_index', 0), \
+             patch.object(main, 'compress_image_base64', return_value='chart'):
+            result = await main.solve_vision(request)
+        self.assertTrue(result['answer_verified'])
+        self.assertEqual(c1.chat.completions.create.call_count, 1)
+        self.assertEqual(c2.chat.completions.create.call_count, 1)
+        self.assertLessEqual(c1.chat.completions.create.call_args.kwargs['max_completion_tokens'], 1200)
+        self.assertEqual(c2.chat.completions.create.call_args.kwargs['max_completion_tokens'], 1200)
+
+    async def test_vision_recovers_from_api_connection_error_on_stale_ip(self):
+        solve = SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop',
+            message=SimpleNamespace(content='[{"type":"mcq","question":"Preorder?","reasoning":"1 2 4 5 3","answer":"Option B: 1 2 4 5 3"}]'))])
+        verify = SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop',
+            message=SimpleNamespace(content='{"readable":true,"answers":[{"id":1,"answer":"Option B: 1 2 4 5 3"}]}'))])
+        stale = SimpleNamespace(_ba_managed_key='k1', chat=SimpleNamespace(completions=SimpleNamespace(
+            create=Mock(side_effect=APIConnectionError(request=Request('POST', 'https://api.groq.com/openai/v1/chat/completions')))
+        )))
+        healthy = SimpleNamespace(_ba_managed_key='k1', chat=SimpleNamespace(completions=SimpleNamespace(
+            create=Mock(side_effect=[solve, verify])
+        )))
+
+        def do_refresh(*, prefer_unbound=False):
+            main._groq_clients = [healthy]
+            return True
+
+        request = main.VisionContent(image='fixture', text='Preorder?', url='https://learning.ccbp.in', practice_type='mcq', verify_answer=True)
+        with patch.object(main, '_groq_clients', [stale]), patch.object(main, 'VISION_MODELS', ['qwen/qwen3.8-27b']), \
+             patch.object(main, '_vision_key_cooldowns', {}), patch.object(main, '_groq_key_index', 0), \
+             patch.object(main, 'compress_image_base64', return_value='chart'), \
+             patch.object(main, '_refresh_managed_groq_clients', side_effect=do_refresh):
+            result = await main.solve_vision(request)
+        self.assertTrue(result['answer_verified'])
+        self.assertIn('Option B: 1 2 4 5 3', result['results'])
+        self.assertEqual(healthy.chat.completions.create.call_count, 2)

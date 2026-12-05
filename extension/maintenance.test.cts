@@ -109,6 +109,8 @@ test('Text Scan recovers on the same tab after the backend starts',async()=>{
     vm.runInContext(content.slice(api,content.indexOf('    async function saveScanHistory(',api)),ctx);
     const status=content.indexOf('    // ── Server health check');
     vm.runInContext(content.slice(status,content.indexOf('    // Check once on load',status)),ctx);
+    const general=content.indexOf('    function buildGeneralScanText(');
+    vm.runInContext(content.slice(general,content.indexOf('    // ── Panel open/close helpers',general)),ctx);
     const scan=content.indexOf('    async function scanPage(');
     vm.runInContext(content.slice(scan,content.indexOf('    // ── Helpers',scan)),ctx);
     await ctx.scanPage();

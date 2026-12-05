@@ -1,3 +1,21 @@
+# Browser Assistant 2.9.55
+
+- The Scan History button opens the extension-owned history page. Saved scans load and clear there without exposing history from other websites to a content script.
+- The scan panel includes a code scratchpad for manual drafts. Its text stays in the panel when it rerenders during the current page session.
+- The isolated Chromium safety test now covers the working history flow, failed and confirmed deletion, stored markup shown as text, and exact code transfer.
+- Fork maintainers can run the full CI workflow manually if automatic pull-request checks are unavailable.
+
+# Browser Assistant 2.9.54
+
+- Merges upstream changes through 2.9.53, including strict manual scan verification, Vision recovery, sentence rearrangement, keyword transformations, external IDE safety, and word-limited writing checks. Local history, practice helpers, and launcher tools remain available.
+- The panel now offers Ask for general typed questions. It sends only the question and displays the answer as text. The webpage Summary control is removed. Existing Text and Vision scans continue to use detected page questions.
+- QA Control recognizes jumbled events as ordering questions, checks the order, and supports both Select only and Answer & submit modes.
+- Text and Vision requests share an explicit Groq call/output reservation budget. When all keys are cooling down, the API returns a rate-limit response with Retry-After. Oversized questions fail clearly instead of being silently shortened.
+- Ask uses the active model wrapper with its 1024-token output cap. QA Control receives cooldown seconds in the response body. General scans preserve the typed question while fitting the 60,000-character API limit; full-page Vision sends at most five images.
+- Automated regression checks use mocked providers and local fixtures. They do not establish perfect answer accuracy or an unlimited provider quota. App 2 compatibility was not tested because no App 2 integration interface is available.
+
+- Integrates upstream 2.9.53 Vision clarification: strict single-choice disagreements receive one bounded blind review and confirmation; genuinely ambiguous or incomplete evidence still withholds an answer.
+
 # Browser Assistant 2.9.53
 
 - Strict single-choice Vision scans no longer stop immediately on the first pair of conflicting valid options. One clarification review and one fresh independent confirmation re-solve from the original evidence without seeing prior candidate answers or each other's reasoning. Both must explicitly rule out ambiguity, provide reasoning and bind the same exact displayed option. Merely repeating an option without this review remains insufficient.

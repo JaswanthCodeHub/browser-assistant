@@ -3,7 +3,7 @@ function formatJournalTime(seconds: number) {
 }
 
 function isSidusJournalOrigin(origin: string) {
-    return origin === 'https://sidus.net' || origin === 'https://www.sidus.net';
+    return origin === 'https://sidus.net' || origin === 'https://www.sidus.net' || origin === 'https://admissions.aurora.edu.in';
 }
 
 function browserAssistantJournal(global) {
@@ -116,6 +116,27 @@ function browserAssistantJournal(global) {
     const controls = document.createElement('div');
     controls.innerHTML = '<label>Subject <select data-subject aria-label="Journal subject"><option value="">Detect from page</option><option>Backend Development Fundamentals</option><option>Computer Organization and Architecture</option><option>Advanced Data Structures</option><option>Linear Algebra Essentials</option><option>Fundamentals of Artificial Intelligence</option><option>Foundation of Data Science</option></select></label><label>Module / Journal <select data-number aria-label="Journal number"><option value="">Detect from page</option>' + Array.from({length:10},(_,i)=>`<option value="${i+1}">${i+1}</option>`).join('') + '</select></label>';
     panel.insertBefore(controls, panel.querySelector('textarea'));
+    const journalTextarea = panel.querySelector('textarea');
+    if (journalTextarea) {
+        journalTextarea.addEventListener('dragover', (e: DragEvent) => {
+            if (e.dataTransfer?.types?.includes('text/plain')) {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'copy';
+            }
+        });
+        journalTextarea.addEventListener('drop', (e: DragEvent) => {
+            const droppedText = e.dataTransfer?.getData('text/plain');
+            if (droppedText) {
+                e.preventDefault();
+                const start = journalTextarea.selectionStart || 0;
+                const end = journalTextarea.selectionEnd || 0;
+                const val = journalTextarea.value;
+                journalTextarea.value = val.substring(0, start) + droppedText + val.substring(end);
+                journalTextarea.selectionStart = journalTextarea.selectionEnd = start + droppedText.length;
+                journalTextarea.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+        });
+    }
     const status = panel.querySelector('[role=status]'), button = panel.querySelector('button');
     const countdown = panel.querySelector<HTMLElement>('[data-countdown]');
     const countdownKey = 'assistantJournalTimer';
@@ -198,13 +219,13 @@ function browserAssistantJournal(global) {
             if (publishedDeadline === pendingDeadline) publishedDeadline = undefined;
         }
     }
-    button.title = 'Fill & Submit Journal (Alt + J)';
-    button.setAttribute('aria-keyshortcuts', 'Alt+J');
+    button.title = 'Fill & Submit Journal (Alt + Shift + J)';
+    button.setAttribute('aria-keyshortcuts', 'Alt+Shift+J');
     const shortcutHint = document.createElement('p');
-    shortcutHint.textContent = 'Shortcut: Alt + J';
+    shortcutHint.textContent = 'Shortcut: Alt + Shift + J';
     panel.insertBefore(shortcutHint, status);
     const shortcutListener = event => {
-        if (!event.altKey || event.shiftKey || event.ctrlKey || event.metaKey || event.repeat || event.isComposing) return;
+        if (!event.altKey || event.ctrlKey || event.metaKey || event.repeat || event.isComposing) return;
         if (event.code !== 'KeyJ' && String(event.key).toLowerCase() !== 'j') return;
         if (!document.contains(panel) || storageKey !== `assistantJournal:${location.pathname}`) return;
         event.preventDefault();
@@ -480,7 +501,7 @@ if (typeof window !== 'undefined' && isSidusJournalOrigin(location.origin)) {
     if (!window.BrowserAssistantJournalListShortcut) {
         window.BrowserAssistantJournalListShortcut = true;
         document.addEventListener('keydown', event => {
-            if (!/^\/modules\/assessments\/assessments\/?$/.test(location.pathname) || !event.altKey || event.shiftKey || event.ctrlKey || event.metaKey || event.repeat || event.isComposing) return;
+            if (!/^\/modules\/assessments\/assessments\/?$/.test(location.pathname) || !event.altKey || event.ctrlKey || event.metaKey || event.repeat || event.isComposing) return;
             if (event.code !== 'KeyJ' && String(event.key).toLowerCase() !== 'j') return;
             event.preventDefault();
             window.BrowserAssistantJournal.start();
