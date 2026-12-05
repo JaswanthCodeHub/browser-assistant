@@ -350,7 +350,7 @@ async def lifespan(_app: FastAPI):
             client.close()
 
 
-app = FastAPI(title="Browser Assistant API", version="2.9.53", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="2.9.54", lifespan=lifespan)
 install_local_guards(app)
 
 
@@ -1436,6 +1436,8 @@ def build_vision_system_prompt(language: str | None = None, *, allow_overview: b
     )
     prompt = f"""Analyze a screenshot using only readable visual evidence and the supplied question context.
 SOURCE COMPLETENESS: Combine the screenshot with the supplied text for the SAME question. Complete question text, answer choices and full code models in the supplied context can cover portions outside the screenshot viewport. Do not reject a fact as cropped or unreadable solely because it is offscreen when it is fully present in that text. Visual facts absent from the text still require readable image evidence. If sources conflict or a required fact is absent from both, report uncertainty instead of guessing.
+
+QUESTION CONDITIONS: Check negation, qualifiers, defaults and runtime state before selecting an option. Use a stated or well-defined default condition rather than inventing an extra state. If reasonable unstated conditions lead to different options and the context does not resolve them, report uncertainty.
 {overview_instructions}
 
 CRITICAL REASONING RULES — FOLLOW EXACTLY:
@@ -2124,7 +2126,11 @@ def vision_failure_detail(errors, *, unconfirmed, sentence=False, comparison=Non
     message = ("The sentence order could not be confirmed. Include every slash-delimited fragment clearly; no guessed sentence was returned."
                if sentence else "The chart values and percentage could not be verified against the options."
                if comparison else "No answer was confirmed from the supplied question and evidence. Review this question before scanning again; no unverified answer was returned.")
-    if re.search(r'disagree|could not agree|could not confirm the same', text):
+    if 'question is ambiguous:' in text:
+        reason, action = 'ambiguous_question', 'clarify_question'
+        message = ('This question needs clarification: different unstated conditions can change the correct option. '
+                   'Include the relevant code or context; no unconfirmed answer was returned.')
+    elif re.search(r'disagree|could not agree|could not confirm the same', text):
         reason = 'disagreement'
         message = ('The independent visual checks disagreed on the sentence order. Review the supplied fragments; no unconfirmed answer was returned.'
                    if sentence else 'The independent visual checks disagreed. Review the complete question and evidence; no unconfirmed answer was returned.')

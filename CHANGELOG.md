@@ -1,10 +1,17 @@
-# 2.9.53
+# 2.9.54
 
-- Merge upstream 2.9.46–2.9.52 while retaining local history, practice controls, launcher, and question tools.
+- Merge upstream 2.9.46–2.9.53 while retaining local history, practice controls, launcher, and question tools.
 - Add Ask for general questions and remove the webpage Summary control; keep Text and Vision scans for page questions.
 - Recognize jumbled event ordering in QA Control, including Select only and Answer & submit flows.
 - Bound Groq calls per request, honor cooldowns, and surface rate-limit errors instead of silently dropping question content.
 - Keep Ask compatible with the active model wrapper, send retry timing to QA Control, and bound long-page text and Vision captures to backend limits.
+
+- Incorporate upstream single-choice Vision disagreement clarification and explicit ambiguity reporting while preserving local QA and question tools.
+
+# 2.9.53
+
+- Recover a single-choice Vision disagreement with one bounded clarification review and a fresh blind confirmation, both requiring explicit ambiguity checks, reasoning and exact option binding.
+- Distinguish questions whose unstated conditions change the answer from generic visual disagreement; unresolved or incomplete reviews still withhold the answer.
 
 # 2.9.52
 

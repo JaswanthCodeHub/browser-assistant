@@ -1,11 +1,20 @@
-# Browser Assistant 2.9.53
+# Browser Assistant 2.9.54
 
-- Merges upstream changes through 2.9.52, including strict manual scan verification, Vision recovery, sentence rearrangement, keyword transformations, external IDE safety, and word-limited writing checks. Local history, practice helpers, and launcher tools remain available.
+- Merges upstream changes through 2.9.53, including strict manual scan verification, Vision recovery, sentence rearrangement, keyword transformations, external IDE safety, and word-limited writing checks. Local history, practice helpers, and launcher tools remain available.
 - The panel now offers Ask for general typed questions. It sends only the question and displays the answer as text. The webpage Summary control is removed. Existing Text and Vision scans continue to use detected page questions.
 - QA Control recognizes jumbled events as ordering questions, checks the order, and supports both Select only and Answer & submit modes.
 - Text and Vision requests share an explicit Groq call/output reservation budget. When all keys are cooling down, the API returns a rate-limit response with Retry-After. Oversized questions fail clearly instead of being silently shortened.
 - Ask uses the active model wrapper with its 1024-token output cap. QA Control receives cooldown seconds in the response body. General scans preserve the typed question while fitting the 60,000-character API limit; full-page Vision sends at most five images.
 - Automated regression checks use mocked providers and local fixtures. They do not establish perfect answer accuracy or an unlimited provider quota. App 2 compatibility was not tested because no App 2 integration interface is available.
+
+- Integrates upstream 2.9.53 Vision clarification: strict single-choice disagreements receive one bounded blind review and confirmation; genuinely ambiguous or incomplete evidence still withholds an answer.
+
+# Browser Assistant 2.9.53
+
+- Strict single-choice Vision scans no longer stop immediately on the first pair of conflicting valid options. One clarification review and one fresh independent confirmation re-solve from the original evidence without seeing prior candidate answers or each other's reasoning. Both must explicitly rule out ambiguity, provide reasoning and bind the same exact displayed option. Merely repeating an option without this review remains insufficient.
+- Primary and independent prompts distinguish stated/default conditions from extra assumed runtime states. If missing conditions can change the answer, scans report that the question needs clarification rather than suggesting the screenshot alone is at fault. This includes readable-stream questions whose answer depends on paused versus flowing mode; no question-specific answer is hardcoded.
+- Normal agreement uses the same number of calls. Recoverable disagreement uses at most two additional verification calls per model and may take longer or consume more quota. A failed review or genuine ambiguity leaves the answer unconfirmed. Typed answers, sentences, checkbox questions and chart comparison contracts retain their existing safeguards. Model agreement cannot guarantee correctness.
+- Regression checks use mocked providers and synthetic browser fixtures; no live assessment is filled or submitted.
 
 # Browser Assistant 2.9.52
 
