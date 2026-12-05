@@ -284,6 +284,7 @@ function mountJournalCountdown(signal: AbortSignal) {
     let historyItems = [];
     let isHistoryOpen = false;
     let customQuestionText = '';
+    let scratchpadText = '';
     const automationPolicy = window.BrowserAssistantAutomationPolicy;
     const automation: AssistantAutomationState = {
         state: 'IDLE', running: false, paused: false, runId: 0,
@@ -2165,14 +2166,9 @@ function mountJournalCountdown(signal: AbortSignal) {
     }
 
     async function openHistory() {
-        isHistoryOpen = true;
-        render();
-        renderHistoryLoading();
         try {
-            const response = await apiRequest('/history', 'GET');
-            if (!response.ok) throw new Error((response.data?.detail as string) || 'Could not load history');
-            historyItems = response.data?.items || [];
-            renderHistory();
+            const response = await chrome.runtime.sendMessage({action: 'history:open'});
+            if (!response?.ok) throw new Error(response?.error || 'Could not open saved history.');
         } catch (error) {
             renderHistoryError(error.message);
         }
@@ -3265,6 +3261,7 @@ function mountJournalCountdown(signal: AbortSignal) {
 
     function scanPanelMarkup() {
         const safeQuestion = escapeHtml(customQuestionText);
+        const safeScratchpad = escapeHtml(scratchpadText);
         return `
             <section class="assistant-scan-panel" id="assistant-scan-panel" role="tabpanel" aria-labelledby="mode-${selectedTab === 'aptitude' ? 'apt' : selectedTab}">
                 <div class="assistant-question-controls">
@@ -3277,6 +3274,10 @@ function mountJournalCountdown(signal: AbortSignal) {
                 </div>
                 <div class="assistant-body" id="assistant-results">
                     <div class="assistant-placeholder">No results yet.<br><small>Press <kbd>\`</kbd> to open or <kbd>]</kbd> to close.</small></div>
+                </div>
+                <div class="assistant-scratchpad-wrap">
+                    <label for="assistant-scratchpad">Code scratchpad</label>
+                    <textarea id="assistant-scratchpad" rows="6" spellcheck="false" placeholder="Paste or edit code here without changing the webpage">${safeScratchpad}</textarea>
                 </div>
             </section>
         `;
@@ -3423,6 +3424,8 @@ function mountJournalCountdown(signal: AbortSignal) {
             document.getElementById('assistant-ask-btn')?.addEventListener('click', askQuestion);
             const questionInput = document.getElementById('assistant-question-input') as HTMLInputElement | null;
             questionInput?.addEventListener('input', () => { customQuestionText = questionInput.value; });
+            const scratchpad = document.getElementById('assistant-scratchpad') as HTMLTextAreaElement | null;
+            scratchpad?.addEventListener('input', () => { scratchpadText = scratchpad.value; });
             questionInput?.addEventListener('keydown', (ev) => {
                 if (ev.key === 'Enter' && !ev.shiftKey) {
                     ev.preventDefault();

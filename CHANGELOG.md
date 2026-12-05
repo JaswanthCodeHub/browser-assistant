@@ -1,3 +1,10 @@
+# 2.9.55
+
+- Open saved scan history in the extension-owned history page so private history reads and deletion work under the existing authorization boundary.
+- Restore a code scratchpad in the scan panel and retain its text when the panel rerenders.
+- Verify the practice safety browser flow, including hidden-content exclusion, stored-markup rendering, deletion feedback, and exact code copy.
+- Permit a manual CI run on forks when automatic pull-request runs do not start.
+
 # 2.9.54
 
 - Merge upstream 2.9.46–2.9.53 while retaining local history, practice controls, launcher, and question tools.
