@@ -1,3 +1,9 @@
+# 2.9.60
+
+- Preserve one structured fraction from KaTeX/MathML instead of concatenating numerator, denominator and duplicate renderer text.
+- Bind equivalent exact rational math answers across plain/TeX fraction notation, keeping signs, denominators, option letters and units checked before returning the original displayed option.
+- Keep independent Text/Vision verification and strict code-output matching; no question-specific answer is hardcoded.
+
 # 2.9.59
 
 - Verify numeric nested-list returns by values, order and shape for explicitly list-returning Python function starters, rather than rejecting a correct result for the judge's NumPy-style display spacing.

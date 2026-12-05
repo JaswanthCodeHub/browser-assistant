@@ -1,3 +1,9 @@
+# Browser Assistant 2.9.60
+
+- Fix fraction-based math scans that could fail exact option binding before their independent check. Preserve a single TeX annotation or structural MathML fraction, including its sign, instead of joining MathML, annotation and visual renderer copies into unreadable text. Existing numeric matrix extraction remains in place.
+- For identified scalar math questions, bind exact rational equivalents such as TeX fractions and plain `59/6`. Keep wrong signs, denominators, conflicting option letters and different units unconfirmed. Unit omission is accepted only when every displayed numeric choice has the same unit. Duplicate numeric choices remain ambiguous when no letter disambiguates them. No approximate decimal tolerance or expression evaluation is introduced.
+- Text/Vision still independently confirm the answer and return the original displayed option text. Code-output questions keep exact formatting comparisons. Regression tests cover fraction extraction, value/unit rejection, canonical binding and the verified Vision route; synthetic Chrome QA uses mocked API responses and makes no course selection or submission.
+
 # Browser Assistant 2.9.59
 
 - Fix a confirmed review loop for function-only Python questions such as column-vector conversion. Production logs showed correct nested-list values rejected because Python list representation differed from the judge's NumPy-style sample display; later corrections changed the function to return strings or arrays and were rejected for violating its list return contract.

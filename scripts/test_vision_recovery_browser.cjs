@@ -21,6 +21,7 @@ const cases = [
     {name: 'ambiguous question', status: 422, reason: 'ambiguous_question',
         message: 'This question needs clarification: different unstated conditions can change the correct option. Include the relevant code or context; no unconfirmed answer was returned.'},
     {name: 'recovered and verified', agreement: true},
+    {name: 'fractional math answer', agreement: true, fractions: true},
     {name: 'unconfirmed successful response', agreement: false},
 ];
 
@@ -68,11 +69,16 @@ test('manual Vision preserves useful failure reasons and only displays independe
             try {
                 await page.route('**/*', route => {
                     network.push(route.request().url());
+                    const prompt = scenario.fractions ? 'Find the volume from the supplied vectors.'
+                        : 'How many equal regions are shown in the supplied illustration?';
+                    const fraction = (top,bottom) => `<span class="katex"><math><semantics><mfrac><mn>${top}</mn><mn>${bottom}</mn></mfrac>
+                        <annotation encoding="application/x-tex">\\frac{${top}}{${bottom}}</annotation></semantics></math>
+                        <span class="katex-html" aria-hidden="true">duplicate display</span></span> cubic units`;
                     return route.fulfill({contentType: 'text/html; charset=utf-8', body: `<!doctype html><html><body><main>
-                        <div id="exam-question-wrapper-id"><p>How many equal regions are shown in the supplied illustration?</p></div>
-                        <fieldset><legend>How many equal regions are shown in the supplied illustration?</legend>
-                        <label><input type="radio" name="answer" value="four">4</label>
-                        <label><input type="radio" name="answer" value="five">5</label></fieldset>
+                        <div id="exam-question-wrapper-id"><p>${prompt}</p></div>
+                        <fieldset><legend>${prompt}</legend>
+                        <label><input type="radio" name="answer" value="four">${scenario.fractions ? fraction(-56,6) : '4'}</label>
+                        <label><input type="radio" name="answer" value="five">${scenario.fractions ? fraction(59,6) : '5'}</label></fieldset>
                         <button id="submit">Submit</button></main></body></html>`});
                 });
                 const url = 'https://learning.ccbp.in/primitive-coding/practice/synthetic/vision-recovery';
@@ -91,7 +97,7 @@ test('manual Vision preserves useful failure reasons and only displays independe
                     globalThis.root = document.createElement('div'); root.id = 'assistant-root'; document.body.append(root);
                     globalThis.journalCountdownBadge = null;
                     globalThis.panelToken = 'synthetic-vision-recovery';
-                    globalThis.selectedMode = 'mcq';
+                    globalThis.selectedMode = scenario.fractions ? 'math' : 'mcq';
                     globalThis.isScanning = false; globalThis.isCollapsed = false;
                     globalThis.render = () => {};
                     globalThis.setLoading = () => {};
@@ -109,7 +115,8 @@ test('manual Vision preserves useful failure reasons and only displays independe
                         if (qa.scenario.status) return {ok: false, status: qa.scenario.status,
                             data: {detail: {code: 'vision_unconfirmed', reason: qa.scenario.reason, message: qa.scenario.message}}};
                         return {ok: true, data: {answer_verified: true, answer_agreement: qa.scenario.agreement,
-                            results: JSON.stringify([{type: 'mcq', answer: 'Option A: 4'}]), provider: 'mock [cross-checked]'}};
+                            results: JSON.stringify([{type: 'mcq', answer: qa.scenario.fractions
+                                ? 'Option B: $\\frac{59}{6}$ cubic units' : 'Option A: 4'}]), provider: 'mock [cross-checked]'}};
                     };
                 }, scenario);
                 await page.addScriptTag({content: [
@@ -128,7 +135,10 @@ test('manual Vision preserves useful failure reasons and only displays independe
                 assert.equal(result.requests[0].path, '/solve-vision');
                 assert.equal(result.requests[0].body.verify_answer, true);
                 assert.equal(result.requests[0].body.require_answer_agreement, true);
-                assert.match(result.requests[0].body.text, /A\. 4\nB\. 5/);
+                if (scenario.fractions) {
+                    assert.ok(result.requests[0].body.text.includes('B. $\\frac{59}{6}$ cubic units'));
+                    assert.ok(!result.requests[0].body.text.includes('duplicate display'));
+                } else assert.match(result.requests[0].body.text, /A\. 4\nB\. 5/);
                 assert.equal(result.captures, 1);
                 assert.equal(result.submissions, 0);
                 assert.equal(result.selected, false);
@@ -138,7 +148,8 @@ test('manual Vision preserves useful failure reasons and only displays independe
                     assert.ok(result.errors[0].includes(scenario.message));
                 } else if (scenario.agreement) {
                     assert.equal(result.displayed.length, 1);
-                    assert.equal(result.displayed[0][0].answer, 'Option A: 4');
+                    assert.equal(result.displayed[0][0].answer, scenario.fractions
+                        ? 'Option B: $\\frac{59}{6}$ cubic units' : 'Option A: 4');
                     assert.deepEqual(result.errors, []);
                 } else {
                     assert.equal(result.displayed.length, 0);

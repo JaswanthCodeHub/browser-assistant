@@ -112,6 +112,32 @@
                     const renderer = math.closest('.katex,mjx-container') || math;
                     renderer.replaceWith(doc.createTextNode(` ${JSON.stringify(cells).replace(/"/g, '')} `));
                 }
+                // Math renderers include both accessible MathML and a visual
+                // copy. Retain one structured fraction instead of concatenating
+                // numerator, denominator, TeX annotation and duplicate HTML.
+                for (const math of clone.querySelectorAll('math')) {
+                    const annotation = [...math.querySelectorAll('annotation')].find(node =>
+                        node.getAttribute('encoding')?.toLowerCase() === 'application/x-tex');
+                    let source = annotation?.textContent?.trim();
+                    if (!source && math.querySelector('mfrac')) {
+                        const serialize = node => {
+                            const children = [...node.children];
+                            if (node.matches('annotation,annotation-xml')) return '';
+                            if (node.matches('mfrac') && children.length === 2) {
+                                return `\\frac{${serialize(children[0])}}{${serialize(children[1])}}`;
+                            }
+                            if (node.matches('msup') && children.length === 2) {
+                                return `${serialize(children[0])}^{${serialize(children[1])}}`;
+                            }
+                            return children.length ? children.map(serialize).join('') : (node.textContent || '').replace(/−/g, '-');
+                        };
+                        source = serialize(math);
+                    }
+                    if (source) {
+                        const renderer = math.closest('.katex,mjx-container') || math;
+                        renderer.replaceWith(doc.createTextNode(` $${source}$ `));
+                    }
+                }
             };
             const textOf = (element, preserveCode = false) => {
                 if (!element) return '';

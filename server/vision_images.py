@@ -816,7 +816,38 @@ def solve_relu_parallel_choice(text):
     }
 
 
-def bind_displayed_choice(value, choices, *, matrix_math):
+def scalar_math_question(text):
+    stem = re.split(r'\n(?:Question format:|A\.)', text, maxsplit=1)[0]
+    return (bool(re.search(r'\b(?:volume|area|perimeter|tetrahedron|probability|fraction|evaluate|simplify)\b', stem, re.I))
+            and not re.search(r'\b(?:code|program|pseudocode|function|returns?|strings?|print|stdout|output|complexity)\b', stem, re.I))
+
+
+def scalar_option_value(value):
+    """Read one exact rational with optional units; never evaluate expressions."""
+    text = value.strip().replace('−', '-').replace('⁄', '/').replace('$', '')
+    text = re.sub(r'\\[()]|\\[\[\]]', '', text)
+    text = re.sub(r'\\(?:text|mathrm)\{([A-Za-z0-9\s^]+)\}', r' \1 ', text)
+    text = re.sub(r'\\(?:qquad|quad|[,;!:])', ' ', text)
+    def fraction(match):
+        number = Fraction(match[2]) / Fraction(match[3])
+        return str(-number if match[1] == '-' else number)
+    try:
+        text = re.sub(rf'([+-]?)\s*\\(?:dfrac|tfrac|frac)\{{({DECIMAL_VALUE})\}}\{{({DECIMAL_VALUE})\}}', fraction, text)
+        parsed = re.fullmatch(rf'\s*({DECIMAL_VALUE})(?:\s*/\s*({DECIMAL_VALUE}))?\s*(.*?)\s*', text)
+        if not parsed:
+            return None
+        unit = re.sub(r'\s+', '', parsed[3]).replace('³', '^3').replace('²', '^2')
+        unit = re.sub(r'\^\{([23])\}', r'^\1', unit)
+        unit = {'cubicunits': 'unit^3', 'squareunits': 'unit^2', 'units^3': 'unit^3',
+                'units^2': 'unit^2', 'units': 'unit'}.get(unit, unit)
+        if unit and not re.fullmatch(r'[A-Za-z]+(?:\^[23])?', unit):
+            return None
+        return Fraction(parsed[1]) / Fraction(parsed[2] or '1'), unit
+    except (ValueError, ZeroDivisionError, OverflowError):
+        return None
+
+
+def bind_displayed_choice(value, choices, *, matrix_math, scalar_math=False):
     if type(value) not in (str, int, float):
         return None
     answer = str(value).strip()
@@ -824,11 +855,24 @@ def bind_displayed_choice(value, choices, *, matrix_math):
     def key(text):
         return normalize_checked_answer(text, matrix_math=matrix_math)
 
+    parsed_choices = [scalar_option_value(body) for body in choices.values()] if scalar_math else []
+    units = {parsed[1] for parsed in parsed_choices if parsed is not None}
+    shared_unit = next(iter(units)) if len(units) == 1 and all(parsed is not None for parsed in parsed_choices) else None
+
+    def equivalent(actual, expected):
+        if key(actual) == key(expected):
+            return True
+        if scalar_math:
+            first, second = scalar_option_value(actual), scalar_option_value(expected)
+            return bool(first is not None and second is not None and first[0] == second[0]
+                        and (first[1] == second[1] or (not first[1] and second[1] == shared_unit)))
+        return False
+
     labeled = re.fullmatch(r'(?:Option\s+)?([A-Z])\s*[:.)]\s*(\S.*)', answer, re.I | re.S)
     if labeled:
         letter, body = labeled[1].upper(), labeled[2]
-        return letter if letter in choices and key(choices[letter]) == key(body) else None
-    matches = [letter for letter, body in choices.items() if key(body) == key(answer)]
+        return letter if letter in choices and equivalent(body, choices[letter]) else None
+    matches = [letter for letter, body in choices.items() if equivalent(answer, body)]
     letter_only = re.fullmatch(r'(?:Option\s+)?([A-Z])\s*[:.)]?', answer, re.I)
     if letter_only and letter_only[1].upper() in choices:
         matches.append(letter_only[1].upper())
@@ -960,6 +1004,7 @@ async def cross_check_text_answers(messages, results, complete, *, question_text
     instruction += stack_reasoning_guidance(question_text) + pseudocode_reasoning_guidance(question_text)
     check_messages = [{'role': 'system', 'content': instruction}, *messages[1:]]
     matrix_math = matrix_question(messages)
+    scalar_math = scalar_math_question(question_text)
     ordering = ordering_question(question_text)
     if ordering and len(items) != 1:
         raise VisionUnconfirmedError('Expected one answer containing all numbered steps.')
@@ -1016,7 +1061,7 @@ async def cross_check_text_answers(messages, results, complete, *, question_text
         if step_count:
             return ordering_key(entries[0].get('answer'), step_count)
         if choices:
-            return bind_displayed_choice(entries[0].get('answer'), choices, matrix_math=matrix_math)
+            return bind_displayed_choice(entries[0].get('answer'), choices, matrix_math=matrix_math, scalar_math=scalar_math)
         if constraints:
             minimum, maximum, keyword = constraints
             value = entries[0].get('answer')
@@ -1104,7 +1149,7 @@ async def cross_check_text_answers(messages, results, complete, *, question_text
                                  else 'The independent solves could not agree on the displayed answer.')
 
 
-async def reconcile_visual_choice(messages, items, choices, model, complete, *, matrix_math=False):
+async def reconcile_visual_choice(messages, items, choices, model, complete, *, matrix_math=False, scalar_math=False):
     """One bounded ambiguity review followed by a fresh blind confirmation.
 
     Neither call sees earlier candidate answers or the other call's reasoning.
@@ -1140,7 +1185,7 @@ async def reconcile_visual_choice(messages, items, choices, model, complete, *, 
                 raise VisionUnconfirmedError('The question is ambiguous: unstated conditions can change the correct option.')
             entries = parse_answer_check(raw, 1)
             entry = entries[0]
-            choice = bind_displayed_choice(entry.get('answer'), choices, matrix_math=matrix_math)
+            choice = bind_displayed_choice(entry.get('answer'), choices, matrix_math=matrix_math, scalar_math=scalar_math)
             if (payload.get('unambiguous') is not True or choice is None
                     or not isinstance(entry.get('reasoning'), str) or not entry['reasoning'].strip()):
                 raise ValueError('Missing an explicit ambiguity check, reasoning or exact option binding.')
@@ -1174,6 +1219,7 @@ async def cross_check_visual_answers(messages, results, model, complete, compari
     if comparison and len(items) != 1:
         raise VisionUnconfirmedError('Expected one chart comparison for the supplied options.')
     matrix_math = matrix_question(messages)
+    scalar_math = scalar_math_question(question_text)
     choices = displayed_single_choices(question_text) if len(items) == 1 and not comparison else {}
     sentence = sentence_rearrangement_question(question_text)
     if sentence_rearrangement_requested(question_text) and (not sentence or len(items) != 1):
@@ -1190,7 +1236,7 @@ async def cross_check_visual_answers(messages, results, model, complete, compari
         if comparison:
             return resolve_relative_percentage(entries[0], comparison)
         if choices:
-            return bind_displayed_choice(entries[0].get('answer'), choices, matrix_math=matrix_math)
+            return bind_displayed_choice(entries[0].get('answer'), choices, matrix_math=matrix_math, scalar_math=scalar_math)
         return tuple(normalize_checked_answer(entry.get('answer'), matrix_math=matrix_math) for entry in entries)
 
     def agreed_result():
@@ -1263,7 +1309,8 @@ async def cross_check_visual_answers(messages, results, model, complete, compari
         return agreed_result()
     if (require_agreement or sentence or free_response) and first is not None and second is not None:
         if require_agreement and choices and not (sentence or free_response):
-            return await reconcile_visual_choice(messages, items, choices, model, complete, matrix_math=matrix_math)
+            return await reconcile_visual_choice(messages, items, choices, model, complete,
+                                                 matrix_math=matrix_math, scalar_math=scalar_math)
         raise VisionUnconfirmedError('The two visual solves disagreed. Review the question before choosing an answer.')
 
     retry = {

@@ -28,6 +28,27 @@ test('rendered RREF math preserves the matrix rows in the answer request', () =>
     assert.equal(question.text, 'How many pivots does the following RREF matrix have? [[1,0,2],[0,1,-1],[0,0,0]]');
     assert.deepEqual(Array.from(question.options, option => option.text), ['1', '2', '3', '0']);
 });
+test('fraction options retain one TeX source instead of duplicated renderer text',()=>{
+    const fraction = (top,bottom) => `<span class="katex"><span class="katex-mathml"><math><semantics>
+        <mfrac><mn>${top}</mn><mn>${bottom}</mn></mfrac><annotation encoding="application/x-tex">\\frac{${top}}{${bottom}}</annotation>
+        </semantics></math></span><span class="katex-html" aria-hidden="true">duplicate display</span></span>`;
+    const {document,adapter}=fixture(`<main><div id="exam-question-wrapper-id">Find the volume from the supplied vectors.</div>
+        <label><input type="radio" name="volume">${fraction('-56',6)} cubic units</label>
+        <label><input type="radio" name="volume">${fraction(59,6)} cubic units</label>
+        <button>Submit</button></main>`);
+    const question=adapter.getQuestion(document);
+    assert.deepEqual(Array.from(question.options,option=>option.text),['$\\frac{-56}{6}$ cubic units','$\\frac{59}{6}$ cubic units']);
+    assert.ok(!question.options[1].text.includes('duplicate'));
+});
+
+test('MathML fractions without annotations preserve the numerator and denominator',()=>{
+    const {document,adapter}=fixture(`<main><div id="exam-question-wrapper-id">Find the volume.</div>
+        <label><input type="radio" name="volume"><math><mrow><mo>−</mo><mfrac><mn>56</mn><mn>6</mn></mfrac></mrow></math> cubic units</label>
+        <label><input type="radio" name="volume"><math><mfrac><mn>59</mn><mn>6</mn></mfrac></math> cubic units</label><button>Submit</button></main>`);
+    const question=adapter.getQuestion(document);
+    assert.deepEqual(Array.from(question.options,option=>option.text),['$-\\frac{56}{6}$ cubic units','$\\frac{59}{6}$ cubic units']);
+});
+
 test('submitted CCBP multi-answer layout exposes Next even when all answer controls are disabled',()=>{
     const {document,adapter}=fixture(`<main><p>What are the advantages of a hash map?</p>
         <label><input type="checkbox" disabled checked>Lower time complexity</label>
