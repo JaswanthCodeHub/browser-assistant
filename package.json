@@ -57,7 +57,7 @@
     "test:tone": "npm run build && node --test scripts/test_panel_tone.cjs"
   },
   "devDependencies": {
-    "@types/chrome": "0.3.7",
+    "@types/chrome": "0.3.9",
     "linkedom": "^0.18.12",
     "playwright": "1.65.0",
     "typescript": "5.9.3"
