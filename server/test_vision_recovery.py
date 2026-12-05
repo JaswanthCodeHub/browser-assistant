@@ -122,14 +122,37 @@ class VisionRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.kwargs['max_completion_tokens'] for call in create.call_args_list],
                          [1200, 4096, 4096, 4096, 1200])
 
-    async def test_disagreement_is_not_retried_or_returned_as_a_verified_answer(self):
+    async def test_repeated_choice_without_explicit_review_is_not_verified(self):
         different = {'readable': True, 'answers': [{'id': 1, 'answer': 'Option B: 5'}]}
-        create = self.fixture([response(ANSWER), response(different)])
+        create = self.fixture([response(ANSWER), response(different), response(different)])
         with self.assertRaises(HTTPException) as caught:
             await self.solve()
-        self.assertEqual(create.call_count, 2)
+        self.assertEqual(create.call_count, 3)
         self.assertEqual(caught.exception.detail['reason'], 'disagreement')
         self.assertEqual(caught.exception.detail['code'], 'vision_unconfirmed')
+
+    async def test_route_recovers_disagreement_after_clarification_and_fresh_confirmation(self):
+        different = {'readable': True, 'answers': [{'id': 1, 'answer': 'Option B: 5'}]}
+        reviewed = {'readable': True, 'unambiguous': True,
+                    'answers': [{'id': 1, 'answer': 'Option A: 4', 'reasoning': 'Four regions are visible.'}]}
+        create = self.fixture([response(ANSWER), response(different), response(reviewed), response(reviewed)])
+        result = await self.solve()
+        self.assertTrue(result['answer_verified'])
+        self.assertTrue(result['answer_agreement'])
+        self.assertEqual(json.loads(result['results'])[0]['answer'], 'Option A: 4')
+        self.assertEqual(create.call_count, 4)
+
+    async def test_route_reports_ambiguity_instead_of_generic_disagreement(self):
+        different = {'readable': True, 'answers': [{'id': 1, 'answer': 'Option B: 5'}]}
+        create = self.fixture([response(ANSWER), response(different),
+            response({'readable': True, 'unambiguous': False, 'answers': []})])
+        with self.assertRaises(HTTPException) as caught:
+            await self.solve()
+        self.assertEqual(caught.exception.status_code, 422)
+        self.assertEqual(caught.exception.detail['reason'], 'ambiguous_question')
+        self.assertEqual(caught.exception.detail['action'], 'clarify_question')
+        self.assertIn('unstated conditions', caught.exception.detail['message'])
+        self.assertEqual(create.call_count, 3)
 
     def test_failure_categories_are_actionable_and_errors_are_sanitized(self):
         cases = [

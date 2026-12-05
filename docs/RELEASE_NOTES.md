@@ -1,3 +1,10 @@
+# Browser Assistant 2.9.53
+
+- Strict single-choice Vision scans no longer stop immediately on the first pair of conflicting valid options. One clarification review and one fresh independent confirmation re-solve from the original evidence without seeing prior candidate answers or each other's reasoning. Both must explicitly rule out ambiguity, provide reasoning and bind the same exact displayed option. Merely repeating an option without this review remains insufficient.
+- Primary and independent prompts distinguish stated/default conditions from extra assumed runtime states. If missing conditions can change the answer, scans report that the question needs clarification rather than suggesting the screenshot alone is at fault. This includes readable-stream questions whose answer depends on paused versus flowing mode; no question-specific answer is hardcoded.
+- Normal agreement uses the same number of calls. Recoverable disagreement uses at most two additional verification calls per model and may take longer or consume more quota. A failed review or genuine ambiguity leaves the answer unconfirmed. Typed answers, sentences, checkbox questions and chart comparison contracts retain their existing safeguards. Model agreement cannot guarantee correctness.
+- Regression checks use mocked providers and synthetic browser fixtures; no live assessment is filled or submitted.
+
 # Browser Assistant 2.9.52
 
 - MCQ response repair now preserves the original question and answer format. It no longer asks for Python implementation code after a non-code answer fails validation. Nonempty malformed responses get a bounded format repair; explicit empty answers remain unconfirmed.

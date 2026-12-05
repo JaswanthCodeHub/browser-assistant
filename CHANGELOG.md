@@ -1,3 +1,8 @@
+# 2.9.53
+
+- Recover a single-choice Vision disagreement with one bounded clarification review and a fresh blind confirmation, both requiring explicit ambiguity checks, reasoning and exact option binding.
+- Distinguish questions whose unstated conditions change the answer from generic visual disagreement; unresolved or incomplete reviews still withhold the answer.
+
 # 2.9.52
 
 - Regenerate incomplete/malformed non-code answers in their original question format instead of requesting implementation code.
