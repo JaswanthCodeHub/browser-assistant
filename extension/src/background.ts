@@ -4,6 +4,24 @@ importScripts('editor-bridge.js', 'detached-panel-background.js');
 // Read the files from Chrome's own extension folder, independently of FastAPI.
 let updateCheckRunning = false;
 let lastWorkspaceCheck = -Infinity;
+const LOCAL_BACKEND_URL = 'http://127.0.0.1:8000';
+
+async function backendConnection() {
+    if (!chrome.storage?.local) return {url: LOCAL_BACKEND_URL, token: ''};
+    const saved = await chrome.storage.local.get(['assistantBackendUrl', 'assistantBackendToken']);
+    const rawUrl = typeof saved.assistantBackendUrl === 'string' ? saved.assistantBackendUrl.trim() : '';
+    const token = typeof saved.assistantBackendToken === 'string' ? saved.assistantBackendToken.trim() : '';
+    if (!rawUrl) return {url: LOCAL_BACKEND_URL, token: ''};
+    let parsed: URL;
+    try { parsed = new URL(rawUrl); }
+    catch { throw Error('Invalid backend URL. Open Backend connection and save a valid server URL.'); }
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+    if (parsed.username || parsed.password || !['http:', 'https:'].includes(parsed.protocol)
+        || (!local && parsed.protocol !== 'https:') || parsed.pathname !== '/' || parsed.search || parsed.hash) {
+        throw Error('Use a plain HTTPS backend URL, or an HTTP loopback URL for a local server.');
+    }
+    return {url: parsed.origin, token};
+}
 async function workspaceVersionFile(file: string) {
     const response = await fetch(`${chrome.runtime.getURL(file)}?workspace=${Date.now()}`, {
         cache: 'no-store', signal: AbortSignal.timeout(4000),
@@ -393,22 +411,21 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
             ? setInterval(()=>chrome.runtime.getPlatformInfo(()=>{ void chrome.runtime.lastError; }),25000) : null;
         const requestTimeoutMs = longRequest ? 360000 : 8000;
         const doFetch = async () => {
+            const connection = await backendConnection();
+            const send = () => fetch(`${connection.url}${request.path}`, {
+                signal: AbortSignal.timeout(requestTimeoutMs), method,
+                headers: {"Content-Type": "application/json",
+                    ...(connection.token ? {Authorization: `Bearer ${connection.token}`} : {})},
+                body,
+                // A redirect must never move a private request to another server.
+                redirect: 'error',
+            });
             try {
-                return await fetch(`http://127.0.0.1:8000${request.path}`, {
-                    signal: AbortSignal.timeout(requestTimeoutMs),
-                    method,
-                    headers: { "Content-Type": "application/json" },
-                    body,
-                });
+                return await send();
             } catch (firstError) {
                 if (firstError?.name === 'TimeoutError') throw firstError;
                 await new Promise(resolve => setTimeout(resolve, 600));
-                return fetch(`http://127.0.0.1:8000${request.path}`, {
-                    signal: AbortSignal.timeout(requestTimeoutMs),
-                    method,
-                    headers: { "Content-Type": "application/json" },
-                    body,
-                });
+                return send();
             }
         };
         doFetch()
@@ -419,7 +436,9 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                 catch { data = { detail: text || "Unexpected server response" }; }
                 sendResponse({ ok: response.ok, status: response.status, data });
             })
-            .catch(error => sendResponse({ error: error.name === 'TimeoutError' ? 'Local server request timed out.' : 'Local server is offline. Start it with the project virtual environment.' }))
+            .catch(error => sendResponse({ error: error.name === 'TimeoutError' ? 'Backend request timed out.'
+                : /backend URL|Backend connection|loopback URL/.test(error.message) ? error.message
+                : 'Backend is offline. Check the configured server.' }))
             .finally(()=>{if(keepAlive !== null)clearInterval(keepAlive);});
         return true;
     }

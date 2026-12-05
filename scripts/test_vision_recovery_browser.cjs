@@ -24,6 +24,36 @@ const cases = [
     {name: 'unconfirmed successful response', agreement: false},
 ];
 
+test('popup restores and saves the hosted backend without exposing its password in status text', {timeout: 30_000}, async () => {
+    const browser = await chromium.launch({headless: true,
+        executablePath: fs.existsSync('C:/Program Files/Google/Chrome/Application/chrome.exe')
+            ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : undefined});
+    try {
+        const page = await browser.newPage();
+        await page.setContent(fs.readFileSync(path.join(root, 'extension/popup.html'), 'utf8')
+            .replace(/<link[^>]*>/g, '').replace(/<script[^>]*><\/script>/g, ''));
+        await page.evaluate(() => {
+            globalThis.saved = {assistantBackendUrl: 'https://browser-assistant.onrender.com/', assistantBackendToken: 'fixture-password'};
+            globalThis.chrome = {runtime: {sendMessage(message, callback) {
+                if (callback) callback({ok:true,data:{groq_configured:true}});
+                return Promise.resolve([]);
+            }}, storage: {local: {get: async () => saved, set: async value => Object.assign(saved, value),
+                onChanged: {addListener() {}}}}};
+        });
+        await page.addScriptTag({path: path.join(root, 'extension/popup.js')});
+        await page.waitForFunction(() => document.querySelector('#backend-url').value.includes('onrender.com'));
+        assert.equal(await page.locator('#backend-token').getAttribute('type'), 'password');
+        await page.locator('#save-backend').click();
+        await page.waitForFunction(() => document.querySelector('#backend-settings-status').textContent.startsWith('Saved:'));
+        assert.ok(!(await page.locator('body').innerText()).includes('fixture-password'));
+        await page.locator('#backend-url').fill('http://unsafe.example');
+        await page.locator('#save-backend').click();
+        await page.waitForFunction(() => document.querySelector('#backend-settings-status').textContent.includes('plain HTTPS'));
+        assert.equal(await page.evaluate(() => saved.assistantBackendUrl), 'https://browser-assistant.onrender.com/');
+        console.log(`Hosted popup browser QA: Chrome ${browser.version()}; settings restored, saved and invalid URL rejected.`);
+    } finally {await browser.close();}
+});
+
 test('manual Vision preserves useful failure reasons and only displays independently confirmed recovery', {timeout: 60_000}, async () => {
     const browser = await chromium.launch({
         executablePath: process.env.ASSISTANT_TEST_CHROME || (fs.existsSync('C:/Program Files/Google/Chrome/Application/chrome.exe')

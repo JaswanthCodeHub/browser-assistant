@@ -350,7 +350,7 @@ async def lifespan(_app: FastAPI):
             client.close()
 
 
-app = FastAPI(title="Browser Assistant API", version="2.9.55", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="2.9.56", lifespan=lifespan)
 install_local_guards(app)
 
 

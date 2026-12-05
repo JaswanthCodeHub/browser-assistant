@@ -1,3 +1,9 @@
+# 2.9.56
+
+- Restore the authenticated hosted backend connection removed during the local-feature merge, fixing HTTP 400 host rejection on Render.
+- Trust Render's exact assigned hostname only with an API password configured, retain host/origin checks and restore the extension's saved server settings.
+- Keep private history access restrictions and local defaults; reject invalid remote URLs instead of silently switching to a local server.
+
 # 2.9.55
 
 - Open saved scan history in the extension-owned history page so private history reads and deletion work under the existing authorization boundary.

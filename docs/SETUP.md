@@ -14,7 +14,7 @@ The backend explicitly loads `server/.env`; process environment variables take p
 | FAST_SCAN_MODE | true; false enables additional normal MCQ review |
 | VISION_MAX_TOKENS | 1200; positive integer |
 | SERVER_HOST | 127.0.0.1; container overrides to 0.0.0.0 internally |
-| SERVER_ALLOWED_HOSTS | Optional additional hostnames; loopback names are allowed by default |
+| SERVER_ALLOWED_HOSTS | Optional additional hostnames; loopback names are allowed by default. With a token, Render's exact `RENDER_EXTERNAL_HOSTNAME` is added automatically; other hosted domains must be listed explicitly |
 | SERVER_API_TOKEN | Empty for loopback use. Required for a hosted API; requests must send it as `Authorization: Bearer <value>` |
 | HISTORY_DB_PATH | Empty preserves `server/scan_history.db`; an optional existing writable path supports explicit deployment storage |
 

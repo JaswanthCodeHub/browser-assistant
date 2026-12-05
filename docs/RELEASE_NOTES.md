@@ -1,3 +1,10 @@
+# Browser Assistant 2.9.56
+
+- Fix the hosted-connection regression introduced by the local-feature merge: the running Render backend rejected its public hostname with HTTP 400, and the latest extension had stopped reading saved backend settings. Restore the Backend connection popup and saved HTTPS URL/API password forwarding for health, scans and other allowed routes.
+- The backend accepts Render's documented exact `RENDER_EXTERNAL_HOSTNAME` only when `SERVER_API_TOKEN` is configured; it does not trust arbitrary Render tenants or forwarded host headers. Requests still require the configured bearer password and a permitted origin. Custom hosted domains use `SERVER_ALLOWED_HOSTS`. Local loopback defaults and the extension-owned private history boundary remain in place.
+- Invalid remote URLs are blocked rather than silently redirected to a local API. Requests refuse redirects, preventing private payloads from moving to another server. No credentials are included in this release.
+- Regression coverage includes hosted health/inference routing, bearer authentication, host/origin rejection, local defaults, private history restrictions and synthetic Chrome popup settings. Existing local tools and upstream changes from 2.9.54–2.9.55 are retained.
+
 # Browser Assistant 2.9.55
 
 - The Scan History button opens the extension-owned history page. Saved scans load and clear there without exposing history from other websites to a content script.
