@@ -3,6 +3,7 @@
 - The Scan History button opens the extension-owned history page. Saved scans load and clear there without exposing history from other websites to a content script.
 - The scan panel includes a code scratchpad for manual drafts. Its text stays in the panel when it rerenders during the current page session.
 - The isolated Chromium safety test now covers the working history flow, failed and confirmed deletion, stored markup shown as text, and exact code transfer.
+- Fork maintainers can run the full CI workflow manually if automatic pull-request checks are unavailable.
 
 # Browser Assistant 2.9.54
 
