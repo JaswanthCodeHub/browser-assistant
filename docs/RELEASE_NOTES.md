@@ -1,3 +1,10 @@
+# Browser Assistant 2.9.59
+
+- Fix a confirmed review loop for function-only Python questions such as column-vector conversion. Production logs showed correct nested-list values rejected because Python list representation differed from the judge's NumPy-style sample display; later corrections changed the function to return strings or arrays and were rejected for violating its list return contract.
+- For an explicit list-returning top-level Python starter with finite numeric nested-list samples, compare predicted return values by element values, ordering, row lengths and shape. Parse a small numeric display grammar without evaluating code. Preserve exact stdout comparison for full programs and unsupported formats. Wrong values, shape and unconfirmed reviews still fail.
+- Generation and correction instructions preserve the original signature and plain-list return type, explain serialized argument displays, and omit stdout line-width repair hints for returned lists. No driver, print formatting or NumPy dependency is added to match the judge's display.
+- Offline tests cover the false-rejection case, wrong shapes, string-return correction, unsafe/malformed displays and strict ordinary stdout formatting. The PR #26 rollback, hosted API authentication and earlier answer-verification safeguards remain in place.
+
 # Browser Assistant 2.9.58
 
 - Revert PR #26, merge commit `dc9d4195fcda00a19270ba3b2dd7aee4a7e66797`, at the user's explicit request. Restore the application behavior from the first parent, release 2.9.53, while keeping the later authenticated Render connection repair.

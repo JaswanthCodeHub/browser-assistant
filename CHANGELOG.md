@@ -1,3 +1,8 @@
+# 2.9.59
+
+- Verify numeric nested-list returns by values, order and shape for explicitly list-returning Python function starters, rather than rejecting a correct result for the judge's NumPy-style display spacing.
+- Keep exact stdout checks for full programs and unsupported return formats. Preserve plain-list return types and prevent sample-format repairs from requesting printed strings or NumPy arrays.
+
 # 2.9.58
 
 - Revert PR #26 (merge dc9d419), restoring the pre-merge 2.9.53 application behavior as requested.

@@ -1,5 +1,7 @@
 """Compare supplied editor interfaces without executing generated code."""
 import re
+import ast
+from decimal import Decimal, InvalidOperation
 from tree_sitter_language_pack import get_parser
 
 SUPPORTED = {'cpp', 'java', 'python', 'javascript'}
@@ -11,6 +13,71 @@ SAMPLE_HEADING = re.compile(r'(?im)^[ \t]*(?:#{1,6}[ \t]+)?Sample[ \t]+(Input|Ou
                             r'(?:[ \t]+(\d+))?[ \t]*:?[ \t]*$')
 SAMPLE_END = re.compile(r'(?im)^[ \t]*(?:#{1,6}[ \t]+)?(?:Explanation|Note|Constraints|Input Format|'
                         r'Output Format|Example)(?:[ \t]+\d+)?[ \t]*(?::[^\n]*)?$')
+
+
+def python_list_return(starter, language):
+    """Recognize an explicit plain-list return on a function-only Python starter."""
+    if language != 'python' or not starter:
+        return False
+    try:
+        module = ast.parse(starter)
+    except (SyntaxError, ValueError):
+        return False
+    functions = [node for node in module.body if isinstance(node, ast.FunctionDef)]
+    if len(functions) != 1 or any(not isinstance(node, (ast.FunctionDef, ast.Import, ast.ImportFrom))
+                                  and not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+                                           and isinstance(node.value.value, str)) for node in module.body):
+        return False
+    annotation = functions[0].returns
+    if isinstance(annotation, ast.Subscript):
+        annotation = annotation.value
+    return isinstance(annotation, ast.Name) and annotation.id in {'list', 'List'}
+
+
+_NUMBER = r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?'
+
+
+def numeric_list_sample(value):
+    """Parse only finite 2-D numeric list/array displays, never evaluate code."""
+    value = value.strip()
+    if len(value) > 2000 or not value.startswith('[') or not value.endswith(']'):
+        return None
+    inner = value[1:-1]
+    if not inner.strip():
+        return []
+    rows, cursor = [], 0
+    for match in re.finditer(r'\[([^\[\]]*)\]', inner):
+        separator = inner[cursor:match.start()]
+        if not re.fullmatch(r'\s*' if not rows else r'(?:\s+|\s*,\s*)', separator):
+            return None
+        body = match[1].strip()
+        if not body:
+            row = []
+        elif re.fullmatch(rf'{_NUMBER}(?:(?:\s*,\s*|\s+){_NUMBER})*', body):
+            try:
+                row = [Decimal(number) for number in re.findall(_NUMBER, body)]
+            except InvalidOperation:
+                return None
+            if not all(number.is_finite() for number in row):
+                return None
+        else:
+            return None
+        rows.append(row)
+        cursor = match.end()
+    return rows if rows and not inner[cursor:].strip() else None
+
+
+def returned_list_samples(starter, language, samples):
+    return bool(samples) and python_list_return(starter, language) and all(
+        numeric_list_sample(expected) is not None for _, expected in samples)
+
+
+def sample_output_matches(predicted, expected, *, returned_lists=False):
+    predicted = predicted.replace('\r\n', '\n').removesuffix('\n')
+    if returned_lists:
+        actual, wanted = numeric_list_sample(predicted), numeric_list_sample(expected)
+        return actual is not None and wanted is not None and actual == wanted
+    return predicted == expected
 
 
 def coding_samples(text):
