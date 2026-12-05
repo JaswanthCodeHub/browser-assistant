@@ -55,11 +55,11 @@ test('invalid remote settings are blocked instead of silently reaching a local s
     }
 });
 
-test('hosted settings preserve the private history and sender guards', async () => {
+test('hosted settings preserve the sender, path and method guards', async () => {
     const h = fixture({assistantBackendUrl: 'https://browser-assistant.onrender.com', assistantBackendToken: 'private'});
-    assert.ok((await h.send('/history')).error);
+    assert.ok((await h.send('/health', 'DELETE')).error);
     assert.ok((await h.send('/health', 'GET', {id: 'other'})).error);
     assert.equal(h.requests.length, 0);
-    assert.equal((await h.send('/history', 'GET', {id: 'ours', url: 'chrome-extension://ours/history.html'})).ok, true);
+    assert.equal((await h.send('/health')).ok, true);
     assert.equal(h.requests.length, 1);
 });

@@ -48,7 +48,7 @@
                 img.src=data;
             });
             const canvas = document.createElement('canvas');
-            const scale = Math.min(1, 1200 / Math.max(picture.naturalWidth, picture.naturalHeight));
+            const scale = Math.min(1,2400/Math.max(picture.naturalWidth,picture.naturalHeight));
             canvas.width=Math.max(1,Math.round(picture.naturalWidth*scale));
             canvas.height=Math.max(1,Math.round(picture.naturalHeight*scale));
             const context=canvas.getContext('2d');

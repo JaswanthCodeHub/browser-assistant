@@ -1,3 +1,10 @@
+# Browser Assistant 2.9.58
+
+- Revert PR #26, merge commit `dc9d4195fcda00a19270ba3b2dd7aee4a7e66797`, at the user's explicit request. Restore the application behavior from the first parent, release 2.9.53, while keeping the later authenticated Render connection repair.
+- Remove the merge's application request-budget cap, which produced the reported HTTP 422 pause, along with its Ask/study tools, new history page/scratchpad, launchers, watchdog and associated automation/UI changes. The follow-up 2.9.57 budget accounting wrapper is also removed because the budget feature it depended on is being reverted. Provider quotas, bounded provider retries and answer verification remain in force.
+- Preserve existing server URL/password settings, exact Render hostname authentication and invalid-URL/redirect safeguards. No local server or startup task is installed or launched by this release. Earlier scan, coding and Vision clarification fixes through 2.9.53 remain available.
+- This is a new revert commit and version; existing commits and tags remain in Git history. The 2.9.57 package publishing check stopped before release assets were created. Version 2.9.58 delivers the final requested rollback instead of that superseded update.
+
 # Browser Assistant 2.9.57
 
 - Fix reproduced false per-request output-budget exhaustion: previously every Groq attempt permanently charged its requested maximum even when it returned a short completion. Text, Vision and transport retries now share a single reserve/settle wrapper. Successful responses charge reported completion usage and release unused capacity for subsequent verification.

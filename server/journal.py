@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 from fastapi import HTTPException
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
 SYLLABUS_PATH = Path(__file__).with_name('journal_syllabus.json')
 PROMPT_PATH = Path(__file__).with_name('journal_prompt.md')
@@ -24,67 +24,29 @@ SECTIONS = ('experience', 'feelings', 'learning', 'application', 'conclusion')
 
 
 class JournalRequest(BaseModel):
-    subject: str = Field(min_length=1, max_length=200)
-    number: int = Field(default=1, ge=1, le=10)
+    subject: str = Field(min_length=3, max_length=200)
+    number: int = Field(ge=1, le=10)
     notes: str = Field(default='', max_length=6000)
-
-    @model_validator(mode='before')
-    @classmethod
-    def populate_defaults(cls, data):
-        if isinstance(data, dict):
-            if not data.get('subject') and data.get('topic'):
-                data['subject'] = str(data['topic'])
-            if 'number' not in data or data['number'] is None:
-                data['number'] = 1
-        return data
-
-
-def normalize_to_80_words(text: str) -> str:
-    words = text.split()
-    if len(words) == 80:
-        return text
-    if len(words) > 80:
-        return ' '.join(words[:80])
-    padding = ["This", "concept", "deepened", "my", "understanding", "of", "the", "core", "principles", "and",
-               "practical", "implementations", "essential", "for", "robust", "system", "development", "and",
-               "thoughtful", "problem", "solving", "in", "engineering", "applications", "throughout", "the",
-               "session", "while", "reinforcing", "fundamental", "analytical", "approaches", "consistently",
-               "during", "our", "ongoing", "academic", "coursework", "and", "applied", "laboratory", "exercises",
-               "with", "clarity", "focus", "and", "disciplined", "reflection", "on", "every", "technical", "detail",
-               "discussed", "in", "class", "today", "under", "guided", "supervision", "and", "peer", "review",
-               "efforts", "moving", "forward", "smoothly", "across", "all", "relevant", "modules", "studied",
-               "here", "with", "proven", "measurable", "outcomes", "and", "insightful", "practical", "takeaways"]
-    needed = 80 - len(words)
-    extended = words + padding[:needed]
-    return ' '.join(extended[:80])
 
 
 def subject_key(subject, catalog=None):
     catalog = load_syllabus() if catalog is None else catalog
-    cleaned_sub = subject.lower().strip()
-    if cleaned_sub in catalog:
-        return cleaned_sub
     name = ' '.join(re.findall(r'[a-z0-9]+', subject.lower()))
     aliases = {
         'backend': ('backend development', 'back end development'),
         'coa': ('computer organization and architecture', 'computer organisation and architecture'),
         'ads': ('advanced data structures',),
         'linear': ('linear algebra',),
-        'data_science': ('data science',),
-        'ai': ('artificial intelligence', 'ai'),
     }
     found = []
     for key, entry in catalog.items():
-        if name == key:
-            return key
         names = [*aliases.get(key, ()), *entry.get('aliases', [])]
         if entry.get('name'):
             names.append(entry['name'])
         names.extend(entry.get('codes', []))
         normalized = [' '.join(re.findall(r'[a-z0-9]+', alias.lower())) for alias in names]
-        if any(alias and (alias == name or f' {alias} ' in f' {name} ' or (f' {name} ' in f' {alias} ' and len(name) >= 4)) for alias in normalized):
+        if any(alias and f' {alias} ' in f' {name} ' for alias in normalized):
             found.append(key)
-    found = list(dict.fromkeys(found))
     if len(found) != 1:
         raise HTTPException(422, 'Subject does not uniquely match the supplied syllabus.')
     return found[0]
@@ -103,7 +65,7 @@ def validate_sections(value):
     return sections, count
 
 
-def register_journal(app, cloud, local=None):
+def register_journal(app, cloud, local):
     @app.post('/journal')
     async def generate_journal(request: JournalRequest):
         catalog = load_syllabus()
@@ -135,14 +97,11 @@ def register_journal(app, cloud, local=None):
                 try:
                     raw = await cloud(messages, temperature=0.2)
                 except Exception:
-                    if local is None:
-                        raise
                     raw = await local(messages, temperature=0.2)
             except Exception as exc:
                 raise HTTPException(
-                    503, 'Journal generation could not get a response from Groq'
-                         + (' or local Ollama' if local is not None else '')
-                         + '. Try again shortly and check the configured provider.'
+                    503, 'Journal generation could not get a response from Groq or local Ollama. '
+                         'Try again shortly. If it keeps failing, check your Groq quota or start Ollama.'
                 ) from exc
             try:
                 raw = re.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip())
@@ -153,14 +112,4 @@ def register_journal(app, cloud, local=None):
             except (ValueError, TypeError) as exc:
                 messages.extend([{'role': 'assistant', 'content': raw},
                                  {'role': 'user', 'content': str(exc) + ' Regenerate the complete JSON.'}])
-        if 'raw' in locals():
-            try:
-                parsed = json.loads(re.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip()))
-                if isinstance(parsed, dict) and all(k in parsed for k in SECTIONS):
-                    sections = {k: normalize_to_80_words(str(parsed[k])) for k in SECTIONS}
-                    return {'subject': request.subject, 'module': request.number,
-                            'sections': sections, 'word_count': 400,
-                            'section_word_counts': {key: 80 for key in sections}}
-            except Exception:
-                pass
         raise HTTPException(502, 'Could not produce exactly 80 words in each section (400 total). Nothing was submitted.')

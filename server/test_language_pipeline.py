@@ -170,7 +170,7 @@ class ProviderPipelineTests(unittest.IsolatedAsyncioTestCase):
         ollama = AsyncMock(return_value=python_solution)
         reviewer = AsyncMock(return_value='{"verdict":"pass","issues":[],"corrected_code":""}')
 
-        with patch.object(main, "ENABLE_OLLAMA_FALLBACK", True), patch.object(main, "try_groq", groq), patch.object(
+        with patch.object(main, "try_groq", groq), patch.object(
             main, "try_ollama", ollama
         ), patch.object(main, "try_independent_code_review", reviewer):
             response = await main.solve_questions(main.PageContent(

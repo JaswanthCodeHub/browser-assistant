@@ -80,7 +80,7 @@ class CodingPayloadTests(unittest.IsolatedAsyncioTestCase):
         local = AsyncMock(side_effect=[first, second])
         request = main.PageContent(text='Reorder ALL items.\n1. End loop\n2. Start loop\n3. Return value',
                                    url='http://localhost/test', practice_type='mcq', verify_answer=True)
-        with patch.object(main, 'ENABLE_OLLAMA_FALLBACK', True), patch.object(main, 'TEXT_MODELS', []), patch.object(main, 'try_ollama', local):
+        with patch.object(main, 'TEXT_MODELS', []), patch.object(main, 'try_ollama', local):
             result = await main.solve_questions(request)
         self.assertTrue(result['answer_verified'])
         self.assertEqual(json.loads(json.loads(result['results'])[0]['answer']), [2, 1, 3])

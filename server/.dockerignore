@@ -3,8 +3,6 @@
 !requirements.txt
 !requirements.lock.txt
 !main.py
-!study_tools.py
-!watchdog_server.py
 !workspace_server.py
 !practice_quiz.html
 !code_contract.py

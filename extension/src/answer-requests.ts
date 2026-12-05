@@ -29,8 +29,7 @@
         return /network|fetch|offline|timed?\s*out|timeout|did not respond|connection|temporar|background script did not respond|message port closed|message channel closed/i.test(text);
     }
     async function run({request,active,current,ready,onRetry,sleep}) {
-        let attempts=3;
-        let visionWaits=0;
+        const attempts=3;
         for (let attempt=1;attempt<=attempts;attempt++) {
             if (!active() || !(await ready()) || !active()) return null;
             if (!current()) throw new Error('Question changed while requesting an answer. No answer was selected.');
@@ -42,18 +41,14 @@
                 return response;
             } catch (error) {
                 if (!active()) return null;
-                if (error.code==='vision_rate_limited' && Number.isFinite(error.retryAfterMs)
-                    && error.retryAfterMs>0 && error.retryAfterMs<=60_000 && visionWaits<2) {
-                    visionWaits++;
-                    attempts++;
-                }
-                if (attempt>=attempts || !temporary(error) || error.retryAfterMs>300_000) throw error;
+                if (attempt===attempts || !temporary(error) || error.retryAfterMs>300_000) throw error;
                 onRetry({attempt:attempt+1,attempts,message:error.message});
                 // Short waits keep Stop/Pause responsive. Revalidate before the
                 // next request so an old answer cannot target a new question.
                 const delay=error.retryAfterMs ?? (attempt===1 ? 1000 : 2500);
                 for(let elapsed=0;elapsed<delay;elapsed+=100) {
                     if (!active()) return null;
+                    if (!current()) throw new Error('Question changed while requesting an answer. No answer was selected.');
                     await sleep(Math.min(100,delay-elapsed));
                 }
             }

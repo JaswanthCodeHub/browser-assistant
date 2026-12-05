@@ -44,17 +44,23 @@ test('a long rate limit reports the wait without restarting the request',async()
     })),/Try again in 301 seconds/);
     assert.equal(calls,1);
 });
-test('a vision cooldown waits cleanly and retries without dropping the request',async()=>{
+test('exhausted vision keys recover after their explicit cooldown',async()=>{
     let calls=0,waited=0;
-    const result=await setup().run(options(async()=>{
-        if (++calls===1) return {ok:false,status:429,data:{detail:{
+    assert.equal(await setup().run(options(async()=>{
+        calls++;
+        if(calls===2) { assert.equal(waited,23000); return success; }
+        return {ok:false,status:429,data:{detail:{
             code:'vision_rate_limited',message:'Try again in 23 seconds.',retry_after_seconds:23,
         }}};
-        assert.equal(waited,23000);
-        return success;
-    },{sleep:async ms=>{waited+=ms;}}));
-    assert.equal(result,success);
+    },{sleep:async ms=>{waited+=ms;}})),success);
     assert.equal(calls,2);
+});
+test('vision cooldown without an explicit delay does not replay requests',async()=>{
+    let calls=0;
+    await assert.rejects(setup().run(options(async()=>{
+        calls++; return {ok:false,status:429,data:{detail:{code:'vision_rate_limited',message:'Wait'}}};
+    })),/Wait/);
+    assert.equal(calls,1);
 });
 test('persistent service failure is bounded and reports the real provider error',async()=>{
     let calls=0;
@@ -62,14 +68,7 @@ test('persistent service failure is bounded and reports the real provider error'
         /HTTP 502: All vision providers failed: Vision provider connection timed out/);
     assert.equal(calls,3);
 });
-test('repeated short vision rate limits recover past three attempts',async()=>{
-    let calls=0;
-    const limited={ok:false,status:429,data:{detail:{code:'vision_rate_limited',message:'Try again in 5 seconds.',retry_after_seconds:5}}};
-    const result=await setup().run(options(async()=>++calls<4?limited:success));
-    assert.equal(result,success);
-    assert.equal(calls,4);
-});
-for(const status of [400,401,403,404,422])test(`HTTP ${status} is not repeatedly sent`,async()=>{
+for(const status of [400,401,403,404,413,422])test(`HTTP ${status} is not repeatedly sent`,async()=>{
     let calls=0;
     await assert.rejects(setup().run(options(async()=>{calls++;return {ok:false,status,data:{detail:'Request rejected'}};})),new RegExp(`HTTP ${status}`));
     assert.equal(calls,1);

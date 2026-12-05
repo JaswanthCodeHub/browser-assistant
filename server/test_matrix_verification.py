@@ -469,12 +469,3 @@ class MatrixVerificationTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     with self.assertRaises(VisionUnconfirmedError):
                         await cross_check_text_answers([], primary, verify, question_text=text, require_agreement=True)
-
-    async def test_multiline_code_options_and_backtick_formatting_bind_cleanly(self):
-        text = ('What is the output?\nQuestion format: select one answer.\n'
-                'A. 1 2\n3 4\nB. 5 6\n7 8')
-        primary = json.dumps([{'type': 'mcq', 'answer': 'Option A: `1 2\n3 4`'}])
-        verify = AsyncMock(return_value=self.response('Option A: 1 2\n3 4.'))
-        result = await cross_check_text_answers([], primary, verify, question_text=text)
-        self.assertEqual(json.loads(result)[0]['answer'], 'Option A: 1 2\n3 4')
-        verify.assert_awaited_once()

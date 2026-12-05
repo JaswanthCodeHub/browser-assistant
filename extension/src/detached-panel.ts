@@ -5,7 +5,7 @@
     const countdown = document.getElementById('detached-countdown');
     const returnButton = document.getElementById('detached-return');
     const tags = new Set(['DIV','SPAN','P','SMALL','STRONG','DL','DT','DD','H3','H4','SECTION','BUTTON','SVG','PATH',
-        'PRE','CODE','DETAILS','SUMMARY','KBD','INPUT','TEXTAREA','LABEL','SELECT','OPTION','BR','UL','LI']);
+        'PRE','CODE','DETAILS','SUMMARY','KBD','TEXTAREA','LABEL','SELECT','OPTION','BR']);
     const attributes = new Set(['id','class','type','role','title','tabindex','disabled','hidden','open','selected',
         'placeholder','rows','value','viewBox','d','data-panel-control','data-state','data-info','data-countdown']);
     let token = '';
@@ -34,7 +34,7 @@
         const active = document.activeElement;
         const activeId = active?.getAttribute('data-panel-control');
         const activeMode = active?.matches('[role="tab"]') ? active.id : '';
-        const caret = active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement
+        const caret = active instanceof HTMLTextAreaElement
             ? [active.selectionStart, active.selectionEnd] as const : null;
         const scrolls = ['.assistant-body', '.assistant-qa-panel'].map(selector =>
             [selector, shell.querySelector(selector)?.scrollTop ?? 0] as const);
@@ -54,8 +54,8 @@
             const replacement = shell.querySelector<HTMLElement>('[data-panel-control="' + CSS.escape(activeId) + '"]')
                 ?? (activeMode ? shell.querySelector<HTMLElement>('#' + CSS.escape(activeMode)) : null);
             replacement?.focus({preventScroll: true});
-            if (caret && (replacement instanceof HTMLTextAreaElement || replacement instanceof HTMLInputElement)) {
-                replacement.value = (active as HTMLTextAreaElement | HTMLInputElement).value;
+            if (caret && replacement instanceof HTMLTextAreaElement) {
+                replacement.value = (active as HTMLTextAreaElement).value;
                 replacement.setSelectionRange(...caret);
             }
         }
@@ -120,7 +120,7 @@
         void send('click', control);
     });
     shell.addEventListener('input', event => {
-        if (event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement) void send('value', event.target, event.target.value);
+        if (event.target instanceof HTMLTextAreaElement) void send('value', event.target, event.target.value);
     });
     shell.addEventListener('change', event => {
         if (event.target instanceof HTMLSelectElement) void send('value', event.target, event.target.value);
@@ -134,13 +134,7 @@
             return;
         }
         const focused = event.target as Element;
-        const nonTyping = focused instanceof HTMLInputElement
-            && ['radio','checkbox','button','submit','reset','image','file'].includes((focused.type || 'text').toLowerCase());
-        if (!nonTyping && focused.closest('input,textarea,select,[contenteditable="true"]')) return;
-        if (event.shiftKey) {
-            if (event.code === 'Digit4' || event.key === '$' || event.key === '4') {event.preventDefault(); void send('answer-submit'); return;}
-            if (event.code === 'Digit3' || event.key === '#' || event.key === '3') {event.preventDefault(); void send('select-only'); return;}
-        }
+        if (focused.closest('input,textarea,select,[contenteditable="true"]')) return;
         if (focused.matches('[role="tab"]')) {
             const tabs = [...shell.querySelectorAll<HTMLElement>('[role="tab"]')];
             const index = tabs.indexOf(focused as HTMLElement);

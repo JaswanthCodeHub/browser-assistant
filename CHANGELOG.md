@@ -1,3 +1,9 @@
+# 2.9.58
+
+- Revert PR #26 (merge dc9d419), restoring the pre-merge 2.9.53 application behavior as requested.
+- Remove that merge's per-request provider budget and its added local launcher, watchdog, study tools and separate history-page features.
+- Retain the authenticated Render connection repair and prior verified Vision recovery fixes. Provider quotas and answer verification still apply.
+
 # 2.9.57
 
 - Settle per-request output reservations using reported completion usage so short answers leave room for independent verification instead of consuming their entire requested maximum.

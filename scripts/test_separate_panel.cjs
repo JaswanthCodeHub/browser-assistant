@@ -161,7 +161,6 @@ test('floating and separate panels in Chromium', {timeout: 120_000}, async t => 
                 }
                 return Response.json({
                     answer_verified: true,
-                    answer_agreement: true,
                     provider: 'local test',
                     results: JSON.stringify([{type: 'mcq', question: 'What is 6 + 7?', answer: 'Option C: 13'}]),
                 });
@@ -673,37 +672,6 @@ test('floating and separate panels in Chromium', {timeout: 120_000}, async t => 
             assert.deepEqual(await openFromToolbar(secondId), {ok: true});
             const reopenedPanel = await openedBeforeRestart;
             await reopenedPanel.locator('#assistant-root').waitFor();
-        });
-
-        await t.test('QA Control Shift+3 selects without submitting and Shift+4 answers and submits one question', async () => {
-            const qaPage = await context.newPage();
-            try {
-                await qaPage.goto(practice);
-                await qaPage.locator('#assistant-trigger').click();
-                await qaPage.locator('#mode-qa').click();
-                await qaPage.locator('#assistant-auto-answer-submit-btn').waitFor();
-                await qaPage.locator('#assistant-auto-select-only-btn').waitFor();
-                const shortcutText = await qaPage.locator('.assistant-qa-shortcuts').textContent();
-                assert.match(shortcutText, /Start \/ Pause \/ Resume\s*Alt \+ A/);
-                assert.match(shortcutText, /Answer and submit\s*Shift \+ 4/);
-                assert.match(shortcutText, /Select without submitting\s*Shift \+ 3/);
-
-                await qaPage.locator('#progress').waitFor();
-                assert.equal(await qaPage.locator('#progress').textContent(), 'Question 1 of 3');
-                await qaPage.keyboard.press('Shift+Digit3');
-                await eventually(() => qaPage.locator('#assistant-automation-state').textContent().then(s => s === 'SELECTED'),
-                    'Shift+3 should select without submitting');
-                assert.equal(await qaPage.locator('input[name="answer"][value="2"]').isChecked(), true);
-                assert.equal(await qaPage.locator('#progress').textContent(), 'Question 1 of 3');
-
-                await qaPage.keyboard.press('Shift+Digit4');
-                await eventually(() => qaPage.locator('#assistant-automation-state').textContent().then(s => s === 'COMPLETED'),
-                    'Shift+4 should answer and submit the current question');
-                await eventually(() => qaPage.locator('#progress').textContent().then(p => p === 'Question 2 of 3'),
-                    'Shift+4 must stop after submitting a single question');
-            } finally {
-                await qaPage.close();
-            }
         });
 
         await t.test('remembers the separate mode after Chromium restarts', async () => {

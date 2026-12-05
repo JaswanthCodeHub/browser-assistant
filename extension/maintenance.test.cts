@@ -109,8 +109,6 @@ test('Text Scan recovers on the same tab after the backend starts',async()=>{
     vm.runInContext(content.slice(api,content.indexOf('    async function saveScanHistory(',api)),ctx);
     const status=content.indexOf('    // ── Server health check');
     vm.runInContext(content.slice(status,content.indexOf('    // Check once on load',status)),ctx);
-    const general=content.indexOf('    function buildGeneralScanText(');
-    vm.runInContext(content.slice(general,content.indexOf('    // ── Panel open/close helpers',general)),ctx);
     const scan=content.indexOf('    async function scanPage(');
     vm.runInContext(content.slice(scan,content.indexOf('    // ── Helpers',scan)),ctx);
     await ctx.scanPage();
@@ -160,18 +158,15 @@ test('Stop cancels automation even when site session storage is unavailable',()=
     assert.equal(automation.state,'STOPPED');assert.equal(automation.batch,null);
 });
 for(const fails of [false,true])test(`bounded API keepalive is cleaned up after ${fails?'failure':'success'}`,async()=>{
-    let listener,pulse,finish,pings=0,cleared=0,fetches=0;
+    let listener,pulse,finish,pings=0,cleared=0;
     const ctx=vm.createContext({URL,console,importScripts(){},AbortSignal:{timeout:()=>({})},
         setInterval(fn,ms){assert.equal(ms,25000);pulse=fn;return 42;},clearInterval(id){assert.equal(id,42);cleared++;},
-        setTimeout(fn){fn();},
-        fetch:()=>++fetches>1 ? Promise.reject(Error('offline')) : new Promise((resolve,reject)=>{finish=()=>fails?reject(Error('offline')):resolve({ok:true,status:200,text:async()=>'{"results":"[]"}'});}),
+        fetch:()=>new Promise((resolve,reject)=>{finish=()=>fails?reject(Error('offline')):resolve({ok:true,status:200,text:async()=>'{"results":"[]"}'});}),
         chrome:{alarms:{create(){},onAlarm:{addListener(){}}},runtime:{id:'ours',getPlatformInfo(done){pings++;done();},
             onInstalled:{addListener(){}},onMessage:{addListener(fn){listener=fn;}}}}});
     vm.runInContext(fs.readFileSync(`${__dirname}/background.js`,'utf8'),ctx);
     const response=new Promise(resolve=>listener({action:'apiRequest',path:'/solve',method:'POST',body:{}},{id:'ours'},resolve));
-    await Promise.resolve();
     pulse();assert.equal(pings,1);finish();await response;
     for(let i=0;i<5;i++)await Promise.resolve();
     assert.equal(cleared,1);
-    assert.equal(fetches,fails?2:1);
 });

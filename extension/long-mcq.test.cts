@@ -129,8 +129,8 @@ test('SQL editor options retain complete model text and survive viewport repaint
     ctx.browserAssistantCacheMcqSnippets(snapshot);
     const question=adapter.getQuestion(document);
     assert.equal(ctx.hasSameQuestionOptions(initial,question),true);
-    assert.match(question.options[0].text,/FROM book WHERE title LIKE/);
-    assert.match(question.options[1].text,/FROM book WHERE title =/);
+    assert.equal(question.options[0].text,models[0]);
+    assert.equal(question.options[1].text,models[1]);
     assert.notEqual(question.options[0].text,question.options[1].text);
     const signature=ctx.questionSignature(question.identityText,question.options);
     const response={ok:true};
