@@ -246,6 +246,14 @@ test('practice extraction and private history in isolated Chromium', {timeout: 6
             assert.ok(await copyBtn.evaluate(el => el.classList.contains('copy-error')));
             assert.match(await copyBtn.getAttribute('title'), /Permission denied/);
         });
+
+        await t.test('scratchpad keeps an exact draft across panel rerenders', async () => {
+            const draft = 'int main() {\n\treturn 0;\n}\n';
+            await page.locator('#assistant-scratchpad').fill(draft);
+            await page.locator('#mode-qa').click();
+            await page.locator('#mode-auto').click();
+            assert.equal(await page.locator('#assistant-scratchpad').inputValue(), draft);
+        });
     } finally {
         if (context) await context.close();
         for (const [name, value] of Object.entries(environment)) {

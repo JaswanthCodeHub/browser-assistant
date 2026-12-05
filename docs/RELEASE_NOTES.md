@@ -1,3 +1,9 @@
+# Browser Assistant 2.9.55
+
+- The Scan History button opens the extension-owned history page. Saved scans load and clear there without exposing history from other websites to a content script.
+- The scan panel includes a code scratchpad for manual drafts. Its text stays in the panel when it rerenders during the current page session.
+- The isolated Chromium safety test now covers the working history flow, failed and confirmed deletion, stored markup shown as text, and exact code transfer.
+
 # Browser Assistant 2.9.54
 
 - Merges upstream changes through 2.9.53, including strict manual scan verification, Vision recovery, sentence rearrangement, keyword transformations, external IDE safety, and word-limited writing checks. Local history, practice helpers, and launcher tools remain available.
