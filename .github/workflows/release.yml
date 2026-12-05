@@ -71,6 +71,7 @@ jobs:
   npm:
     name: Publish to npm
     needs: package
+    if: github.repository == 'JaswanthCodeHub/browser-assistant'
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -96,6 +97,7 @@ jobs:
   github-packages:
     name: Publish to GitHub Packages
     needs: package
+    if: github.repository == 'JaswanthCodeHub/browser-assistant'
     runs-on: ubuntu-latest
     permissions:
       packages: write
