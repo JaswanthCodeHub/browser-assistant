@@ -20,6 +20,8 @@ const cases = [
         message: 'The image evidence could not be read clearly. Include the complete question and options.'},
     {name: 'ambiguous question', status: 422, reason: 'ambiguous_question',
         message: 'This question needs clarification: different unstated conditions can change the correct option. Include the relevant code or context; no unconfirmed answer was returned.'},
+    {name: 'genuine request allowance exhausted', status: 422, reason: 'output_limit',
+        message: 'This scan used its bounded AI retry allowance before an answer could be verified. Retry the current question; no unverified answer was returned.'},
     {name: 'recovered and verified', agreement: true},
     {name: 'unconfirmed successful response', agreement: false},
 ];

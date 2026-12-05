@@ -1,3 +1,10 @@
+# Browser Assistant 2.9.57
+
+- Fix reproduced false per-request output-budget exhaustion: previously every Groq attempt permanently charged its requested maximum even when it returned a short completion. Text, Vision and transport retries now share a single reserve/settle wrapper. Successful responses charge reported completion usage and release unused capacity for subsequent verification.
+- Known HTTP 401/402/403/413/429 rejections release their unused output reservation but still count toward the existing attempt limit. Timeouts, unknown usage, malformed usage and uncertain failures keep conservative reservations. Settlement happens only around the SDK call, so a later failed validation or nested retry cannot refund an earlier completed generation twice.
+- Attempt and output caps are retained at their existing defaults. A genuine budget exhaustion leaves the answer unconfirmed and identifies the application allowance rather than suggesting that a small question must be shortened or that a provider quota reset will fix it. Provider rate limits and answer verification remain enforced.
+- Offline regression coverage includes short-answer verification, key rotation, unknown usage, real budget caps, nested truncation retries and the Vision path. The reported production request's exact call sequence could not be read because Render's log retrieval was unavailable; no live course answer or submission was used to test the accounting fix.
+
 # Browser Assistant 2.9.56
 
 - Fix the hosted-connection regression introduced by the local-feature merge: the running Render backend rejected its public hostname with HTTP 400, and the latest extension had stopped reading saved backend settings. Restore the Backend connection popup and saved HTTPS URL/API password forwarding for health, scans and other allowed routes.

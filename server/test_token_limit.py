@@ -1,4 +1,5 @@
 import unittest
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock, AsyncMock, patch
 import main
@@ -10,6 +11,143 @@ from PIL import Image
 
 
 class TokenLimitTests(unittest.IsolatedAsyncioTestCase):
+    def fixture(self, replies):
+        create = Mock(side_effect=replies)
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        self.enterContext(patch.object(main, '_groq_clients', [client]))
+        self.enterContext(patch.object(main, '_groq_key_cooldowns', {}))
+        self.enterContext(patch.object(main, '_groq_disabled_until', 0.0))
+        return create
+
+    def response(self, content='complete', tokens=100, finish='stop'):
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason=finish,
+            message=SimpleNamespace(content=content))], usage=SimpleNamespace(completion_tokens=tokens))
+
+    async def test_short_completions_release_unused_reservations_for_verification(self):
+        create = self.fixture([self.response(), self.response()])
+        token = main._groq_budget.set((0, 0))
+        try:
+            with patch.object(main, 'MAX_GROQ_RESERVED_OUTPUT_TOKENS', 5000):
+                self.assertEqual(await main.try_groq([], _token_limit=4096), 'complete')
+                self.assertEqual(await main.try_groq([], _token_limit=4096), 'complete')
+                self.assertEqual(main._groq_budget.get(), (2, 200))
+        finally:
+            main._groq_budget.reset(token)
+        self.assertEqual(create.call_count, 2)
+
+    async def test_rejected_generation_releases_output_but_still_counts_the_attempt(self):
+        class Rejected(Exception):
+            status_code = 429
+        first = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(side_effect=Rejected('rate limit')))))
+        second = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=self.response()))))
+        token = main._groq_budget.set((0, 0))
+        try:
+            with patch.object(main, '_groq_clients', [first, second]), patch.object(main, '_groq_key_index', 0), \
+                 patch.object(main, '_groq_key_cooldowns', {}), patch.object(main, '_groq_disabled_until', 0), \
+                 patch.object(main, 'MAX_GROQ_RESERVED_OUTPUT_TOKENS', 5000):
+                self.assertEqual(await main.try_groq([], _token_limit=4096), 'complete')
+                self.assertEqual(main._groq_budget.get(), (2, 100))
+        finally:
+            main._groq_budget.reset(token)
+        first.chat.completions.create.assert_called_once()
+        second.chat.completions.create.assert_called_once()
+
+    async def test_actual_usage_does_not_bypass_the_call_cap(self):
+        create = self.fixture([self.response(tokens=0)])
+        token = main._groq_budget.set((0, 0))
+        try:
+            with patch.object(main, 'MAX_GROQ_CALLS_PER_REQUEST', 1):
+                await main.try_groq([])
+                with self.assertRaises(HTTPException) as caught:
+                    await main.try_groq([])
+                self.assertEqual(caught.exception.detail['reason'], 'call_limit')
+                self.assertNotIn('Shorten', caught.exception.detail['message'])
+        finally:
+            main._groq_budget.reset(token)
+        create.assert_called_once()
+
+    async def test_unknown_or_invalid_usage_keeps_full_reservation(self):
+        for usage in (None, '100', -1, True, 5000):
+            with self.subTest(usage=usage):
+                create = self.fixture([self.response(tokens=usage)])
+                token = main._groq_budget.set((0, 0))
+                try:
+                    with patch.object(main, 'MAX_GROQ_RESERVED_OUTPUT_TOKENS', 5000):
+                        await main.try_groq([], _token_limit=4096)
+                        self.assertEqual(main._groq_budget.get(), (1, 4096))
+                        with self.assertRaises(HTTPException) as caught:
+                            await main.try_groq([], _token_limit=4096)
+                        self.assertEqual(caught.exception.detail['reason'], 'output_limit')
+                finally:
+                    main._groq_budget.reset(token)
+                create.assert_called_once()
+
+    async def test_timeout_keeps_reservation_because_generation_might_have_started(self):
+        token = main._groq_budget.set((0, 0))
+        try:
+            with self.assertRaises(TimeoutError):
+                await main._budgeted_groq_call(Mock(side_effect=TimeoutError('unknown outcome')),
+                    output_limit=4096, timeout=1)
+            self.assertEqual(main._groq_budget.get(), (1, 4096))
+        finally:
+            main._groq_budget.reset(token)
+
+    async def test_nested_truncation_retry_does_not_refund_the_original_completion(self):
+        class Rejected(Exception):
+            status_code = 429
+        self.fixture([self.response(tokens=4096, finish='length'), Rejected('rate limit')])
+        token = main._groq_budget.set((0, 0))
+        try:
+            with self.assertRaises(HTTPException):
+                await main.try_groq([], _token_limit=4096)
+            self.assertEqual(main._groq_budget.get(), (2, 4096))
+        finally:
+            main._groq_budget.reset(token)
+
+    async def test_completed_output_still_blocks_an_oversized_next_reservation(self):
+        create = self.fixture([self.response(tokens=3000)])
+        token = main._groq_budget.set((0, 0))
+        try:
+            with patch.object(main, 'MAX_GROQ_RESERVED_OUTPUT_TOKENS', 5000):
+                await main.try_groq([], _token_limit=4096)
+                with self.assertRaises(HTTPException):
+                    await main.try_groq([], _token_limit=4096)
+                self.assertEqual(main._groq_budget.get(), (1, 3000))
+        finally:
+            main._groq_budget.reset(token)
+        create.assert_called_once()
+
+    async def test_only_known_pre_generation_rejections_refund_output(self):
+        for status in (400, 401, 402, 403, 413, 429, 500):
+            with self.subTest(status=status):
+                token = main._groq_budget.set((0, 0))
+                try:
+                    with self.assertRaises(HTTPException):
+                        await main._budgeted_groq_call(Mock(side_effect=HTTPException(status)),
+                            output_limit=4096, timeout=1)
+                    self.assertEqual(main._groq_budget.get(),
+                                     (1, 0 if status in {401, 402, 403, 413, 429} else 4096))
+                finally:
+                    main._groq_budget.reset(token)
+
+    async def test_vision_primary_and_checker_use_actual_completion_usage(self):
+        text = 'What is shown?\nQuestion format: select one answer.\nA. 4\nB. 5'
+        answer = json.dumps([{'type': 'mcq', 'answer': 'Option A: 4'}])
+        check = json.dumps({'readable': True, 'answers': [{'id': 1, 'answer': 'Option A: 4'}]})
+        create = self.fixture([self.response(answer), self.response(check)])
+        token = main._groq_budget.set((0, 0))
+        try:
+            with patch.object(main, 'MAX_GROQ_RESERVED_OUTPUT_TOKENS', 5000), \
+                 patch.object(main, 'VISION_MAX_TOKENS', 4096), patch.object(main, 'VISION_MODELS', ['fixture']), \
+                 patch.object(main, '_vision_key_cooldowns', {}), patch.object(main, 'compress_image_base64', return_value='image'):
+                result = await main.solve_vision(main.VisionContent(image='image', text=text, practice_type='mcq',
+                    verify_answer=True, require_answer_agreement=True))
+                self.assertTrue(result['answer_agreement'])
+                self.assertEqual(main._groq_budget.get(), (2, 200))
+        finally:
+            main._groq_budget.reset(token)
+        self.assertEqual(create.call_count, 2)
+
     async def test_all_cooled_text_keys_make_no_provider_calls(self):
         first = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock())))
         second = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock())))

@@ -20,6 +20,8 @@ The backend explicitly loads `server/.env`; process environment variables take p
 
 The extension uses `http://127.0.0.1:8000` by default. To use a hosted API, open the extension icon, enter its HTTPS URL and the same `SERVER_API_TOKEN` in **Backend connection**, then save. `/health` reports configuration, not successful provider authentication or Ollama reachability.
 
+Each HTTP request has a bounded Groq attempt count (`MAX_GROQ_CALLS_PER_REQUEST`, default 8) and output allowance (`MAX_GROQ_RESERVED_OUTPUT_TOKENS`, default 32768). Completed calls charge the provider's reported completion tokens, including reasoning, and release their unused reservation for verification. Unknown usage and uncertain transport outcomes retain the requested maximum. Known authentication, quota, size and rate-limit rejections release output reservations but still count as attempts. These application limits are separate from provider quotas and do not remove them.
+
 The five-image feature is preserved. The current Qwen vision API accepts three
 images per request: four/five unique images are read in ordered batches, then all
 evidence and the original question are synthesized into a final answer. A failed

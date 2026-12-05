@@ -247,7 +247,7 @@ GROQ_RETRY_TOKEN_LIMIT = int(os.getenv("GROQ_RETRY_TOKEN_LIMIT", "12288"))
 GROQ_REVIEW_TOKEN_LIMIT = int(os.getenv("GROQ_REVIEW_TOKEN_LIMIT", "4096"))
 MAX_GROQ_CALLS_PER_REQUEST = max(1, min(32, int(os.getenv("MAX_GROQ_CALLS_PER_REQUEST", "8"))))
 MAX_GROQ_RESERVED_OUTPUT_TOKENS = max(1024, min(131072, int(os.getenv("MAX_GROQ_RESERVED_OUTPUT_TOKENS", "32768"))))
-# Immutable tuple: (provider calls, maximum completion tokens reserved).
+# Immutable tuple: (provider calls, settled completion tokens + in-flight reservations).
 _groq_budget: ContextVar[tuple[int, int] | None] = ContextVar("groq_request_budget", default=None)
 VISION_MAX_TOKENS = int(os.getenv("VISION_MAX_TOKENS", "4096"))
 _vision_key_cooldowns: dict[tuple[str, int], float] = {}
@@ -350,7 +350,7 @@ async def lifespan(_app: FastAPI):
             client.close()
 
 
-app = FastAPI(title="Browser Assistant API", version="2.9.56", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="2.9.57", lifespan=lifespan)
 install_local_guards(app)
 
 
@@ -655,8 +655,43 @@ def _reserve_groq_call(output_limit: int) -> None:
     calls, reserved_tokens = used
     if calls >= MAX_GROQ_CALLS_PER_REQUEST or reserved_tokens + output_limit > MAX_GROQ_RESERVED_OUTPUT_TOKENS:
         raise HTTPException(422, detail={"code": "provider_budget_exhausted",
-            "message": "This answer reached its provider request budget. Shorten the question or try again later."})
+            "reason": "call_limit" if calls >= MAX_GROQ_CALLS_PER_REQUEST else "output_limit",
+            "message": "This scan used its bounded AI retry allowance before an answer could be verified. Retry the current question; no unverified answer was returned."})
     _groq_budget.set((calls + 1, reserved_tokens + output_limit))
+
+
+def _settle_groq_call(output_limit: int, *, response=None, error=None) -> None:
+    """Release unused output reservations without refunding provider attempts.
+
+    Unknown usage and uncertain network failures retain the full reservation.
+    Provider rejections that did not start generation reserve no output tokens.
+    """
+    used = _groq_budget.get()
+    if used is None:
+        return
+    charged = output_limit
+    if error is not None:
+        if getattr(error, 'status_code', None) in {401, 402, 403, 413, 429}:
+            charged = 0
+    else:
+        completion_tokens = getattr(getattr(response, 'usage', None), 'completion_tokens', None)
+        if type(completion_tokens) is int and 0 <= completion_tokens <= output_limit:
+            charged = completion_tokens
+    calls, tokens = used
+    _groq_budget.set((calls, tokens - output_limit + charged))
+
+
+async def _budgeted_groq_call(call, *, output_limit: int, timeout: float):
+    """Settle only the actual SDK attempt, never a later validation or retry error."""
+    _reserve_groq_call(output_limit)
+    try:
+        result = await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(None, call), timeout=timeout)
+    except Exception as exc:
+        _settle_groq_call(output_limit, error=exc)
+        raise
+    response = result[0] if isinstance(result, tuple) else result
+    _settle_groq_call(output_limit, response=response)
+    return result
 
 async def try_groq(messages: list, model: str = None, temperature: float = 0.0, _token_limit: int = GROQ_COMPLETION_TOKEN_LIMIT, _review: bool = False, *, structured: bool = False, allow_length_retry: bool = True) -> str:
     """Call Groq with automatic API key rotation on rate limit, 402/401/403 quota errors, and transient failures."""
@@ -668,7 +703,6 @@ async def try_groq(messages: list, model: str = None, temperature: float = 0.0, 
     if not clients:
         raise Exception("Groq client not configured — set GROQ_API_KEY in .env")
     use_model = model or GROQ_TEXT_MODEL
-    loop = asyncio.get_running_loop()
     review_options = {}
     if _review or structured:
         # Keep reasoning bounded so GPT-OSS leaves room for the final JSON.
@@ -698,20 +732,12 @@ async def try_groq(messages: list, model: str = None, temperature: float = 0.0, 
         client = clients[key_index]
         if _groq_key_cooldowns.get(id(client), 0.0) > now_mono:
             continue
-        _reserve_groq_call(_token_limit)
         try:
-            response, rem_tokens, reset_sec = await asyncio.wait_for(
-                loop.run_in_executor(
-                    None,
-                    lambda c=client, m=active_messages: _call_groq_with_headers(
-                        c,
-                        messages=m,
-                        model=use_model,
-                        temperature=temperature,
-                        max_completion_tokens=_token_limit,
-                        **review_options,
-                    ),
-                ),
+            response, rem_tokens, reset_sec = await _budgeted_groq_call(
+                lambda c=client, m=active_messages: _call_groq_with_headers(
+                    c, messages=m, model=use_model, temperature=temperature,
+                    max_completion_tokens=_token_limit, **review_options,
+                ), output_limit=_token_limit,
                 timeout=45.0,
             )
             if getattr(client, "_ba_managed_key", None):
@@ -741,19 +767,11 @@ async def try_groq(messages: list, model: str = None, temperature: float = 0.0, 
                     clients = tuple(_groq_clients)
                     client = clients[key_index]
                     try:
-                        _reserve_groq_call(_token_limit)
-                        response, rem_tokens, reset_sec = await asyncio.wait_for(
-                            loop.run_in_executor(
-                                None,
-                                lambda c=client, m=active_messages: _call_groq_with_headers(
-                                    c,
-                                    messages=m,
-                                    model=use_model,
-                                    temperature=temperature,
-                                    max_completion_tokens=_token_limit,
-                                    **review_options,
-                                ),
-                            ),
+                        response, rem_tokens, reset_sec = await _budgeted_groq_call(
+                            lambda c=client, m=active_messages: _call_groq_with_headers(
+                                c, messages=m, model=use_model, temperature=temperature,
+                                max_completion_tokens=_token_limit, **review_options,
+                            ), output_limit=_token_limit,
                             timeout=45.0,
                         )
                         if getattr(client, "_ba_managed_key", None):
@@ -2239,7 +2257,6 @@ async def _solve_vision(content: VisionContent):
                 if key is None:
                     raise VisionRateLimitError(min(map(reset_at, key_order)) - now)
             client = clients[key]
-            _reserve_groq_call(current_max_tokens)
             try:
                 def call_vision_api(c=client, m=vision_model, tok=current_max_tokens):
                     return _call_groq_with_headers(
@@ -2251,8 +2268,8 @@ async def _solve_vision(content: VisionContent):
                         **options,
                     )
 
-                completion, rem_tokens, reset_sec = await asyncio.wait_for(
-                    loop.run_in_executor(None, call_vision_api),
+                completion, rem_tokens, reset_sec = await _budgeted_groq_call(
+                    call_vision_api, output_limit=current_max_tokens,
                     timeout=60.0,
                 )
                 if getattr(client, "_ba_managed_key", None):

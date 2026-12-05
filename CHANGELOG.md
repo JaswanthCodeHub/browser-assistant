@@ -1,3 +1,9 @@
+# 2.9.57
+
+- Settle per-request output reservations using reported completion usage so short answers leave room for independent verification instead of consuming their entire requested maximum.
+- Release unused output for known pre-generation provider rejections while retaining the bounded attempt cap and conservative reservations for unknown usage or network outcomes.
+- Explain a genuine retry/output allowance exhaustion without incorrectly telling users to shorten a small question or wait for an unrelated provider quota reset.
+
 # 2.9.56
 
 - Restore the authenticated hosted backend connection removed during the local-feature merge, fixing HTTP 400 host rejection on Render.
