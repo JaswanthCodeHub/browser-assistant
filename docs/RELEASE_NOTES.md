@@ -1,3 +1,9 @@
+# Browser Assistant 2.9.61
+
+- Fix a false incomplete-code rejection for documented Python functions, including linear vector combinations whose copied docstring contains `c1*v1 + ... + ck*vk`. The validator previously rejected every occurrence of three dots or a Unicode ellipsis before independent review, even when the implementation was complete.
+- Inspect Python syntax to distinguish prose/string content from actual Ellipsis placeholder values. Accept documented formulas, comment text, literal output strings, NumPy-style ellipsis indices and variadic tuple type annotations. Keep standalone ellipsis bodies, `return ...`, assignment placeholders, malformed source and other incomplete logic blocked. Code is not rewritten or executed by this check.
+- Preserve the starter signature, syntax checks, sample review, correction limits and independent pre-submission review. Regression tests cover direct validation, bounded placeholder repair and a weighted-vector function with traced samples. The PR #26 rollback and previous return-value/fraction fixes remain in place.
+
 # Browser Assistant 2.9.60
 
 - Fix fraction-based math scans that could fail exact option binding before their independent check. Preserve a single TeX annotation or structural MathML fraction, including its sign, instead of joining MathML, annotation and visual renderer copies into unreadable text. Existing numeric matrix extraction remains in place.

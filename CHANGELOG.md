@@ -1,3 +1,8 @@
+# 2.9.61
+
+- Stop rejecting complete Python solutions for ellipses inside docstring formulas, comments and output strings.
+- Recognize legitimate Python ellipsis indexing and variadic tuple annotations while retaining rejection of placeholder expressions and independent pre-submission code review.
+
 # 2.9.60
 
 - Preserve one structured fraction from KaTeX/MathML instead of concatenating numerator, denominator and duplicate renderer text.

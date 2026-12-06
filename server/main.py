@@ -203,7 +203,7 @@ async def lifespan(_app: FastAPI):
             client.close()
 
 
-app = FastAPI(title="Browser Assistant API", version="2.9.60", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="2.9.61", lifespan=lifespan)
 install_local_guards(app)
 
 @app.exception_handler(HTTPException)
@@ -702,11 +702,35 @@ def validate_code_syntax(code: str, language: str) -> None:
         raise ValueError(f"Generated {LANGUAGE_NAMES[language]} code has a syntax error")
 
 
-def validate_code_completeness(code: str, allow_ellipsis: bool = False) -> None:
+def python_placeholder_ellipsis(code: str) -> bool:
+    """Ignore prose dots and real indexing/type syntax; reject placeholder values."""
+    try:
+        root = ast.parse(code)
+    except SyntaxError:
+        # Invalid source still goes through the normal syntax validator. A raw
+        # placeholder in an invalid scaffold must not become accepted code.
+        return '...' in code or '\u2026' in code
+    parents = {child: node for node in ast.walk(root) for child in ast.iter_child_nodes(node)}
+    for node in ast.walk(root):
+        if not isinstance(node, ast.Constant) or node.value is not Ellipsis:
+            continue
+        parent = parents.get(node)
+        if isinstance(parent, ast.Subscript) and parent.slice is node:
+            continue
+        if isinstance(parent, ast.Tuple):
+            owner = parents.get(parent)
+            if isinstance(owner, ast.Subscript) and owner.slice is parent:
+                continue
+        return True
+    return False
+
+
+def validate_code_completeness(code: str, allow_ellipsis: bool = False, *, language: str | None = None) -> None:
     """Reject common signs that the model returned a truncated or placeholder solution."""
     if re.search(r"```|(?:^|\s)(?:TODO|FIXME|TBD)(?:\b|:)", code, flags=re.IGNORECASE):
         raise ValueError("Generated code contains a code fence or unfinished placeholder")
-    if not allow_ellipsis and ("..." in code or "\u2026" in code):
+    placeholder = python_placeholder_ellipsis(code) if language == 'python' else ('...' in code or '\u2026' in code)
+    if not allow_ellipsis and placeholder:
         raise ValueError("Generated code contains an ellipsis instead of complete logic")
     if re.search(
         r"\b(?:implement\s+this|your\s+code\s+here|rest\s+of\s+the\s+code|omitted\s+for\s+brevity)\b",
@@ -830,7 +854,7 @@ def validate_code_results(results_json: str, language: str, require_code: bool =
                 f"Generated {LANGUAGE_NAMES.get(mismatch, mismatch)} code, "
                 f"but {LANGUAGE_NAMES[language]} was requested"
             )
-        validate_code_completeness(code)
+        validate_code_completeness(code, language=language)
         validate_code_syntax(code, language)
         validate_starter_interface(code, starter_code, language)
         item["language"] = language
