@@ -1,3 +1,9 @@
+# 2.9.62
+
+- Preserve all numeric matrices and their labels when a single MathML block contains a complete equation, instead of flattening its rows and duplicate renderer copies.
+- Canonicalize raw TeX and rendered numeric matrices consistently for question identity so an equivalent re-render does not discard a pending answer. Changed values and option order still invalidate it.
+- Bind independently checked TeX matrix answers to complete numeric DOM options using exact matrix values.
+
 # 2.9.61
 
 - Stop rejecting complete Python solutions for ellipses inside docstring formulas, comments and output strings.

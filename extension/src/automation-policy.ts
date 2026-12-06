@@ -94,23 +94,69 @@
         getQuestion(doc) {
             const visible = (element) => element.getClientRects().length > 0;
             const preserveMatrices = (clone) => {
+                const number = value => {
+                    const text = value.trim().replace(/−/g, '-').replace(/^([+-])\s+/, '$1');
+                    if (!/^[+-]?\d+(?:\.\d+)?$/.test(text)) return '';
+                    const negative = text.startsWith('-');
+                    const parts = text.replace(/^[+-]/, '').split('.');
+                    const integer = parts[0].replace(/^0+(?=\d)/, '');
+                    const fraction = (parts[1] || '').replace(/0+$/, '');
+                    const normalized = integer + (fraction ? '.' + fraction : '');
+                    return (negative && normalized !== '0' ? '-' : '') + normalized;
+                };
+                const matrixLiteral = rows => `[[${rows.map(row => row.join(',')).join('],[')}]]`;
+                const canonicalSource = source => {
+                    let found = false, invalid = false;
+                    const matrices = [];
+                    let text = source.replace(/\\begin\{([bpBvV]?matrix|smallmatrix)\}([\s\S]*?)\\end\{\1\}/g,
+                        (whole, _kind, contents) => {
+                            const rows = contents.trim().split(/\\\\/).map(row => row.trim().split('&').map(number));
+                            if (!rows[0]?.length || rows.some(row => row.length !== rows[0].length || row.some(value => !value))) {
+                                invalid = true; return whole;
+                            }
+                            found = true;
+                            const token = `BA_MATRIX_${matrices.length}_TOKEN`;
+                            matrices.push(matrixLiteral(rows));
+                            return token;
+                        });
+                    if (!found || invalid || /\\begin\{/.test(text)) return null;
+                    text = text.replace(/\\(?:left|right)\s*/g, '')
+                        .replace(/\\(?:mathbf|boldsymbol|mathrm|text)\{([^{}]*)\}/g, '$1')
+                        .replace(/\\(?:qquad|quad|[,;!:])/g, '').replace(/\$|\\[()[\]]/g, '');
+                    for (const [index, matrix] of matrices.entries()) {
+                        const token = `BA_MATRIX_${index}_TOKEN`;
+                        for (const [open, close] of [['[', ']'], ['(', ')'], ['|', '|']]) {
+                            text = text.replace(open + token + close, token);
+                        }
+                        text = text.replace(token, matrix);
+                    }
+                    return text.replace(/−/g, '-').replace(/\s+/g, '').trim();
+                };
                 for (const math of clone.querySelectorAll('math')) {
                     const tables = math.querySelectorAll('mtable');
-                    if (tables.length !== 1) continue;
-                    const matrix = tables[0];
-                    const surrounding = math.cloneNode(true);
-                    surrounding.querySelectorAll('mtable,annotation,annotation-xml').forEach(node => node.remove());
-                    if (!/^[\s()[\]{}|‖]*$/.test(surrounding.textContent || '')) continue;
-                    const rows = [...matrix.children];
-                    if (!rows.length || rows.some(row => !row.matches('mtr'))) continue;
-                    const cells = rows.map(row => [...row.children].map(cell => {
-                        if (!cell.matches('mtd')) return '';
-                        const value = (cell.textContent || '').trim().replace(/−/g, '-').replace(/^([+-])\s+/, '$1');
-                        return /^[+-]?\d+(?:\.\d+)?$/.test(value) ? value : '';
-                    }));
-                    if (!cells[0].length || cells.some(row => row.length !== cells[0].length || row.some(value => !value))) continue;
-                    const renderer = math.closest('.katex,mjx-container') || math;
-                    renderer.replaceWith(doc.createTextNode(` ${JSON.stringify(cells).replace(/"/g, '')} `));
+                    if (!tables.length) continue;
+                    const copy = math.cloneNode(true);
+                    let valid = true;
+                    for (const table of copy.querySelectorAll('mtable')) {
+                        const rows = [...table.children];
+                        if (!rows.length || rows.some(row => !row.matches('mtr'))) {valid = false; break;}
+                        const cells = rows.map(row => [...row.children].map(cell =>
+                            cell.matches('mtd') && !cell.querySelector('mfrac,msup,msub,mtable') ? number(cell.textContent || '') : ''));
+                        if (!cells[0].length || cells.some(row => row.length !== cells[0].length || row.some(value => !value))) {
+                            valid = false; break;
+                        }
+                        const previous = table.previousElementSibling, next = table.nextElementSibling;
+                        const fences = (previous?.textContent || '').trim() + (next?.textContent || '').trim();
+                        if (previous?.matches('mo') && next?.matches('mo') && ['[]', '()', '{}', '||', '‖‖'].includes(fences)) {
+                            previous.remove(); next.remove();
+                        }
+                        table.replaceWith(doc.createTextNode(matrixLiteral(cells)));
+                    }
+                    if (!valid) continue;
+                    copy.querySelectorAll('annotation,annotation-xml').forEach(node => node.remove());
+                    const source = (copy.textContent || '').replace(/−/g, '-').replace(/\s+/g, '');
+                    const renderer = math.closest('.katex,mjx-container,.MathJax') || math;
+                    renderer.replaceWith(doc.createTextNode(` ${source} `));
                 }
                 // Math renderers include both accessible MathML and a visual
                 // copy. Retain one structured fraction instead of concatenating
@@ -134,10 +180,20 @@
                         source = serialize(math);
                     }
                     if (source) {
-                        const renderer = math.closest('.katex,mjx-container') || math;
-                        renderer.replaceWith(doc.createTextNode(` $${source}$ `));
+                        const matrix = canonicalSource(source);
+                        const renderer = math.closest('.katex,mjx-container,.MathJax') || math;
+                        renderer.replaceWith(doc.createTextNode(matrix === null ? ` $${source}$ ` : ` ${matrix} `));
                     }
                 }
+                const rawMath = node => {
+                    if (node.nodeType === 3) {
+                        node.textContent = (node.textContent || '').replace(/\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|\$\$[\s\S]*?\$\$|\$[^$\n]+\$/g,
+                            source => canonicalSource(source) ?? source);
+                    } else if (!node.matches?.('pre,code,.ace_editor,.CodeMirror,.monaco-editor')) {
+                        [...node.childNodes].forEach(rawMath);
+                    }
+                };
+                rawMath(clone);
             };
             const textOf = (element, preserveCode = false) => {
                 if (!element) return '';

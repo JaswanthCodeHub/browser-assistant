@@ -55,6 +55,53 @@ test('popup restores and saves the hosted backend without exposing its password 
     } finally {await browser.close();}
 });
 
+test('answer requests survive equivalent matrix rendering but reject a changed cell', {timeout: 30_000}, async () => {
+    const browser = await chromium.launch({headless: true,
+        executablePath: fs.existsSync('C:/Program Files/Google/Chrome/Application/chrome.exe')
+            ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : undefined});
+    const a=[[4,-1],[2,5]], b=[[1,2],[0,-3]], answers=[[[3,-3],[2,8]],[[5,1],[2,2]]];
+    const tex=rows=>'\\begin{bmatrix}'+rows.map(row=>row.join('&')).join('\\\\')+'\\end{bmatrix}';
+    const mml=rows=>'<mrow><mo>[</mo><mtable>'+rows.map(row=>'<mtr>'+row.map(n=>`<mtd><mn>${n}</mn></mtd>`).join('')+'</mtr>').join('')+'</mtable><mo>]</mo></mrow>';
+    const render=source=>`<mjx-container><mjx-math>duplicate display</mjx-math><mjx-assistive-mml><math>${source}</math></mjx-assistive-mml></mjx-container>`;
+    const html=(raw,changed)=>`<main><div id="exam-question-wrapper-id">If ${raw ? '\\(A='+tex(a)+',B='+tex(b)+'\\)'
+        : render('<mrow><mi>A</mi><mo>=</mo>'+mml(changed?[[4,1],[2,5]]:a)+'<mo>,</mo><mi>B</mi><mo>=</mo>'+mml(b)+'</mrow>')} Find A - B.</div>
+        ${answers.map(rows=>`<label><input type="radio" name="matrix">${raw?'\\['+tex(rows)+'\\]':render(mml(rows))}</label>`).join('')}<button>Submit</button></main>`;
+    try {
+        for (const changed of [false,true]) {
+            const page=await browser.newPage();
+            await page.setContent(html(true,false));
+            await page.addScriptTag({path:path.join(root,'extension/automation-policy.js')});
+            await page.addScriptTag({path:path.join(root,'extension/answer-requests.js')});
+            await page.evaluate(({replacement})=>{
+                globalThis.automation={running:true,runId:1};
+                globalThis.waitWhilePaused=async()=>true;
+                globalThis.getAuthorizedQuestion=()=>window.BrowserAssistantAutomationPolicy.getAdapter('semantic-mcq').getQuestion(document);
+                globalThis.updateAutomationUI=()=>{};
+                globalThis.qa={requests:0};
+                globalThis.apiRequest=async()=>{
+                    qa.requests++;
+                    document.body.innerHTML=replacement;
+                    return {ok:true,data:{answer_verified:true,answer_agreement:true,results:'[{"type":"mcq","answer":"Option A: [[3,-3],[2,8]]"}]'}};
+                };
+            },{replacement:html(false,changed)});
+            await page.addScriptTag({content:section('    function normalizeAutomationText(', '    function getAuthorizedQuestion(')
+                + section('    async function requestPracticeAnswer(', '    /**')});
+            const result=await page.evaluate(async()=>{
+                const question=getAuthorizedQuestion();
+                try {
+                    const response=await requestPracticeAnswer(question,1,'/solve',{url:location.href,text:question.text});
+                    return {ok:response?.ok,requests:qa.requests,selected:document.querySelectorAll('input:checked').length};
+                } catch(error) {return {error:error.message,requests:qa.requests,selected:document.querySelectorAll('input:checked').length};}
+            });
+            assert.equal(result.requests,1);
+            assert.equal(result.selected,0);
+            if(changed)assert.match(result.error,/Question changed/);else assert.equal(result.ok,true);
+            console.log(`Matrix render changed=${changed}: ${changed?'stale answer blocked':'same answer retained'}; selections=0; submissions=0`);
+            await page.close();
+        }
+    } finally {await browser.close();}
+});
+
 test('manual Vision preserves useful failure reasons and only displays independently confirmed recovery', {timeout: 60_000}, async () => {
     const browser = await chromium.launch({
         executablePath: process.env.ASSISTANT_TEST_CHROME || (fs.existsSync('C:/Program Files/Google/Chrome/Application/chrome.exe')

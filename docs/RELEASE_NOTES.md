@@ -1,3 +1,10 @@
+# Browser Assistant 2.9.62
+
+- Fix numeric matrix questions whose raw TeX/MathJax rendering changed the extracted question identity during an answer request. Read every matrix in an inline equation, retain labels and signs, remove duplicate renderer text and normalize equivalent TeX/MathML numeric layouts to the same row-separated representation.
+- Preserve the existing stale-answer check: changing a matrix value or option order still discards a pending answer. This change does not bypass question identity, verification or selection safeguards. Unsupported/symbolic structures are not guessed into numeric matrices.
+- Recognize complete numeric DOM matrices when independently binding TeX answers; use exact rational matrix values, not approximate decimal matching. Code-output contexts remain excluded from the new DOM-matrix recognition path.
+- Regression tests cover multi-matrix blocks, equivalent re-rendering, repeated extraction, changed cells/order and Text/Vision answer binding. Synthetic Chrome tests change the matrix rendering during a mocked answer request and verify both recovery and stale-answer rejection without any selection or submission.
+
 # Browser Assistant 2.9.61
 
 - Fix a false incomplete-code rejection for documented Python functions, including linear vector combinations whose copied docstring contains `c1*v1 + ... + ck*vk`. The validator previously rejected every occurrence of three dots or a Unicode ellipsis before independent review, even when the implementation was complete.

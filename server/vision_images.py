@@ -375,10 +375,9 @@ def matrix_cells(value):
 
 
 def numeric_matrix_key(value):
-    cells = matrix_cells(value)
-    if cells and all(len(row) == len(cells[0]) and all(
-            re.fullmatch(r'[+-]?(?:\d+(?:\.\d+)?|\.\d+)', cell, re.ASCII) for cell in row) for row in cells):
-        return json.dumps(cells, separators=(',', ':'))
+    rows = numeric_matrix(value)
+    if rows:
+        return json.dumps([[str(cell) for cell in row] for row in rows], separators=(',', ':'))
     return None
 
 
@@ -545,7 +544,17 @@ def normalize_checked_answer(value, *, matrix_math=False):
 
 
 def matrix_question(messages):
-    return any(MATRIX_SYNTAX.search(str(message.get('content', ''))) for message in messages[1:])
+    for message in messages[1:]:
+        text = str(message.get('content', ''))
+        if MATRIX_SYNTAX.search(text):
+            return True
+        if re.search(r'\b(?:code|program|pseudocode|print|stdout|output|function)\b', text, re.I):
+            continue
+        if re.search(r'\b(?:matrix|matrices|transpose)\b|\b[A-Z]\s*[=+−-]', text):
+            candidates = re.findall(r'\[\s*\[[^\[\]]+\](?:\s*,\s*\[[^\[\]]+\])*\s*\]', text)
+            if any(numeric_matrix(value) is not None for value in candidates):
+                return True
+    return False
 
 
 def _verification_payload(raw):
