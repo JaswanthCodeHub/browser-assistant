@@ -17,13 +17,13 @@ From the repository checkout on the feature branch, use Node.js 22.18+ and Power
 
 ```powershell
 Set-Location integrations/browser-assistant-mcp
-npm install --ignore-scripts
+npm ci --ignore-scripts
 npx playwright install chromium
 npm test
 npm run test:smoke
 ```
 
-The smoke test requires localhost port 8000 to be free. It temporarily starts a mock backend, performs an MCP handshake, checks a rejected credential, opens disposable Chromium, and verifies the mock result. It closes the mock server and browser after the test. It neither calls Render nor makes model requests. On Linux you may need installed Playwright Chromium system libraries and working browser sandbox support. The prototype pins direct dependencies. Generate and review the npm lockfile before promoting it to a release.
+The smoke test requires localhost port 8000 to be free. It temporarily starts a mock backend, performs an MCP handshake, checks a rejected credential, opens disposable Chromium, and verifies the mock result. It closes the mock server and browser after the test. It neither calls Render nor makes model requests. On Linux you may need installed Playwright Chromium system libraries and working browser sandbox support. If Chromium is unavailable, run `npm run test:smoke -- --backend-only` to test MCP discovery and mock HTTP authentication without testing the browser.
 
 ## 2. Connect to Codex on the host that will run it
 

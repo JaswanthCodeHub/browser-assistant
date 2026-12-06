@@ -5,6 +5,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { fixture } from './workflow.mjs';
 
+const backendOnly = process.argv.includes('--backend-only');
 const token = 'test-fixture-not-a-real-credential';
 let solves = 0;
 const backend = createServer(async (req, res) => {
@@ -59,6 +60,7 @@ try {
     assert.deepEqual((await client.listTools()).tools.map(t => t.name).sort(),
       ['analyze_practice_screenshot', 'backend_health', 'read_practice', 'verify_practice']);
     assert.equal((await call('backend_health')).data.version, 'mock');
+    if (backendOnly) return;
     assert.equal((await call('read_practice')).data.text, fixture.text);
     const r = await call('verify_practice');
     assert.equal(r.error, false);
@@ -67,5 +69,6 @@ try {
     assert.equal(r.data.submissions, 0);
     assert.equal(solves, 1);
   });
-  console.log('MCP handshake, authentication, Chromium observation, and mock backend verification passed.');
+  console.log(backendOnly ? 'MCP handshake, tool discovery, and mock backend authentication passed; browser skipped.' :
+    'MCP handshake, authentication, Chromium observation, and mock backend verification passed.');
 } finally { await new Promise(resolve => backend.close(resolve)); }
