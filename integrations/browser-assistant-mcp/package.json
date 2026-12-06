@@ -1,0 +1,19 @@
+{
+  "name": "browser-assistant-mcp-prototype",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test workflow.test.mjs",
+    "test:smoke": "node smoke.mjs",
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "playwright": "1.65.0",
+    "zod": "3.25.76"
+  }
+}
