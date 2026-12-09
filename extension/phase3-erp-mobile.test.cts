@@ -392,3 +392,141 @@ test('background routes ERP/Mobile traffic to opt-in HTTPS gateway while blockin
     assert.equal(blocked.ok, false);
     assert.equal(ssrfBg.fetches.length, 0);
 });
+
+test('erp-monitor accurately handles SIDUS List View, Grid View, Start vs Due columns, all 6 statuses, and ambiguous states', () => {
+    const {document, window} = parseHTML(`
+        <html><body><main>
+            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                <button type="button" class="group relative flex flex-col rounded-2xl border">
+                    <span>CS201</span><span>Data Structures</span><span>Total 5</span><span>Ongoing 2</span><span>1 due</span>
+                </button>
+            </div>
+            <table class="w-full text-sm border-collapse">
+                <thead>
+                    <tr><th>Assessment</th><th>Subject</th><th>Start</th><th>Due</th><th>Points</th><th>Status</th><th>Action</th></tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td><div><div><p>Lab Assignment 4</p><div><span>FILE UPLOAD</span></div></div></div></td>
+                        <td><p>Data Structures</p><span>CS201</span></td>
+                        <td><span>7 Dec 2026</span></td>
+                        <td><span>13 Dec 2026</span></td>
+                        <td>50</td>
+                        <td><span>Ongoing</span></td>
+                        <td><span>Submissions open 12 Dec 2026, 05:00 pm</span></td>
+                    </tr>
+                    <tr>
+                        <td><div><div><p>Quiz 2</p><div><span>QUIZ</span></div></div></div></td>
+                        <td><p>Linear Algebra</p><span>MA102</span></td>
+                        <td><span>1 Dec 2026</span></td>
+                        <td><span>5 Dec 2026</span></td>
+                        <td>20</td>
+                        <td><span>Not submitted</span></td>
+                        <td><span>Closed</span></td>
+                    </tr>
+                    <tr>
+                        <td><div><div><p>Reflective Essay 1</p><div><span>REFLECTIVE ESSAY</span></div></div></div></td>
+                        <td><p>AI Ethics</p><span>AI105</span></td>
+                        <td><span>1 Nov 2026</span></td>
+                        <td><span>10 Nov 2026</span></td>
+                        <td>25</td>
+                        <td><span>Result published</span></td>
+                        <td><span>View</span></td>
+                    </tr>
+                    <tr>
+                        <td><div><div><p>Future Mini Project</p><div><span>PROJECT</span></div></div></div></td>
+                        <td><p>Operating Systems</p><span>CS301</span></td>
+                        <td><span>14 Dec 2026</span></td>
+                        <td><span>-</span></td>
+                        <td>100</td>
+                        <td><span>Upcoming</span></td>
+                        <td><span>Opens 14 Dec 2026, 09:00 am</span></td>
+                    </tr>
+                    <tr>
+                        <td><div><div><p>Special Evaluation</p></div></div></td>
+                        <td><p>Seminar</p><span>CS499</span></td>
+                        <td><span>2 Dec 2026</span></td>
+                        <td><span>20 Dec 2026</span></td>
+                        <td>10</td>
+                        <td><span>Under Review</span></td>
+                        <td><span>Pending</span></td>
+                    </tr>
+                </tbody>
+            </table>
+        </main></body></html>
+    `);
+    const ctx = vm.createContext({chrome: {}, URL, window, document});
+    vm.runInContext(fs.readFileSync(`${__dirname}/erp-monitor.js`, 'utf8'), ctx);
+    const listItems = window.BrowserAssistantErpMonitor.extractErpSubmissionsFromDom(document, {
+        origin: 'https://www.sidus.net',
+        pathname: '/modules/assessments/assessments',
+        href: 'https://www.sidus.net/modules/assessments/assessments',
+    });
+    assert.equal(listItems.length, 5);
+    assert.equal(listItems[0].title, 'Lab Assignment 4');
+    assert.equal(listItems[0].subject, 'Data Structures (CS201)');
+    assert.equal(listItems[0].due_at, '13 Dec 2026');
+    assert.equal(listItems[0].status, 'Ongoing');
+
+    assert.equal(listItems[1].title, 'Quiz 2');
+    assert.equal(listItems[1].subject, 'Linear Algebra (MA102)');
+    assert.equal(listItems[1].due_at, '5 Dec 2026');
+    assert.equal(listItems[1].status, 'Not submitted');
+
+    assert.equal(listItems[2].title, 'Reflective Essay 1');
+    assert.equal(listItems[2].status, 'Result published');
+
+    // Missing due date ("-") with Start date + Opens action timestamp must yield null due_at (never Start or Opens!)
+    assert.equal(listItems[3].title, 'Future Mini Project');
+    assert.equal(listItems[3].due_at, null);
+    assert.equal(listItems[3].status, 'Upcoming');
+
+    // Unrecognized/ambiguous status preserved verbatim without guessing Pending/Submitted
+    assert.equal(listItems[4].status, 'Under Review');
+
+    // Now test SIDUS Grid View parity (must match exact title + subject + due_at for clean dedupe across Grid <-> List)
+    const gridDom = parseHTML(`
+        <html><body><main>
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+                <div class="group relative flex cursor-pointer flex-col rounded-2xl border border-gray-100 bg-white">
+                    <div class="flex flex-col gap-3 p-5">
+                        <div class="flex items-center gap-2"><span class="font-mono">CS201</span><span>FILE UPLOAD</span></div>
+                        <div class="flex items-start justify-between gap-3">
+                            <div><p>Data Structures</p><h3>Lab Assignment 4</h3></div>
+                            <div><span class="rounded-full">Ongoing</span></div>
+                        </div>
+                        <div><span>7 Dec 2026</span><span>Due 13 Dec 2026</span><span>50 pts</span></div>
+                        <span>Due in 4 days</span>
+                    </div>
+                </div>
+                <div class="group relative flex cursor-pointer flex-col rounded-2xl border border-gray-100 bg-white">
+                    <div class="flex flex-col gap-3 p-5">
+                        <div class="flex items-center gap-2"><span class="font-mono">CS301</span><span>LAB</span></div>
+                        <div class="flex items-start justify-between gap-3">
+                            <div><p>Operating Systems</p><h3>Kernel Thread Lab</h3></div>
+                            <div><span class="rounded-full">Missed</span></div>
+                        </div>
+                        <div><span>Opens 14 Dec 2026, 09:00 am</span></div>
+                    </div>
+                </div>
+            </div>
+        </main></body></html>
+    `);
+    const ctx2 = vm.createContext({chrome: {}, URL, window: gridDom.window, document: gridDom.document});
+    vm.runInContext(fs.readFileSync(`${__dirname}/erp-monitor.js`, 'utf8'), ctx2);
+    const gridItems = gridDom.window.BrowserAssistantErpMonitor.extractErpSubmissionsFromDom(gridDom.document, {
+        origin: 'https://www.sidus.net',
+        pathname: '/modules/assessments/assessments',
+        href: 'https://www.sidus.net/modules/assessments/assessments',
+    });
+    assert.equal(gridItems.length, 2);
+    assert.equal(gridItems[0].title, listItems[0].title);
+    assert.equal(gridItems[0].subject, listItems[0].subject);
+    assert.equal(gridItems[0].due_at, listItems[0].due_at);
+    assert.equal(gridItems[0].status, 'Ongoing');
+
+    assert.equal(gridItems[1].title, 'Kernel Thread Lab');
+    assert.equal(gridItems[1].subject, 'Operating Systems (CS301)');
+    assert.equal(gridItems[1].due_at, null);
+    assert.equal(gridItems[1].status, 'Missed');
+});

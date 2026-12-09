@@ -1,11 +1,12 @@
 """Automatic ERP submission & deadline discovery, cloud read-only fetcher, and reconciliation engine."""
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone, tzinfo
 import hashlib
 import ipaddress
 import os
 import re
 from typing import Any
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
@@ -13,31 +14,80 @@ from erp_store import ErpMonitorStore, strip_sensitive_url
 from local_security import env_flag, sanitize_transport_payload
 
 
-_SUBMITTED_RE = re.compile(r"\b(submitted|turned\s*in|completed|graded|done|verified)\b", re.I)
-_OVERDUE_RE = re.compile(r"\b(overdue|past\s*due|missed)\b", re.I)
-_DATE_FORMATS = (
+_NEGATIVE_SUBMITTED_RE = re.compile(
+    r"\b(?:not\s+(?:yet\s+)?submitted|unsubmitted|not\s+turned\s+in|incomplete|not\s+completed|not\s+graded|not\s+published|unpublished|no\s+submission|never\s+submitted|awaiting\s+submission|pending\s+submission|missing)\b",
+    re.I,
+)
+_SUBMITTED_RE = re.compile(r"\b(?:submitted|turned\s*in|completed|graded|done|verified|result\s+published|evaluated)\b", re.I)
+_OVERDUE_RE = re.compile(r"\b(?:overdue|past\s*due|missed|late|expired)\b", re.I)
+_ACTIVE_PENDING_RE = re.compile(r"\b(?:pending|ongoing|upcoming|open|active|in\s+progress|due(?:\s+soon)?|available)\b", re.I)
+_NON_DEADLINE_PREFIX_RE = re.compile(r"^(?:starts?|start\s*date|opens?|submissions?\s*open|due\s+in|in\s+\d+\s+(?:minute|hour|day|week)s?)\b", re.I)
+_DATE_ONLY_ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+_DATETIME_FORMATS = (
     "%Y-%m-%d %H:%M:%S",
     "%Y-%m-%d %H:%M",
     "%Y-%m-%d %I:%M %p",
-    "%Y-%m-%d",
+    "%d %b %Y %H:%M:%S",
     "%d %b %Y %H:%M",
     "%d %b %Y %I:%M %p",
-    "%d %b %Y",
+    "%d %B %Y %H:%M:%S",
     "%d %B %Y %H:%M",
     "%d %B %Y %I:%M %p",
-    "%d %B %Y",
     "%b %d, %Y %H:%M",
     "%b %d, %Y %I:%M %p",
-    "%b %d, %Y",
+    "%B %d, %Y %H:%M",
     "%B %d, %Y %I:%M %p",
-    "%B %d, %Y",
     "%d-%m-%Y %H:%M",
     "%d-%m-%Y %I:%M %p",
-    "%d-%m-%Y",
     "%d/%m/%Y %H:%M",
     "%d/%m/%Y %I:%M %p",
+)
+_DATE_ONLY_FORMATS = (
+    "%Y-%m-%d",
+    "%d %b %Y",
+    "%d %B %Y",
+    "%b %d, %Y",
+    "%B %d, %Y",
+    "%d-%m-%Y",
     "%d/%m/%Y",
 )
+
+
+def get_default_erp_timezone() -> tzinfo:
+    """Resolve the default ERP timezone (Asia/Kolkata) cleanly with Windows fallback."""
+    tz_name = (os.getenv("ERP_DEFAULT_TIMEZONE", "Asia/Kolkata") or "Asia/Kolkata").strip()
+    try:
+        return ZoneInfo(tz_name)
+    except ZoneInfoNotFoundError:
+        if tz_name in {"Asia/Kolkata", "Asia/Calcutta", "IST"}:
+            return timezone(timedelta(hours=5, minutes=30), name="IST")
+        if tz_name.upper() in {"UTC", "Z"}:
+            return timezone.utc
+        return timezone(timedelta(hours=5, minutes=30), name="IST")
+
+
+def is_date_only_iso(due_at: str | None) -> bool:
+    return bool(due_at and _DATE_ONLY_ISO_RE.fullmatch(due_at.strip()))
+
+
+def is_deadline_past(due_at: str | None, *, now: datetime | None = None) -> bool:
+    if not due_at:
+        return False
+    ist = get_default_erp_timezone()
+    current = (now or datetime.now(timezone.utc)).astimezone(ist)
+    if is_date_only_iso(due_at):
+        try:
+            return date.fromisoformat(due_at.strip()) < current.date()
+        except ValueError:
+            return False
+    try:
+        due_dt = datetime.fromisoformat(due_at)
+        if due_dt.tzinfo is None:
+            due_dt = due_dt.replace(tzinfo=ist)
+        return due_dt.astimezone(ist) < current
+    except ValueError:
+        return False
 
 
 def validate_safe_outbound_url(raw_url: str, *, allow_loopback: bool = False) -> str:
@@ -67,50 +117,66 @@ def validate_safe_outbound_url(raw_url: str, *, allow_loopback: bool = False) ->
     return parsed.geturl()
 
 
-def parse_deadline_iso(raw_deadline: str | None, *, default_tz: timezone = timezone.utc) -> str | None:
-    """Parse common ISO-8601 or human LMS/ERP date strings into normalized UTC ISO-8601."""
+def parse_deadline_iso(raw_deadline: str | None, *, default_tz: tzinfo | None = None) -> str | None:
+    """Parse ISO-8601 or human LMS/ERP deadlines in Asia/Kolkata without inventing missing times."""
     text = str(raw_deadline or "").strip()
-    if not text:
+    if not text or _NON_DEADLINE_PREFIX_RE.match(text):
         return None
-    text = re.sub(r"^(due|deadline|submit\s*by|closes?)\s*[:\-]?\s*", "", text, flags=re.I).strip()
+    if text.lower() in {"-", "--", "—", "n/a", "na", "tbd", "none", "null"}:
+        return None
+    text = re.sub(r"^(?:due(?:\s*date)?|deadline|submit\s*by|closes?)\s*[:\-]?\s*", "", text, flags=re.I).strip()
+    if not text or _NON_DEADLINE_PREFIX_RE.match(text):
+        return None
+
+    tz = default_tz or get_default_erp_timezone()
+    if is_date_only_iso(text):
+        try:
+            return date.fromisoformat(text).isoformat()
+        except ValueError:
+            return None
+
     iso_candidate = text[:-1] + "+00:00" if text.endswith("Z") else text
     try:
         dt = datetime.fromisoformat(iso_candidate)
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=default_tz)
-        return dt.astimezone(timezone.utc).isoformat()
+            dt = dt.replace(tzinfo=tz)
+        return dt.isoformat()
     except ValueError:
         pass
+
     cleaned = re.sub(r"\s+", " ", text.replace(",", ", ")).replace(" ,", ",").strip()
-    for fmt in _DATE_FORMATS:
-        try:
-            dt = datetime.strptime(cleaned, fmt)
-            if fmt in {"%Y-%m-%d", "%d %b %Y", "%b %d, %Y", "%d-%m-%Y", "%d/%m/%Y"}:
-                dt = dt.replace(hour=23, minute=59)
-            dt = dt.replace(tzinfo=default_tz)
-            return dt.astimezone(timezone.utc).isoformat()
-        except ValueError:
-            continue
+    cleaned_no_year_comma = re.sub(r"(\d{4})\s*,\s*", r"\1 ", cleaned)
+    for fmt in _DATETIME_FORMATS:
+        for cand in (cleaned_no_year_comma, cleaned):
+            try:
+                dt = datetime.strptime(cand, fmt)
+                return dt.replace(tzinfo=tz).isoformat()
+            except ValueError:
+                continue
+    for fmt in _DATE_ONLY_FORMATS:
+        for cand in (cleaned_no_year_comma, cleaned):
+            try:
+                dt = datetime.strptime(cand, fmt)
+                return dt.date().isoformat()
+            except ValueError:
+                continue
     return None
 
 
 def normalize_submission_status(raw_status: str | None, due_at: str | None, *, now: datetime | None = None) -> str:
     text = str(raw_status or "").strip()
-    if _SUBMITTED_RE.search(text):
-        return "SUBMITTED"
-    current = now or datetime.now(timezone.utc)
-    if due_at:
-        try:
-            due_dt = datetime.fromisoformat(due_at)
-            if due_dt.tzinfo is None:
-                due_dt = due_dt.replace(tzinfo=timezone.utc)
-            if due_dt < current:
-                return "OVERDUE"
-        except ValueError:
-            pass
+    if not text:
+        return "UNKNOWN"
+    past = is_deadline_past(due_at, now=now)
+    if _NEGATIVE_SUBMITTED_RE.search(text):
+        return "OVERDUE" if (_OVERDUE_RE.search(text) or past) else "PENDING"
     if _OVERDUE_RE.search(text):
         return "OVERDUE"
-    return "PENDING"
+    if _SUBMITTED_RE.search(text):
+        return "SUBMITTED"
+    if _ACTIVE_PENDING_RE.search(text):
+        return "OVERDUE" if past else "PENDING"
+    return "UNKNOWN"
 
 
 def normalize_submission_record(
@@ -135,7 +201,8 @@ def normalize_submission_record(
     else:
         sig = f"{origin}|{subject.lower()}|{title.lower()}"
         assignment_key = hashlib.sha256(sig.encode("utf-8")).hexdigest()[:24]
-    status = normalize_submission_status(str(safe.get("status") or safe.get("state") or ""), due_at, now=now)
+    raw_status = str(safe.get("status") or safe.get("state") or "").strip()
+    status = normalize_submission_status(raw_status, due_at, now=now)
     return {
         "origin": origin,
         "page_url": clean_url,
@@ -147,6 +214,10 @@ def normalize_submission_record(
         "status": status,
         "details": {
             "source_kind": str(safe.get("source_kind") or "auto"),
+            "raw_status": raw_status[:80],
+            "status_known": status != "UNKNOWN",
+            "due_time_known": bool(due_at and not is_date_only_iso(due_at)),
+            "timezone": "Asia/Kolkata",
         },
     }
 
@@ -159,12 +230,36 @@ def _schedule_lead_reminders(
     now: datetime,
 ) -> int:
     due_at = submission.get("due_at")
-    if not due_at or submission["status"] == "SUBMITTED":
+    if not due_at or submission["status"] in {"SUBMITTED", "UNKNOWN"}:
         return 0
+    ist = get_default_erp_timezone()
+    if is_date_only_iso(due_at):
+        try:
+            due_day = date.fromisoformat(due_at)
+        except ValueError:
+            return 0
+        if due_day < now.astimezone(ist).date():
+            return 0
+        day_before_morning = datetime(due_day.year, due_day.month, due_day.day, 9, 0, tzinfo=ist) - timedelta(days=1)
+        effective_sched = day_before_morning if day_before_morning > now else now
+        initial_status = "PENDING_DELIVERY" if effective_sched <= now else "SCHEDULED"
+        created = store.queue_notification(
+            notif_type="REMINDER_DATE",
+            title=f"Due on {due_day.isoformat()}: {submission['title']}",
+            body=f"{submission['subject']} due on {due_day.isoformat()} (cutoff time not specified on portal).",
+            scheduled_for=effective_sched,
+            submission_id=submission["id"],
+            due_at=due_day.isoformat(),
+            dedupe_key=f"rem:{submission['id']}:{due_day.isoformat()}:date",
+            status=initial_status,
+            now=now,
+        )
+        return 1 if created else 0
+
     try:
         due_dt = datetime.fromisoformat(due_at)
         if due_dt.tzinfo is None:
-            due_dt = due_dt.replace(tzinfo=timezone.utc)
+            due_dt = due_dt.replace(tzinfo=ist)
     except ValueError:
         return 0
     scheduled = 0
@@ -236,7 +331,7 @@ def reconcile_submissions(
         if prev is None:
             if saved["status"] == "SUBMITTED":
                 completed_count += 1
-            else:
+            elif saved["status"] in {"PENDING", "OVERDUE"}:
                 new_count += 1
                 if prefs["notify_new_assignments"]:
                     due_label = saved["due_at"] or saved["raw_deadline_text"] or "No deadline detected"
@@ -253,13 +348,16 @@ def reconcile_submissions(
                 _schedule_lead_reminders(store, saved, lead_hours=lead_hours, now=ts)
             continue
 
-        # Existing assignment updated: check completion vs deadline change
+        # Existing assignment updated: check completion vs ambiguous vs deadline change
         if saved["status"] == "SUBMITTED":
             if prev["status"] != "SUBMITTED":
                 completed_count += 1
             cancelled_reminders += store.cancel_reminders_for_submission(
                 saved["id"], reason="Verified submission completed"
             )
+            continue
+
+        if saved["status"] == "UNKNOWN":
             continue
 
         if prev["due_at"] != saved["due_at"] and saved["due_at"] is not None:

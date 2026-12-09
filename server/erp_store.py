@@ -264,7 +264,7 @@ class ErpMonitorStore:
                     subject TEXT NOT NULL DEFAULT '',
                     due_at TEXT,
                     raw_deadline_text TEXT NOT NULL DEFAULT '',
-                    status TEXT NOT NULL CHECK(status IN ('PENDING', 'SUBMITTED', 'OVERDUE')),
+                    status TEXT NOT NULL CHECK(status IN ('PENDING', 'SUBMITTED', 'OVERDUE', 'UNKNOWN')),
                     source TEXT NOT NULL,
                     page_url TEXT NOT NULL,
                     details_json TEXT NOT NULL DEFAULT '{}',
@@ -296,6 +296,74 @@ class ErpMonitorStore:
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_erp_notif_status ON erp_notifications(status, scheduled_for)"
                 )
+                sub_sql_row = conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name='erp_submissions'"
+                ).fetchone()
+                sub_sql = str(sub_sql_row[0] or "") if sub_sql_row else ""
+                if sub_sql and "'UNKNOWN'" not in sub_sql:
+                    conn.execute(
+                        """CREATE TABLE erp_submissions_v2 (
+                        id TEXT PRIMARY KEY,
+                        origin TEXT NOT NULL,
+                        assignment_key TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        subject TEXT NOT NULL DEFAULT '',
+                        due_at TEXT,
+                        raw_deadline_text TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL CHECK(status IN ('PENDING', 'SUBMITTED', 'OVERDUE', 'UNKNOWN')),
+                        source TEXT NOT NULL,
+                        page_url TEXT NOT NULL,
+                        details_json TEXT NOT NULL DEFAULT '{}',
+                        first_seen_at TEXT NOT NULL,
+                        last_seen_at TEXT NOT NULL,
+                        completed_at TEXT,
+                        updated_at TEXT NOT NULL,
+                        UNIQUE(origin, assignment_key)
+                    )"""
+                    )
+                    conn.execute(
+                        """INSERT INTO erp_submissions_v2
+                        (id, origin, assignment_key, title, subject, due_at, raw_deadline_text,
+                         status, source, page_url, details_json, first_seen_at, last_seen_at, completed_at, updated_at)
+                        SELECT id, origin, assignment_key, title, subject, due_at, raw_deadline_text,
+                               status, source, page_url, details_json, first_seen_at, last_seen_at, completed_at, updated_at
+                        FROM erp_submissions"""
+                    )
+                    conn.execute("DROP TABLE IF EXISTS erp_notifications_tmp")
+                    conn.execute("CREATE TABLE erp_notifications_tmp AS SELECT * FROM erp_notifications")
+                    conn.execute("DROP TABLE erp_notifications")
+                    conn.execute("DROP TABLE erp_submissions")
+                    conn.execute("ALTER TABLE erp_submissions_v2 RENAME TO erp_submissions")
+                    conn.execute(
+                        """CREATE TABLE erp_notifications (
+                        id TEXT PRIMARY KEY,
+                        dedupe_key TEXT UNIQUE,
+                        submission_id TEXT,
+                        notif_type TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        body TEXT NOT NULL,
+                        due_at TEXT,
+                        status TEXT NOT NULL CHECK(status IN ('SCHEDULED', 'PENDING_DELIVERY', 'DELIVERED', 'CANCELLED', 'FAILED')),
+                        channel TEXT NOT NULL DEFAULT 'all',
+                        scheduled_for TEXT NOT NULL,
+                        delivered_at TEXT,
+                        delivery_detail TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL,
+                        FOREIGN KEY(submission_id) REFERENCES erp_submissions(id) ON DELETE CASCADE
+                    )"""
+                    )
+                    conn.execute(
+                        """INSERT INTO erp_notifications
+                        (id, dedupe_key, submission_id, notif_type, title, body, due_at, status,
+                         channel, scheduled_for, delivered_at, delivery_detail, created_at)
+                        SELECT id, dedupe_key, submission_id, notif_type, title, body, due_at, status,
+                               channel, scheduled_for, delivered_at, delivery_detail, created_at
+                        FROM erp_notifications_tmp"""
+                    )
+                    conn.execute("DROP TABLE erp_notifications_tmp")
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_erp_notif_status ON erp_notifications(status, scheduled_for)"
+                    )
                 conn.execute(
                     """CREATE TABLE IF NOT EXISTS mobile_pairing_sessions (
                     id TEXT PRIMARY KEY,
@@ -711,7 +779,7 @@ class ErpMonitorStore:
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT * FROM erp_submissions ORDER BY CASE status WHEN 'OVERDUE' THEN 0 WHEN 'PENDING' THEN 1 ELSE 2 END, COALESCE(due_at, '9999') ASC LIMIT ?",
+                    "SELECT * FROM erp_submissions ORDER BY CASE status WHEN 'OVERDUE' THEN 0 WHEN 'PENDING' THEN 1 WHEN 'UNKNOWN' THEN 2 ELSE 3 END, COALESCE(due_at, '9999') ASC LIMIT ?",
                     (bounded,),
                 ).fetchall()
         return [self._submission_row_to_dict(r) for r in rows]

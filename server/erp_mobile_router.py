@@ -374,6 +374,7 @@ def create_erp_router(store_provider=None) -> APIRouter:
                 "pending": sum(1 for s in subs if s["status"] == "PENDING"),
                 "overdue": sum(1 for s in subs if s["status"] == "OVERDUE"),
                 "submitted": sum(1 for s in subs if s["status"] == "SUBMITTED"),
+                "unknown": sum(1 for s in subs if s["status"] == "UNKNOWN"),
                 "scheduled_reminders": sum(
                     1
                     for n in notifs
@@ -387,7 +388,7 @@ def create_erp_router(store_provider=None) -> APIRouter:
 
     @router.get("/submissions")
     def erp_submissions(
-        status: Literal["PENDING", "SUBMITTED", "OVERDUE"] | None = Query(default=None),
+        status: Literal["PENDING", "SUBMITTED", "OVERDUE", "UNKNOWN"] | None = Query(default=None),
         limit: int = Query(default=100, ge=1, le=500),
         store: ErpMonitorStore = Depends(get_store),
     ):

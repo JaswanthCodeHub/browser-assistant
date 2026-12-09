@@ -156,7 +156,11 @@ class Phase3ErpAndMobileTests(unittest.TestCase):
             validate_safe_outbound_url("https://ntfy.sh/browser-assistant-test-topic", allow_loopback=False),
             "https://ntfy.sh/browser-assistant-test-topic",
         )
-        self.assertEqual(parse_deadline_iso("12 Dec 2026 18:30"), "2026-12-12T18:30:00+00:00")
+        self.assertEqual(parse_deadline_iso("12 Dec 2026 18:30"), "2026-12-12T18:30:00+05:30")
+        self.assertEqual(parse_deadline_iso("12 Dec 2026, 05:00 pm"), "2026-12-12T17:00:00+05:30")
+        self.assertEqual(parse_deadline_iso("Due 13 Dec 2026"), "2026-12-13")
+        self.assertIsNone(parse_deadline_iso("Start 7 Dec 2026"))
+        self.assertIsNone(parse_deadline_iso("Submissions open 12 Dec 2026, 05:00 pm"))
 
     def test_router_pairing_pwa_test_push_preferences_disconnect_and_scheduler(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -840,6 +844,154 @@ class Phase3ErpAndMobileTests(unittest.TestCase):
             self.assertNotIn("super-secret-libsql-jwt-999", winners[0]["cloud_error"])
             self.assertNotIn("gsk_", winners[0]["cloud_error"])
             self.assertEqual(len(sent_titles), 2)  # 1 scheduled reminder + 1 daily summary for 09:05 UTC, each once!
+
+    def test_sidus_status_classification_kolkata_deadlines_spa_dedupe_and_legacy_db_migration(self):
+        import sqlite3
+        from erp_extractor import get_default_erp_timezone, normalize_submission_status
+
+        ist = get_default_erp_timezone()
+        now_ist = datetime(2026, 12, 13, 14, 0, tzinfo=ist)
+
+        # Negative and ambiguous statuses must NEVER become SUBMITTED
+        self.assertEqual(normalize_submission_status("Not submitted", "2026-12-20", now=now_ist), "PENDING")
+        self.assertEqual(normalize_submission_status("Not submitted", "2026-12-10", now=now_ist), "OVERDUE")
+        self.assertEqual(normalize_submission_status("Result not published", "2026-12-20", now=now_ist), "PENDING")
+        self.assertEqual(normalize_submission_status("Unpublished", "2026-12-20", now=now_ist), "PENDING")
+        self.assertEqual(normalize_submission_status("Ongoing", "2026-12-13", now=now_ist), "PENDING")
+        self.assertEqual(normalize_submission_status("Upcoming", "2026-12-18", now=now_ist), "PENDING")
+        self.assertEqual(normalize_submission_status("Missed", "2026-12-10", now=now_ist), "OVERDUE")
+        self.assertEqual(normalize_submission_status("Submitted", "2026-12-10", now=now_ist), "SUBMITTED")
+        self.assertEqual(normalize_submission_status("Result published", "2026-12-10", now=now_ist), "SUBMITTED")
+
+        # Unknown / ambiguous statuses preserved without guessing
+        self.assertEqual(normalize_submission_status("Under Review", "2026-12-20", now=now_ist), "UNKNOWN")
+        self.assertEqual(normalize_submission_status("", "2026-12-20", now=now_ist), "UNKNOWN")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Verify safe idempotent migration from legacy 3-status CHECK schema without dropping rows or notifications
+            db_path = Path(tmp) / "legacy_upgrade.db"
+            conn = sqlite3.connect(db_path)
+            conn.executescript(
+                """
+                CREATE TABLE erp_submissions (
+                    id TEXT PRIMARY KEY,
+                    origin TEXT NOT NULL,
+                    assignment_key TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    subject TEXT NOT NULL DEFAULT '',
+                    due_at TEXT,
+                    raw_deadline_text TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL CHECK(status IN ('PENDING', 'SUBMITTED', 'OVERDUE')),
+                    source TEXT NOT NULL,
+                    page_url TEXT NOT NULL,
+                    details_json TEXT NOT NULL DEFAULT '{}',
+                    first_seen_at TEXT NOT NULL,
+                    last_seen_at TEXT NOT NULL,
+                    completed_at TEXT,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(origin, assignment_key)
+                );
+                CREATE TABLE erp_notifications (
+                    id TEXT PRIMARY KEY,
+                    dedupe_key TEXT UNIQUE,
+                    submission_id TEXT,
+                    notif_type TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    due_at TEXT,
+                    status TEXT NOT NULL CHECK(status IN ('SCHEDULED', 'PENDING_DELIVERY', 'DELIVERED', 'CANCELLED', 'FAILED')),
+                    channel TEXT NOT NULL DEFAULT 'all',
+                    scheduled_for TEXT NOT NULL,
+                    delivered_at TEXT,
+                    delivery_detail TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(submission_id) REFERENCES erp_submissions(id) ON DELETE CASCADE
+                );
+                INSERT INTO erp_submissions VALUES (
+                    'sub1', 'https://www.sidus.net', 'k1', 'Existing Task', 'CS101',
+                    '2026-12-20T17:00:00+05:30', '20 Dec 2026 05:00 pm', 'PENDING',
+                    'local_browser', 'https://www.sidus.net/modules/assessments/assessments', '{}',
+                    '2026-12-09T00:00:00+00:00', '2026-12-09T00:00:00+00:00', NULL, '2026-12-09T00:00:00+00:00'
+                );
+                INSERT INTO erp_notifications VALUES (
+                    'notif1', 'rem:sub1:24', 'sub1', 'REMINDER_24H', 'Reminder', 'Body',
+                    '2026-12-20T17:00:00+05:30', 'SCHEDULED', 'all', '2026-12-19T11:30:00+00:00',
+                    NULL, '', '2026-12-09T00:00:00+00:00'
+                );
+                """
+            )
+            conn.close()
+
+            store = ErpMonitorStore(db_path=db_path)
+            # Pre-existing submission & linked notification survive migration intact
+            existing = store.get_submission_by_key("https://www.sidus.net", "k1")
+            self.assertIsNotNone(existing)
+            self.assertEqual(len(store.list_notifications(limit=10)), 1)
+
+            # Date-only deadline keeps date-only ISO without inventing time + UNKNOWN status saves safely
+            res = reconcile_submissions(
+                store,
+                origin_url="https://www.sidus.net/modules/assessments/assessments",
+                candidates=[
+                    {
+                        "title": "Lab Assignment 4",
+                        "subject": "Data Structures (CS201)",
+                        "due_at": "16 Dec 2026",
+                        "status": "Ongoing",
+                        "url": "https://www.sidus.net/modules/assessments/assessments",
+                    },
+                    {
+                        "title": "Special Evaluation",
+                        "subject": "Seminar (CS499)",
+                        "due_at": "20 Dec 2026",
+                        "status": "Under Review",
+                        "url": "https://www.sidus.net/modules/assessments/assessments",
+                    },
+                ],
+                source="local_browser",
+                now=now_ist,
+            )
+            self.assertEqual(res["new_count"], 1)
+            self.assertEqual(res["completed_count"], 0)
+            subs = {s["title"]: s for s in store.list_submissions(limit=20)}
+            self.assertEqual(subs["Lab Assignment 4"]["due_at"], "2026-12-16")
+            self.assertFalse(subs["Lab Assignment 4"]["details"]["due_time_known"])
+            self.assertEqual(subs["Lab Assignment 4"]["details"]["timezone"], "Asia/Kolkata")
+            self.assertEqual(subs["Special Evaluation"]["status"], "UNKNOWN")
+            self.assertEqual(subs["Special Evaluation"]["details"]["raw_status"], "Under Review")
+
+            # SPA navigation to another course on same URL preserves Course 1 without dropping it
+            res_course2 = reconcile_submissions(
+                store,
+                origin_url="https://www.sidus.net/modules/assessments/assessments",
+                candidates=[
+                    {
+                        "title": "Matrix Quiz 1",
+                        "subject": "Linear Algebra (MA102)",
+                        "due_at": "15 Dec 2026, 05:00 pm",
+                        "status": "Not submitted",
+                        "url": "https://www.sidus.net/modules/assessments/assessments",
+                    }
+                ],
+                source="local_browser",
+                now=now_ist + timedelta(minutes=2),
+            )
+            self.assertEqual(res_course2["new_count"], 1)
+            subs_after = {s["title"]: s for s in store.list_submissions(limit=20)}
+            self.assertIn("Lab Assignment 4", subs_after)
+            self.assertEqual(subs_after["Matrix Quiz 1"]["due_at"], "2026-12-15T17:00:00+05:30")
+            self.assertTrue(subs_after["Matrix Quiz 1"]["details"]["due_time_known"])
+            self.assertEqual(subs_after["Matrix Quiz 1"]["status"], "PENDING")
+
+            # Reminders for date-only deadline never invent hourly 6h/1h cutoffs; use honest REMINDER_DATE
+            rem_types = [
+                n["notif_type"]
+                for n in store.list_notifications(limit=50)
+                if n["submission_id"] == subs["Lab Assignment 4"]["id"]
+            ]
+            self.assertIn("REMINDER_DATE", rem_types)
+            self.assertNotIn("REMINDER_6H", rem_types)
+            self.assertNotIn("REMINDER_1H", rem_types)
 
 
 if __name__ == "__main__":

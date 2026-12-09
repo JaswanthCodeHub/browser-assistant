@@ -1,12 +1,19 @@
 """Free-infrastructure mobile push dispatcher, daily pending summaries, and cloud reminder scheduler."""
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import json
 import os
 from typing import Any, Callable
 
 import httpx
 
-from erp_extractor import fetch_readonly_cloud_erp, reconcile_submissions, validate_safe_outbound_url
+from erp_extractor import (
+    fetch_readonly_cloud_erp,
+    get_default_erp_timezone,
+    is_date_only_iso,
+    is_deadline_past,
+    reconcile_submissions,
+    validate_safe_outbound_url,
+)
 from erp_store import ErpMonitorStore
 from local_security import configured_secrets, env_flag, redact
 from web_push_crypto import encrypt_web_push_payload, load_or_create_vapid_keys, sign_vapid_jwt
@@ -14,30 +21,46 @@ from web_push_crypto import encrypt_web_push_payload, load_or_create_vapid_keys,
 
 def build_daily_summary(store: ErpMonitorStore, *, now: datetime | None = None) -> dict[str, Any]:
     ts = now or datetime.now(timezone.utc)
+    ist = get_default_erp_timezone()
+    ts_ist = ts.astimezone(ist)
     all_items = store.list_submissions(limit=300)
     pending: list[dict[str, Any]] = []
     overdue: list[dict[str, Any]] = []
     submitted: list[dict[str, Any]] = []
+    unknown: list[dict[str, Any]] = []
     due_24h: list[dict[str, Any]] = []
 
     for item in all_items:
         if item["status"] == "SUBMITTED":
             submitted.append(item)
             continue
+        if item["status"] == "UNKNOWN":
+            unknown.append(item)
+            continue
         due_at = item.get("due_at")
         is_overdue = item["status"] == "OVERDUE"
         if due_at:
-            try:
-                due_dt = datetime.fromisoformat(due_at)
-                if due_dt.tzinfo is None:
-                    due_dt = due_dt.replace(tzinfo=timezone.utc)
-                delta = (due_dt - ts).total_seconds()
-                if delta < 0:
-                    is_overdue = True
-                elif delta <= 86400:
-                    due_24h.append(item)
-            except ValueError:
-                pass
+            if is_date_only_iso(due_at):
+                try:
+                    due_day = date.fromisoformat(due_at)
+                    if due_day < ts_ist.date():
+                        is_overdue = True
+                    elif (due_day - ts_ist.date()).days <= 1:
+                        due_24h.append(item)
+                except ValueError:
+                    pass
+            else:
+                try:
+                    due_dt = datetime.fromisoformat(due_at)
+                    if due_dt.tzinfo is None:
+                        due_dt = due_dt.replace(tzinfo=ist)
+                    delta = (due_dt - ts).total_seconds()
+                    if delta < 0:
+                        is_overdue = True
+                    elif delta <= 86400:
+                        due_24h.append(item)
+                except ValueError:
+                    pass
         if is_overdue:
             overdue.append(item)
         else:
@@ -49,6 +72,7 @@ def build_daily_summary(store: ErpMonitorStore, *, now: datetime | None = None) 
     ]
     summary_text = (
         f"Pending: {len(pending)} · Overdue: {len(overdue)} · Due <24h: {len(due_24h)} · Completed: {len(submitted)}"
+        + (f" · Unknown: {len(unknown)}" if unknown else "")
         + ("\n" + "\n".join(top_lines) if top_lines else "\nNo pending submissions.")
     )
     return {
@@ -57,6 +81,7 @@ def build_daily_summary(store: ErpMonitorStore, *, now: datetime | None = None) 
         "overdue_count": len(overdue),
         "due_24h_count": len(due_24h),
         "completed_count": len(submitted),
+        "unknown_count": len(unknown),
         "pending_items": (overdue + pending)[:20],
         "summary_text": summary_text,
     }
@@ -252,31 +277,23 @@ async def run_scheduler_tick(
                     now=ts,
                 )
 
-        # Mark overdue unsubmitted assignments cleanly
+        # Mark overdue unsubmitted assignments cleanly (respecting Asia/Kolkata date-only deadlines)
         for sub in store.list_submissions(status_filter="PENDING", limit=500):
             due_at = sub.get("due_at")
-            if not due_at:
-                continue
-            try:
-                due_dt = datetime.fromisoformat(due_at)
-                if due_dt.tzinfo is None:
-                    due_dt = due_dt.replace(tzinfo=timezone.utc)
-                if due_dt < ts:
-                    store.upsert_submission(
-                        origin=sub["origin"],
-                        assignment_key=sub["assignment_key"],
-                        title=sub["title"],
-                        subject=sub["subject"],
-                        due_at=sub["due_at"],
-                        raw_deadline_text=sub["raw_deadline_text"],
-                        status="OVERDUE",
-                        source=sub["source"],
-                        page_url=sub["page_url"],
-                        details=sub["details"],
-                        now=ts,
-                    )
-            except ValueError:
-                pass
+            if is_deadline_past(due_at, now=ts):
+                store.upsert_submission(
+                    origin=sub["origin"],
+                    assignment_key=sub["assignment_key"],
+                    title=sub["title"],
+                    subject=sub["subject"],
+                    due_at=sub["due_at"],
+                    raw_deadline_text=sub["raw_deadline_text"],
+                    status="OVERDUE",
+                    source=sub["source"],
+                    page_url=sub["page_url"],
+                    details=sub["details"],
+                    now=ts,
+                )
 
         promoted = store.promote_due_scheduled(now=ts)
         prefs = store.get_preferences()
