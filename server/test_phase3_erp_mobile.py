@@ -993,6 +993,30 @@ class Phase3ErpAndMobileTests(unittest.TestCase):
             self.assertNotIn("REMINDER_6H", rem_types)
             self.assertNotIn("REMINDER_1H", rem_types)
 
+            # Resolving UNKNOWN -> PENDING with unchanged due date MUST schedule reminders cleanly
+            res_resolved = reconcile_submissions(
+                store,
+                origin_url="https://www.sidus.net/modules/assessments/assessments",
+                candidates=[
+                    {
+                        "title": "Special Evaluation",
+                        "subject": "Seminar (CS499)",
+                        "due_at": "20 Dec 2026",
+                        "status": "Not submitted",
+                        "url": "https://www.sidus.net/modules/assessments/assessments",
+                    }
+                ],
+                source="local_browser",
+                now=now_ist + timedelta(minutes=5),
+            )
+            self.assertEqual(res_resolved["new_count"], 1)
+            resolved_rems = [
+                n["notif_type"]
+                for n in store.list_notifications(limit=50)
+                if n["submission_id"] == subs["Special Evaluation"]["id"]
+            ]
+            self.assertIn("REMINDER_DATE", resolved_rems)
+
 
 if __name__ == "__main__":
     unittest.main()

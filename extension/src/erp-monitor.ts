@@ -17,7 +17,7 @@
     const DATE_HINT_RE = new RegExp(`\\b${DATE_PATTERN_SRC}\\b`, 'i');
     const DUE_PREFIXED_DATE_RE = new RegExp(`(?:^|\\b)(?:due(?:\\s*date)?|deadline|submit\\s*by|closes?)[:\\s-]+${DATE_PATTERN_SRC}`, 'i');
     const NON_DEADLINE_PREFIX_RE = /^(?:starts?|start\s*date|opens?|submissions?\s+open|due\s+in\b|in\s+\d+\s+(?:minute|hour|day|week)s?)/i;
-    const TYPE_PILL_RE = /^(?:file\s+upload|quiz|reflective\s+journal|reflective\s+essay|simple\s+assessment|assignment|lab|project|exam|test)$/i;
+    const TYPE_PILL_RE = /^(?:(?:file\s+upload|quiz|reflective\s+journal|reflective\s+essay|simple\s+assessment|assignment|lab|project|exam|test)(?:\s+\d+)?|\d+)$/i;
     const COURSE_CODE_RE = /^[A-Z]{1,6}[- ]?\d{2,4}[A-Z0-9-]*$/;
 
     let observer: MutationObserver | null = null;
@@ -64,7 +64,12 @@
         const explicit = container.querySelector('[data-erp-title],.assignment-title,a,h2,h3,h4');
         if (explicit) {
             const txt = extractText(explicit);
-            if (txt && !TYPE_PILL_RE.test(txt)) return txt;
+            if (txt && !(explicit.tagName === 'SPAN' && TYPE_PILL_RE.test(txt))) return txt;
+        }
+        const primaryPara = container.querySelector('p');
+        if (primaryPara) {
+            const pTxt = extractText(primaryPara);
+            if (pTxt) return pTxt;
         }
         const parts = extractLeafParts(container).filter(p => !TYPE_PILL_RE.test(p));
         return parts[0] || extractText(container);
@@ -175,12 +180,14 @@
         return '';
     }
 
-    function inferAssignmentId(el: Element, linkHref: string): string | undefined {
+    function inferAssignmentId(el: Element, rawAnchorHref: string): string | undefined {
         const attrId = el.getAttribute('data-assignment-id') || el.getAttribute('data-erp-submission');
         if (attrId) return attrId;
-        if (linkHref) {
-            const m = /\/(?:assessments|reflective-journal|assign)\/([a-zA-Z0-9_-]{6,64})(?:\/|$)/.exec(linkHref);
-            if (m) return m[1];
+        if (rawAnchorHref) {
+            const m = /\/(?:assessments|reflective-journal|assign)\/([a-zA-Z0-9_-]{6,64})(?:\/|$)/.exec(rawAnchorHref);
+            if (m && !/^(?:assessments|submissions|gradebook|dashboard|overview)$/i.test(m[1])) {
+                return m[1];
+            }
         }
         return undefined;
     }
@@ -210,10 +217,10 @@
             if (/^(assignment|title|subject|deadline|due|status|assessment|start|points|action)$/i.test(cleanTitle) && el.tagName === 'TR') {
                 return false;
             }
-            const linkEl = el.querySelector('a[href]') as HTMLAnchorElement | null;
+            const linkEl = el.querySelector('a[href*="/modules/"], a[href*="/assign"]') as HTMLAnchorElement | null || el.querySelector('a[href]') as HTMLAnchorElement | null;
             const rawHref = linkEl?.getAttribute('href') || linkEl?.href || '';
             const itemUrl = rawHref ? stripUrl(rawHref, baseHref) : cleanPageUrl;
-            const assignmentId = inferAssignmentId(el, rawHref || itemUrl);
+            const assignmentId = inferAssignmentId(el, rawHref);
             const dedupe = `${assignmentId || ''}|${cleanSubject.toLowerCase()}|${cleanTitle.toLowerCase()}`;
             if (seen.has(dedupe)) return false;
             seen.add(dedupe);

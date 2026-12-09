@@ -483,6 +483,35 @@ test('erp-monitor accurately handles SIDUS List View, Grid View, Start vs Due co
 
     // Unrecognized/ambiguous status preserved verbatim without guessing Pending/Submitted
     assert.equal(listItems[4].status, 'Under Review');
+    assert.equal(listItems[4].assignment_id, undefined);
+
+    // Title equal to a type pill label (e.g., "Reflective Essay" with REFLECTIVE ESSAY pill) must never concatenate
+    const essayDom = parseHTML(`
+        <html><body><main>
+            <table><thead><tr><th>Assessment</th><th>Subject</th><th>Start</th><th>Due</th><th>Points</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>
+                <tr>
+                    <td><p>Reflective Essay</p><div><span>REFLECTIVE ESSAY</span></div></td>
+                    <td><p>Backend Development Fundamentals</p><span>CS210</span></td>
+                    <td><span>28 Dec 2026</span></td>
+                    <td><span>3 Jan 2027</span></td>
+                    <td>50</td>
+                    <td><span>Upcoming</span></td>
+                    <td><span></span></td>
+                </tr>
+            </tbody></table>
+        </main></body></html>
+    `);
+    const essayCtx = vm.createContext({chrome: {}, URL, window: essayDom.window, document: essayDom.document});
+    vm.runInContext(fs.readFileSync(`${__dirname}/erp-monitor.js`, 'utf8'), essayCtx);
+    const essayItems = essayDom.window.BrowserAssistantErpMonitor.extractErpSubmissionsFromDom(essayDom.document, {
+        origin: 'https://www.sidus.net',
+        pathname: '/modules/assessments/assessments',
+        href: 'https://www.sidus.net/modules/assessments/assessments',
+    });
+    assert.equal(essayItems.length, 1);
+    assert.equal(essayItems[0].title, 'Reflective Essay');
+    assert.equal(essayItems[0].assignment_id, undefined);
 
     // Now test SIDUS Grid View parity (must match exact title + subject + due_at for clean dedupe across Grid <-> List)
     const gridDom = parseHTML(`

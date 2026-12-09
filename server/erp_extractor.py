@@ -377,6 +377,21 @@ def reconcile_submissions(
                     now=ts,
                 )
             _schedule_lead_reminders(store, saved, lead_hours=lead_hours, now=ts)
+        elif prev["status"] == "UNKNOWN" and saved["status"] in {"PENDING", "OVERDUE"}:
+            new_count += 1
+            if prefs["notify_new_assignments"]:
+                due_label = saved["due_at"] or saved["raw_deadline_text"] or "No deadline detected"
+                store.queue_notification(
+                    notif_type="NEW_ASSIGNMENT",
+                    title=f"New assignment: {saved['title']}",
+                    body=f"{saved['subject']} · Due: {due_label}",
+                    submission_id=saved["id"],
+                    due_at=saved["due_at"],
+                    dedupe_key=f"new:{saved['id']}",
+                    status="PENDING_DELIVERY",
+                    now=ts,
+                )
+            _schedule_lead_reminders(store, saved, lead_hours=lead_hours, now=ts)
 
     store.record_sync_run(
         source=source,
