@@ -42,8 +42,13 @@ def main():
     with socket.socket() as sock:
         sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
     with tempfile.TemporaryDirectory(prefix='backend-smoke-',dir=ROOT/'.cache') as temp:
-        env={**os.environ,'GROQ_API_KEY':'','GROQ_API_KEY_2':'','GROQ_API_KEY_3':'',
-             'HISTORY_DB_PATH':str(Path(temp)/'history.db')}
+        env={**os.environ,'BROWSER_ASSISTANT_DISABLE_DOTENV':'1','SERVER_API_TOKEN':'',
+             'AGENTIC_V3_ENABLED':'false','MCP_SERVER_ENABLED':'false',
+             'ERP_MONITOR_ENABLED':'false','MOBILE_REMINDERS_ENABLED':'false',
+             'GROQ_API_KEY':'','GROQ_API_KEY_2':'','GROQ_API_KEY_3':'',
+             'HISTORY_DB_PATH':str(Path(temp)/'history.db'),
+             'AGENT_MEMORY_DB_PATH':str(Path(temp)/'agent_memory.db'),
+             'ERP_MONITOR_DB_PATH':str(Path(temp)/'erp_monitor.db')}
         with subprocess.Popen([sys.executable,'-c',CHILD,str(port)],cwd=ROOT/'server',env=env,
                               stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True) as process:
             try:

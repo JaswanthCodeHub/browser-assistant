@@ -4,6 +4,126 @@ importScripts('editor-bridge.js', 'detached-panel-background.js');
 // Read the files from Chrome's own extension folder, independently of FastAPI.
 let updateCheckRunning = false;
 let lastWorkspaceCheck = -Infinity;
+function parseIpv4Host(hostname: string): number[] | null {
+    const clean = hostname.replace(/\.$/, '').toLowerCase();
+    if (/^\d+$/.test(clean)) {
+        const num = Number(clean);
+        if (!Number.isInteger(num) || num < 0 || num > 0xFFFFFFFF) return null;
+        return [(num >>> 24) & 255, (num >>> 16) & 255, (num >>> 8) & 255, num & 255];
+    }
+    const parts = clean.split('.');
+    if (parts.length !== 4) return null;
+    const octets: number[] = [];
+    for (const part of parts) {
+        if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return null;
+        const n = Number(part);
+        if (n < 0 || n > 255) return null;
+        octets.push(n);
+    }
+    return octets;
+}
+
+function normalizeHostForSsrf(hostname: string): string {
+    return hostname.replace(/^\[|\]$/g, '').split('%')[0].replace(/\.$/, '').toLowerCase();
+}
+
+function isLoopbackHost(hostname: string): boolean {
+    const host = normalizeHostForSsrf(hostname);
+    if (!host) return false;
+    if (host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '0:0:0:0:0:0:0:1') return true;
+    const ipv4 = parseIpv4Host(host);
+    return Boolean(ipv4 && ipv4[0] === 127);
+}
+
+function isPrivateOrBlockedHost(hostname: string): 'loopback' | 'private' | null {
+    const host = normalizeHostForSsrf(hostname);
+    if (!host) return 'private';
+    if (isLoopbackHost(host)) return 'loopback';
+    if (host === '0.0.0.0' || host === '::' || host === '::0' || host === '0:0:0:0:0:0:0:0'
+        || host.endsWith('.local') || host.endsWith('.internal')
+        || host === 'metadata' || host === 'metadata.google.internal') {
+        return 'private';
+    }
+    const ipv4 = parseIpv4Host(host);
+    if (ipv4) {
+        const [a, b] = ipv4;
+        if (a === 0 || a === 10 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254)
+            || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || a >= 224) {
+            return 'private';
+        }
+        return null;
+    }
+    if (host.includes(':')) {
+        if (host.startsWith('::ffff:')) {
+            const mapped = host.slice(7);
+            const mappedIpv4 = parseIpv4Host(mapped);
+            if (mappedIpv4) return isPrivateOrBlockedHost(mappedIpv4.join('.'));
+            const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(mapped);
+            if (hexMatch) {
+                const hi = parseInt(hexMatch[1], 16);
+                const lo = parseInt(hexMatch[2], 16);
+                return isPrivateOrBlockedHost(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`);
+            }
+            return 'private';
+        }
+        if (host.startsWith('64:ff9b:') || /^(?:fc|fd)[0-9a-f]{2}:/i.test(host) || /^fe[89ab][0-9a-f]:/i.test(host) || /^ff[0-9a-f]{2}:/i.test(host)) {
+            return 'private';
+        }
+    }
+    return null;
+}
+
+async function isErpEnabled(): Promise<boolean> {
+    if (!chrome.storage?.local) return false;
+    const saved = await chrome.storage.local.get('assistantErpEnabled');
+    return saved?.assistantErpEnabled === true;
+}
+
+async function isMobileEnabled(): Promise<boolean> {
+    if (!chrome.storage?.local) return false;
+    const saved = await chrome.storage.local.get('assistantMobileEnabled');
+    return saved?.assistantMobileEnabled === true;
+}
+
+async function erpOrMobileConnection(scope: 'erp' | 'mobile'): Promise<{url: string; token: string}> {
+    const base = await backendConnection();
+    if (!chrome.storage?.local) return {url: base.url, token: ''};
+    const key = scope === 'erp' ? 'assistantErpToken' : 'assistantMobileToken';
+    const saved = await chrome.storage.local.get([key, 'assistantMobilePublicUrl', 'assistantErpCloudGatewaySync']);
+    const token = typeof saved[key] === 'string' ? saved[key].trim() : '';
+    let url = base.url;
+    if (saved.assistantErpCloudGatewaySync === true && typeof saved.assistantMobilePublicUrl === 'string' && saved.assistantMobilePublicUrl.trim()) {
+        let parsed: URL;
+        try {
+            parsed = new URL(saved.assistantMobilePublicUrl.trim());
+        } catch {
+            throw Error('Invalid Mobile Gateway URL in Mobile Connection settings.');
+        }
+        const blocked = isPrivateOrBlockedHost(parsed.hostname);
+        const allowHttpLocal = parsed.protocol === 'http:' && blocked === 'loopback';
+        if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash
+            || (parsed.protocol !== 'https:' && !allowHttpLocal) || blocked === 'private') {
+            throw Error('Mobile Gateway URL must be a plain HTTPS host (private/metadata hosts blocked).');
+        }
+        url = parsed.origin;
+    }
+    return {url, token};
+}
+
+async function isAgenticEnabled(): Promise<boolean> {
+    if (!chrome.storage?.local) return false;
+    const saved = await chrome.storage.local.get('assistantAgenticEnabled');
+    return saved?.assistantAgenticEnabled === true;
+}
+
+async function agenticConnection(): Promise<{url: string; token: string}> {
+    const base = await backendConnection();
+    if (!chrome.storage?.local) return {url: base.url, token: ''};
+    const saved = await chrome.storage.local.get(['assistantAgenticToken']);
+    const agentToken = typeof saved.assistantAgenticToken === 'string' ? saved.assistantAgenticToken.trim() : '';
+    return {url: base.url, token: agentToken};
+}
+
 const LOCAL_BACKEND_URL = 'http://127.0.0.1:8000';
 
 async function backendConnection() {
@@ -16,8 +136,10 @@ async function backendConnection() {
     try { parsed = new URL(rawUrl); }
     catch { throw Error('Invalid backend URL. Open Backend connection and save a valid server URL.'); }
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+    const cleanHost = normalizeHostForSsrf(parsed.hostname);
     if (parsed.username || parsed.password || !['http:', 'https:'].includes(parsed.protocol)
-        || (!local && parsed.protocol !== 'https:') || parsed.pathname !== '/' || parsed.search || parsed.hash) {
+        || (!local && parsed.protocol !== 'https:') || parsed.pathname !== '/' || parsed.search || parsed.hash
+        || cleanHost === '169.254.169.254' || cleanHost === 'metadata' || cleanHost.endsWith('.internal')) {
         throw Error('Use a plain HTTPS backend URL, or an HTTP loopback URL for a local server.');
     }
     return {url: parsed.origin, token};
@@ -165,13 +287,20 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
     }
     if (request.action === 'questionImage') {
         let url;
+        let senderUrl: URL | null = null;
         try { url=new URL(request.url); } catch {}
+        try { senderUrl=new URL(sender.url || sender.tab?.url || ''); } catch {}
         if (sender.id !== chrome.runtime.id || !sender.tab || !/^https?:/.test(sender.url || '')
             || !url || !['https:','http:'].includes(url.protocol) || url.username || url.password) {
             sendResponse({error:'Question image access is not authorized.'}); return false;
         }
+        const hostBlock = isPrivateOrBlockedHost(url.hostname);
+        if (hostBlock === 'private' || (hostBlock === 'loopback' && !(senderUrl && isLoopbackHost(senderUrl.hostname)))) {
+            sendResponse({error:'Private or loopback question image addresses are not authorized.'});
+            return false;
+        }
         (async()=>{
-            const response=await fetch(url.href,{credentials:'omit',signal:AbortSignal.timeout(10000)});
+            const response=await fetch(url.href,{credentials:'omit',redirect:'error',signal:AbortSignal.timeout(10000)});
             if (!response.ok || !response.headers.get('content-type')?.startsWith('image/')) throw new Error('Question image download failed.');
             if (Number(response.headers.get('content-length')) > 10000000) throw new Error('Question image is too large.');
             const reader=response.body.getReader(); const parts=[]; let size=0;
@@ -351,6 +480,218 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                 : 'Backend is offline. Check the configured server.' }))
             .finally(()=>{if(keepAlive !== null)clearInterval(keepAlive);});
         return true;
+    }
+
+    if (request.action.startsWith('agent:')) {
+        if (sender.id !== chrome.runtime.id) {
+            sendResponse({error: 'Blocked Agentic sender'});
+            return false;
+        }
+        if (request.action === 'agent:status') {
+            (async () => {
+                const enabled = await isAgenticEnabled();
+                const saved = chrome.storage?.local ? await chrome.storage.local.get(['assistantAgenticOrigins']) : {};
+                const origins = Array.isArray(saved?.assistantAgenticOrigins) ? saved.assistantAgenticOrigins : [];
+                return {ok: true, enabled, origins};
+            })().then(sendResponse).catch(error => sendResponse({error: error.message}));
+            return true;
+        }
+        if (request.action === 'agent:bootstrap') {
+            (async () => {
+                if (!sender.tab?.id || !/^https?:/.test(sender.url || sender.tab.url || '')) {
+                    return {ok: false, enabled: false, error: 'Agentic bootstrap requires a web tab.'};
+                }
+                if (!(await isAgenticEnabled())) {
+                    return {ok: true, enabled: false};
+                }
+                await chrome.scripting?.executeScript({
+                    target: {tabId: sender.tab.id, frameIds: [sender.frameId || 0]},
+                    files: ['agentic-policy.js', 'agentic-extractor.js', 'agentic-executor.js', 'agentic-monitor.js'],
+                });
+                return {ok: true, enabled: true};
+            })().then(sendResponse).catch(error => sendResponse({ok: false, error: error.message}));
+            return true;
+        }
+        if (request.action === 'agent:api') {
+            const allowedAgentRoutes: Record<string, string[]> = {
+                '/agent/status': ['GET'],
+                '/agent/plan': ['POST'],
+                '/agent/tasks': ['GET', 'POST'],
+            };
+            const path = typeof request.path === 'string' ? request.path : '';
+            const method = request.method || 'POST';
+            const taskMatch = /^\/agent\/tasks\/[a-zA-Z0-9_-]{1,64}(?:\/(approve|cancel|pause|resume|step))?$/.test(path);
+            const routeAllowed = allowedAgentRoutes[path]?.includes(method)
+                || (taskMatch && (method === 'GET' || (method === 'POST' && /\/(approve|cancel|pause|resume|step)$/.test(path))));
+            if (!routeAllowed) {
+                sendResponse({error: 'Blocked Agentic API path or method'});
+                return false;
+            }
+            (async () => {
+                if (!(await isAgenticEnabled())) {
+                    return {ok: false, status: 403, error: 'Agentic mode is disabled.'};
+                }
+                const {url, token} = await agenticConnection();
+                if (!token) {
+                    return {ok: false, status: 401, error: 'Agentic API token is required in popup settings.'};
+                }
+                let body: string | undefined;
+                try { body = request.body === undefined ? undefined : JSON.stringify(request.body); }
+                catch { return {error: 'Invalid Agentic request body'}; }
+                const response = await fetch(`${url}${path}`, {
+                    signal: AbortSignal.timeout(60000),
+                    method,
+                    headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${token}`,
+                    },
+                    body,
+                    redirect: 'error',
+                });
+                const text = await response.text();
+                let data;
+                try { data = text ? JSON.parse(text) : {}; }
+                catch { data = {detail: text || 'Unexpected Agentic server response'}; }
+                return {ok: response.ok, status: response.status, data};
+            })().then(sendResponse).catch(error => sendResponse({
+                error: error.name === 'TimeoutError' ? 'Agentic request timed out.'
+                    : /backend URL|Backend connection|loopback URL/.test(error.message) ? error.message
+                    : 'Agentic backend is unavailable.',
+            }));
+            return true;
+        }
+    }
+
+    if (request.action.startsWith('erp:') || request.action.startsWith('mobile:')) {
+        if (sender.id !== chrome.runtime.id) {
+            sendResponse({error: 'Blocked ERP/Mobile sender'});
+            return false;
+        }
+        if (request.action === 'erp:status') {
+            (async () => {
+                const enabled = await isErpEnabled();
+                const mobileEnabled = await isMobileEnabled();
+                const saved = chrome.storage?.local
+                    ? await chrome.storage.local.get(['assistantErpOrigins', 'assistantErpLastSync'])
+                    : {};
+                const origins = Array.isArray(saved?.assistantErpOrigins) ? saved.assistantErpOrigins : [];
+                return {ok: true, enabled, mobileEnabled, origins, lastSync: saved?.assistantErpLastSync || null};
+            })().then(sendResponse).catch(error => sendResponse({ok: false, error: error.message}));
+            return true;
+        }
+        if (request.action === 'erp:sync') {
+            (async () => {
+                if (!(await isErpEnabled())) {
+                    return {ok: false, status: 403, error: 'ERP monitoring is disabled.'};
+                }
+                let senderOrigin = '';
+                let cleanSenderUrl = '';
+                try {
+                    const parsed = new URL(sender.url || sender.tab?.url || '');
+                    if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Invalid origin');
+                    senderOrigin = parsed.origin.toLowerCase();
+                    cleanSenderUrl = `${parsed.origin}${parsed.pathname || '/'}`;
+                } catch {
+                    return {ok: false, status: 403, error: 'ERP sync requires an authorized web tab.'};
+                }
+                const saved = chrome.storage?.local ? await chrome.storage.local.get(['assistantErpOrigins']) : {};
+                const allowed = Array.isArray(saved?.assistantErpOrigins) ? saved.assistantErpOrigins : [];
+                if (!allowed.includes(senderOrigin)) {
+                    return {ok: false, status: 403, error: 'Origin is not opted in for ERP monitoring.'};
+                }
+                const {url, token} = await erpOrMobileConnection('erp');
+                if (!token) {
+                    return {ok: false, status: 401, error: 'ERP API token is required in Mobile Connection settings.'};
+                }
+                const rawItems = Array.isArray(request.items) ? request.items.slice(0, 100) : [];
+                const cleanItems = rawItems.map((entry: any) => ({
+                    title: String(entry?.title || '').slice(0, 300),
+                    subject: String(entry?.subject || 'General').slice(0, 200),
+                    due_at: entry?.due_at ? String(entry.due_at).slice(0, 120) : null,
+                    deadline: entry?.deadline ? String(entry.deadline).slice(0, 120) : null,
+                    status: String(entry?.status || 'Pending').slice(0, 80),
+                    url: String(entry?.url || cleanSenderUrl).split(/[?#]/)[0].slice(0, 2048),
+                    ...(entry?.assignment_id ? {assignment_id: String(entry.assignment_id).slice(0, 120)} : {}),
+                }));
+                const response = await fetch(`${url}/erp/sync/local`, {
+                    signal: AbortSignal.timeout(20000),
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json', Authorization: `Bearer ${token}`},
+                    body: JSON.stringify({origin_url: cleanSenderUrl, items: cleanItems}),
+                    redirect: 'error',
+                });
+                const text = await response.text();
+                let data;
+                try { data = text ? JSON.parse(text) : {}; }
+                catch { data = {detail: text || 'Unexpected ERP server response'}; }
+                if (response.ok && chrome.storage?.local) {
+                    await chrome.storage.local.set({
+                        assistantErpLastSync: {
+                            origin: senderOrigin,
+                            discovered_count: data?.discovered_count ?? cleanItems.length,
+                            new_count: data?.new_count ?? 0,
+                            syncedAt: new Date().toISOString(),
+                        },
+                    }).catch(() => {});
+                }
+                return {ok: response.ok, status: response.status, data};
+            })().then(sendResponse).catch(error => sendResponse({ok: false, error: error.message}));
+            return true;
+        }
+        if (request.action === 'mobile:api') {
+            const path = typeof request.path === 'string' ? request.path : '';
+            const method = request.method || 'GET';
+            const erpRoutes: Record<string, string[]> = {
+                '/erp/status': ['GET'],
+                '/erp/submissions': ['GET'],
+                '/erp/sync/cloud': ['POST'],
+                '/erp/reminders/tick': ['POST'],
+            };
+            const mobileRoutes: Record<string, string[]> = {
+                '/mobile/pairing/start': ['POST'],
+                '/mobile/devices': ['GET'],
+                '/mobile/preferences': ['GET', 'PUT'],
+                '/mobile/summary': ['GET'],
+                '/mobile/notifications': ['GET'],
+            };
+            const devActionMatch = /^\/mobile\/devices\/[a-zA-Z0-9_-]{1,64}(?:\/test)?$/.test(path);
+            const isErpRoute = Boolean(erpRoutes[path]?.includes(method));
+            const isMobileRoute = Boolean(
+                mobileRoutes[path]?.includes(method)
+                || (devActionMatch && ((path.endsWith('/test') && method === 'POST') || (!path.endsWith('/test') && method === 'DELETE'))),
+            );
+            if (!isErpRoute && !isMobileRoute) {
+                sendResponse({ok: false, error: 'Blocked ERP/Mobile API path or method'});
+                return false;
+            }
+            (async () => {
+                const enabled = isErpRoute ? await isErpEnabled() : await isMobileEnabled();
+                if (!enabled) {
+                    return {ok: false, status: 403, error: 'ERP/Mobile reminders are disabled.'};
+                }
+                const {url, token} = await erpOrMobileConnection(isErpRoute ? 'erp' : 'mobile');
+                if (!token) {
+                    return {ok: false, status: 401, error: `${isErpRoute ? 'ERP' : 'Mobile'} API token is required in settings.`};
+                }
+                let body: string | undefined;
+                if (method !== 'GET' && method !== 'DELETE' && request.body !== undefined) {
+                    body = JSON.stringify(request.body);
+                }
+                const response = await fetch(`${url}${path}`, {
+                    signal: AbortSignal.timeout(20000),
+                    method,
+                    headers: {'Content-Type': 'application/json', Authorization: `Bearer ${token}`},
+                    body,
+                    redirect: 'error',
+                });
+                const text = await response.text();
+                let data;
+                try { data = text ? JSON.parse(text) : {}; }
+                catch { data = {detail: text || 'Unexpected server response'}; }
+                return {ok: response.ok, status: response.status, data};
+            })().then(sendResponse).catch(error => sendResponse({ok: false, error: error.message}));
+            return true;
+        }
     }
 
     // Unknown action — respond immediately so the sender doesn't hang

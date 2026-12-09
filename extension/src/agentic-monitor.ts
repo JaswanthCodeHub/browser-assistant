@@ -1,0 +1,371 @@
+// Closed Shadow DOM Task Monitor and Approval Surface for Phase 2 Agentic V3.
+// Mounts only when assistantAgenticEnabled === true; never mutates #assistant-root.
+(function () {
+    const ROOT_ID = 'assistant-agentic-root';
+    let host: HTMLElement | null = null;
+    let shadow: ShadowRoot | null = null;
+    let activeAbort: AbortController | null = null;
+    let currentTask: any = null;
+    let statusMessage = '';
+    let isOpen = true;
+    let originAllowed = false;
+    let mountGeneration = 0;
+
+    function formatAgentError(res: AssistantMessageResponse, fallback: string): string {
+        const detailMsg = (res?.data as {detail?: {message?: string} | string})?.detail;
+        if (typeof detailMsg === 'string' && detailMsg.trim()) return detailMsg;
+        if (detailMsg && typeof detailMsg === 'object' && typeof detailMsg.message === 'string' && detailMsg.message.trim()) {
+            return detailMsg.message;
+        }
+        return res?.error || fallback;
+    }
+
+    function isTrustedEvent(event?: Event): boolean {
+        return !event || event.isTrusted !== false;
+    }
+
+    function sendAgentMessage(msg: AssistantMessage): Promise<AssistantMessageResponse> {
+        return new Promise((resolve, reject) => {
+            try {
+                chrome.runtime.sendMessage(msg, response => {
+                    if (chrome.runtime.lastError) {
+                        reject(new Error(chrome.runtime.lastError.message || 'Agentic message failed'));
+                        return;
+                    }
+                    resolve(response || {});
+                });
+            } catch (error) {
+                reject(error);
+            }
+        });
+    }
+
+    async function refreshOriginState() {
+        const policy = window.BrowserAssistantAgenticPolicy;
+        const href = window.location?.href || '';
+        originAllowed = policy && href ? await policy.isOriginAllowed(href) : false;
+    }
+
+    function renderMonitor() {
+        if (!shadow) return;
+        const origin = window.location?.origin || '';
+        const state = currentTask?.state || 'IDLE';
+        const steps = Array.isArray(currentTask?.plan?.steps) ? currentTask.plan.steps : [];
+        const currentIdx = Number(currentTask?.current_step_index || 0);
+        const approved = new Set<string>(currentTask?.approved_steps || []);
+        const pendingStep = steps[currentIdx];
+
+        shadow.innerHTML = '';
+        const style = document.createElement('style');
+        style.textContent = `
+            :host { all: initial; position: fixed; bottom: 16px; right: 16px; z-index: 2147483646; font: 12px/1.45 system-ui, sans-serif; color: #111315; }
+            .shell { width: 340px; max-width: calc(100vw - 32px); background: #fff; border: 1px solid #111315; border-radius: 12px; padding: 10px; box-sizing: border-box; }
+            .row { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 6px; }
+            .badge { font-weight: 700; font-size: 11px; padding: 2px 6px; border: 1px solid #111315; border-radius: 999px; }
+            .tier { font-size: 10px; font-weight: 700; padding: 1px 5px; border: 1px solid #5b6167; border-radius: 4px; }
+            .tier.EXTERNAL_OR_SUBMIT { border-color: #b91c1c; color: #b91c1c; }
+            textarea, select, button { font: inherit; box-sizing: border-box; }
+            textarea { width: 100%; min-height: 48px; padding: 6px; border: 1px solid #9ca3af; border-radius: 6px; resize: vertical; }
+            button { cursor: pointer; padding: 5px 8px; border: 1px solid #111315; border-radius: 6px; background: #fff; color: #111315; }
+            button:disabled { opacity: 0.45; cursor: not-allowed; }
+            .steps { max-height: 150px; overflow-y: auto; margin: 6px 0; padding: 0; list-style: none; }
+            .steps li { padding: 4px 0; border-top: 1px solid #e5e7eb; display: flex; justify-content: space-between; gap: 6px; }
+            .msg { margin-top: 6px; font-size: 11px; color: #374151; overflow-wrap: anywhere; }
+        `;
+        shadow.appendChild(style);
+
+        const shell = document.createElement('section');
+        shell.className = 'shell';
+        shell.setAttribute('aria-label', 'Agentic V3 Task Monitor');
+
+        const header = document.createElement('div');
+        header.className = 'row';
+        const title = document.createElement('strong');
+        title.textContent = 'Agentic V3 (Closed Shadow)';
+        const stateBadge = document.createElement('span');
+        stateBadge.className = 'badge';
+        stateBadge.id = 'agentic-state-badge';
+        stateBadge.textContent = state;
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.textContent = isOpen ? 'Hide' : 'Show';
+        toggle.onclick = e => {
+            if (!isTrustedEvent(e)) return;
+            isOpen = !isOpen;
+            renderMonitor();
+        };
+        header.append(title, stateBadge, toggle);
+        shell.appendChild(header);
+
+        if (!isOpen) {
+            shadow.appendChild(shell);
+            return;
+        }
+
+        const originRow = document.createElement('div');
+        originRow.className = 'row';
+        const originLabel = document.createElement('span');
+        originLabel.textContent = `${origin} · ${originAllowed ? 'Authorized' : 'Not authorized'}`;
+        const originBtn = document.createElement('button');
+        originBtn.type = 'button';
+        originBtn.id = 'agentic-origin-btn';
+        originBtn.textContent = originAllowed ? 'Revoke' : 'Authorize origin';
+        originBtn.onclick = async e => {
+            if (!isTrustedEvent(e)) return;
+            const policy = window.BrowserAssistantAgenticPolicy;
+            if (!policy) return;
+            if (originAllowed) await policy.revokeOrigin(window.location.href);
+            else await policy.grantOrigin(window.location.href);
+            await refreshOriginState();
+            renderMonitor();
+        };
+        originRow.append(originLabel, originBtn);
+        shell.appendChild(originRow);
+
+        const goalInput = document.createElement('textarea');
+        goalInput.id = 'agentic-goal-input';
+        goalInput.placeholder = 'Enter authorized page goal...';
+        goalInput.value = currentTask?.goal || '';
+        shell.appendChild(goalInput);
+
+        const controls = document.createElement('div');
+        controls.className = 'row';
+        controls.style.marginTop = '6px';
+        const privacy = document.createElement('select');
+        privacy.id = 'agentic-privacy-select';
+        for (const mode of ['local_only', 'cloud_allowed']) {
+            const opt = document.createElement('option');
+            opt.value = mode;
+            opt.textContent = mode === 'local_only' ? 'Local only' : 'Cloud allowed';
+            if ((currentTask?.privacy_mode || 'cloud_allowed') === mode) opt.selected = true;
+            privacy.appendChild(opt);
+        }
+        const planBtn = document.createElement('button');
+        planBtn.type = 'button';
+        planBtn.id = 'agentic-plan-btn';
+        planBtn.textContent = 'Plan';
+        planBtn.disabled = !originAllowed;
+        planBtn.onclick = async e => {
+            if (!isTrustedEvent(e)) return;
+            await startPlanning(goalInput.value, privacy.value as 'local_only' | 'cloud_allowed');
+        };
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.id = 'agentic-cancel-btn';
+        cancelBtn.textContent = 'Abort';
+        cancelBtn.disabled = !currentTask || ['COMPLETED', 'CANCELLED', 'FAILED'].includes(state);
+        cancelBtn.onclick = async e => {
+            if (!isTrustedEvent(e)) return;
+            await cancelActiveTask();
+        };
+        controls.append(privacy, planBtn, cancelBtn);
+        shell.appendChild(controls);
+
+        if (steps.length) {
+            const list = document.createElement('ul');
+            list.className = 'steps';
+            for (const [idx, step] of steps.entries()) {
+                const li = document.createElement('li');
+                const desc = document.createElement('span');
+                desc.textContent = `${idx === currentIdx ? '▶ ' : idx < currentIdx ? '✓ ' : ''}${step.id}: ${step.description}`;
+                const tier = document.createElement('span');
+                tier.className = `tier ${step.risk_tier}`;
+                tier.textContent = step.risk_tier;
+                li.append(desc, tier);
+                list.appendChild(li);
+            }
+            shell.appendChild(list);
+        }
+
+        if (state === 'AWAITING_APPROVAL' && pendingStep) {
+            const approveRow = document.createElement('div');
+            approveRow.className = 'row';
+            const approveBtn = document.createElement('button');
+            approveBtn.type = 'button';
+            approveBtn.id = 'agentic-approve-btn';
+            approveBtn.textContent = pendingStep.risk_tier === 'EXTERNAL_OR_SUBMIT'
+                ? `Approve sensitive ${pendingStep.id}`
+                : `Approve & execute ${pendingStep.id}`;
+            approveBtn.disabled = !originAllowed;
+            approveBtn.onclick = async e => {
+                if (!isTrustedEvent(e)) return;
+                await approveAndRunPendingStep(pendingStep.id);
+            };
+            approveRow.appendChild(approveBtn);
+            shell.appendChild(approveRow);
+        }
+
+        if (statusMessage || currentTask?.error) {
+            const msg = document.createElement('div');
+            msg.className = 'msg';
+            msg.id = 'agentic-status-msg';
+            msg.textContent = currentTask?.error || statusMessage;
+            shell.appendChild(msg);
+        }
+        shadow.appendChild(shell);
+    }
+
+    async function startPlanning(goal: string, privacyMode: 'local_only' | 'cloud_allowed') {
+        const extractor = window.BrowserAssistantAgenticExtractor;
+        const policy = window.BrowserAssistantAgenticPolicy;
+        if (!extractor || !policy) return;
+        await refreshOriginState();
+        if (!originAllowed) {
+            statusMessage = 'Authorize this origin before planning.';
+            renderMonitor();
+            return;
+        }
+        const restricted = policy.detectRestrictedContext(window.location, document);
+        if (restricted.restricted) {
+            statusMessage = restricted.reason;
+            renderMonitor();
+            return;
+        }
+        statusMessage = 'Planning…';
+        renderMonitor();
+        const snapshot = extractor.extractSanitizedDomSnapshot(document, window.location);
+        const res = await sendAgentMessage({
+            action: 'agent:api',
+            path: '/agent/plan',
+            method: 'POST',
+            body: {
+                goal,
+                url: window.location.href,
+                privacy_mode: privacyMode,
+                requires_vision: false,
+                dom_snapshot: snapshot,
+            },
+        });
+        if (!res.ok) {
+            statusMessage = formatAgentError(res, 'Planning failed.');
+            renderMonitor();
+            return;
+        }
+        currentTask = res.data;
+        statusMessage = 'Plan ready for trusted approval.';
+        renderMonitor();
+    }
+
+    async function approveAndRunPendingStep(stepId: string) {
+        if (!currentTask?.id) return;
+        await refreshOriginState();
+        if (!originAllowed) {
+            statusMessage = 'Origin authorization was revoked.';
+            renderMonitor();
+            return;
+        }
+        activeAbort?.abort();
+        activeAbort = new AbortController();
+        const approveRes = await sendAgentMessage({
+            action: 'agent:api',
+            path: `/agent/tasks/${currentTask.id}/approve`,
+            method: 'POST',
+            body: {
+                origin: window.location.origin,
+                approved_step_ids: [stepId],
+                trusted_user_gesture: true,
+            },
+        });
+        if (!approveRes.ok) {
+            statusMessage = formatAgentError(approveRes, 'Approval rejected.');
+            renderMonitor();
+            return;
+        }
+        currentTask = approveRes.data;
+        renderMonitor();
+
+        const steps = currentTask?.plan?.steps || [];
+        const step = steps[currentTask.current_step_index || 0];
+        if (!step || step.id !== stepId) return;
+
+        const executor = window.BrowserAssistantAgenticExecutor;
+        if (!executor) return;
+        const maxRetries = step.risk_tier === 'EXTERNAL_OR_SUBMIT' ? 0 : Math.min(2, Number(step.max_retries ?? 1));
+        for (let attempt = 1; attempt <= 1 + maxRetries; attempt++) {
+            const outcome = await executor.executeAuthorizedStep(step, {
+                doc: document,
+                loc: window.location,
+                expectedOrigin: currentTask.origin,
+                originAllowed,
+                approvedStepIds: currentTask.approved_steps || [],
+                signal: activeAbort.signal,
+            });
+            const report = await sendAgentMessage({
+                action: 'agent:api',
+                path: `/agent/tasks/${currentTask.id}/step`,
+                method: 'POST',
+                body: {
+                    step_id: step.id,
+                    origin: window.location.origin,
+                    attempt,
+                    before_snapshot: outcome.before_snapshot,
+                    after_snapshot: outcome.after_snapshot,
+                    failure_class: outcome.failure_class || null,
+                    error_message: outcome.error_message || '',
+                },
+            });
+            if (!report.ok) {
+                statusMessage = formatAgentError(report, 'Failed to record step result.');
+                break;
+            }
+            const reportData = report.data as {task?: any; decision?: string};
+            if (reportData?.task) currentTask = reportData.task;
+            statusMessage = `Step ${step.id}: ${reportData?.decision || currentTask?.state}`;
+            if (reportData?.decision !== 'RETRY') break;
+        }
+        renderMonitor();
+    }
+
+    async function cancelActiveTask() {
+        activeAbort?.abort();
+        if (!currentTask?.id) return;
+        const res = await sendAgentMessage({
+            action: 'agent:api',
+            path: `/agent/tasks/${currentTask.id}/cancel`,
+            method: 'POST',
+            body: {},
+        });
+        if (res.ok && res.data) {
+            currentTask = res.data;
+            statusMessage = 'Task aborted.';
+        } else {
+            statusMessage = formatAgentError(res, 'Task aborted locally.');
+        }
+        renderMonitor();
+    }
+
+    async function mount() {
+        if (!document.body || document.getElementById(ROOT_ID)) return;
+        const myGeneration = ++mountGeneration;
+        if (chrome.storage?.local) {
+            const saved = await chrome.storage.local.get(['assistantAgenticEnabled']).catch(() => null);
+            if (myGeneration !== mountGeneration) return;
+            if (saved && 'assistantAgenticEnabled' in saved && saved.assistantAgenticEnabled !== true) return;
+        }
+        if (myGeneration !== mountGeneration || document.getElementById(ROOT_ID)) return;
+        host = document.createElement('div');
+        host.id = ROOT_ID;
+        shadow = host.attachShadow({mode: 'closed'});
+        document.body.appendChild(host);
+        await refreshOriginState();
+        if (myGeneration !== mountGeneration || !host?.isConnected) return;
+        renderMonitor();
+    }
+
+    function unmount() {
+        mountGeneration += 1;
+        activeAbort?.abort();
+        host?.remove();
+        host = null;
+        shadow = null;
+        currentTask = null;
+    }
+
+    window.BrowserAssistantAgenticMonitor = Object.freeze({
+        mount,
+        unmount,
+        getSnapshot: () => ({mounted: Boolean(host?.isConnected), state: currentTask?.state || 'IDLE', originAllowed}),
+    });
+
+    void mount();
+})();

@@ -672,3 +672,9 @@ body.detached-panel {
 .detached-panel #assistant-journal select { padding: 5px; color: var(--ink); background: transparent; border: 1px solid var(--line-strong); }
 .detached-panel #assistant-journal button { margin-top: 8px; padding: 10px; }
 .detached-panel #assistant-journal [data-countdown] { margin: 8px 0; font-weight: 650; }
+.assistant-popup .mobile-connection-heading { cursor: pointer; font-weight: 700; list-style: none; }
+.assistant-popup .mobile-connection-body { margin-top: 8px; display: grid; gap: 6px; font-size: 12px; }
+.assistant-popup .mobile-subsection { border-top: 1px solid var(--line); padding-top: 8px; display: grid; gap: 6px; }
+.assistant-popup .mobile-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.assistant-popup #mobile-qr-img { display: block; width: 148px; height: 148px; margin: 6px auto 4px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.assistant-popup .mobile-pair-url { margin: 0; font-size: 10px; overflow-wrap: anywhere; color: var(--muted); }

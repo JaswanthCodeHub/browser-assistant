@@ -30,7 +30,9 @@
                 "coding-automation.js",
                 "coding-batch.js",
                 "content.js",
-                "journal-automation.js"
+                "journal-automation.js",
+                "agentic-bootstrap.js",
+                "erp-monitor.js"
             ],
             "css": [
                 "styles.css"

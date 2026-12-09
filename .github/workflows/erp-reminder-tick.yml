@@ -1,0 +1,55 @@
+name: ERP Reminder Scheduler Tick
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: erp-reminder-scheduler-tick
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    name: Trigger laptop-off reminder scheduler
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger authenticated reminder tick when configured
+        env:
+          GATEWAY_URL: ${{ vars.MOBILE_GATEWAY_URL || secrets.MOBILE_GATEWAY_URL }}
+          ERP_TOKEN: ${{ secrets.ERP_API_TOKEN }}
+        run: |
+          if [ -z "$GATEWAY_URL" ] || [ -z "$ERP_TOKEN" ]; then
+            echo "MOBILE_GATEWAY_URL or ERP_API_TOKEN not configured; skipping scheduler tick (no-op)."
+            exit 0
+          fi
+          case "$GATEWAY_URL" in
+            https://*) ;;
+            *)
+              echo "::error::MOBILE_GATEWAY_URL must begin with https://"
+              exit 1
+              ;;
+          esac
+          BASE_URL="${GATEWAY_URL%/}"
+          # Wake sleeping free-tier container gently before firing /erp/reminders/tick
+          curl --fail --silent --show-error \
+            --retry 6 --retry-all-errors --retry-delay 8 --max-time 20 \
+            "$BASE_URL/gateway/health" > /dev/null
+          RESPONSE=$(curl --fail --silent --show-error \
+            --retry 2 --retry-delay 5 --max-time 30 \
+            -X POST "$BASE_URL/erp/reminders/tick" \
+            -H "Authorization: Bearer $ERP_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{}')
+          python3 -c '
+          import json, sys
+          data = json.loads(sys.argv[1])
+          print(json.dumps({
+              "cloud_synced": bool(data.get("cloud_synced")),
+              "promoted_reminders": int(data.get("promoted_reminders") or 0),
+              "delivered_notifications": int(data.get("delivered_notifications") or 0),
+              "daily_summary_queued": bool(data.get("daily_summary_queued")),
+          }))
+          ' "$RESPONSE"

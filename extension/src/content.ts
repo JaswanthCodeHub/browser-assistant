@@ -298,8 +298,11 @@ function mountJournalCountdown(signal: AbortSignal) {
     let automationNotice = '';
     try {
         const saved = JSON.parse(sessionStorage.getItem(directRunKey) || 'null');
-        if (saved?.status === 'Running' && new URL(saved.url).origin === location.origin
-            && Date.now() - Date.parse(saved.started_at) < 8 * 60 * 60 * 1000) directRun = saved;
+        const startedAt = Date.parse(saved?.started_at);
+        if (saved?.status === 'Running' && typeof saved.url === 'string'
+            && new URL(saved.url).origin === location.origin
+            && Number.isFinite(startedAt) && startedAt <= Date.now() + 5000
+            && Date.now() - startedAt < 8 * 60 * 60 * 1000) directRun = saved;
     } catch { /* The shortcut still works when storage is unavailable. */ }
 
     let panelToken = '';
@@ -343,6 +346,11 @@ function mountJournalCountdown(signal: AbortSignal) {
         return {ok: true, html: copy.innerHTML, countdown: journalCountdown?.getCountdownLabel() || '', notice: automationNotice};
     }
 
+    let trustedPanelDispatchDepth = 0;
+    function isTrustedPanelGesture(event?: Event) {
+        return trustedPanelDispatchDepth > 0 || !event || event.isTrusted !== false;
+    }
+
     function panelAction(request: AssistantMessage) {
         if (request.operation === 'vision') {void visionScan(); return {ok: true};}
         if (request.operation === 'automation') {
@@ -359,7 +367,12 @@ function mountJournalCountdown(signal: AbortSignal) {
             return {error: 'The panel changed. Try the control again.'};
         }
         if (request.operation === 'click' && control.matches('button,summary')) {
-            control.click();
+            trustedPanelDispatchDepth += 1;
+            try {
+                control.click();
+            } finally {
+                trustedPanelDispatchDepth -= 1;
+            }
         } else if (request.operation === 'value' && typeof request.value === 'string' && request.value.length <= 20000
             && (control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement)) {
             if (control instanceof HTMLSelectElement && ![...control.options].some(option => option.value === request.value)) {
@@ -1206,7 +1219,8 @@ function mountJournalCountdown(signal: AbortSignal) {
         let saved;
         try { saved = JSON.parse(sessionStorage.getItem(CODING_BATCH_KEY) || 'null'); } catch { return false; }
         if (!saved) return false;
-        if (saved.origin !== location.origin || Date.now() - saved.updatedAt > 120000) {
+        if (saved.origin !== location.origin || !Number.isFinite(saved.updatedAt)
+            || saved.updatedAt > Date.now() + 5000 || Date.now() - saved.updatedAt > 120000) {
             sessionStorage.removeItem(CODING_BATCH_KEY); return false;
         }
         await startCodingBatch(saved);
@@ -2011,9 +2025,12 @@ function mountJournalCountdown(signal: AbortSignal) {
 
     async function saveScanHistory(results, provider, scanType, language = null) {
         try {
+            const safeUrl = window.location.origin && window.location.origin !== 'null'
+                ? window.location.origin + window.location.pathname
+                : window.location.href.split(/[?#]/)[0];
             const response = await apiRequest('/history', 'POST', {
                 scan_type: scanType,
-                url: window.location.href,
+                url: safeUrl,
                 provider: provider || 'unknown',
                 results: JSON.stringify(results),
                 language,
@@ -2167,6 +2184,7 @@ function mountJournalCountdown(signal: AbortSignal) {
          */
         const noiseSelectors = [
             'script', 'style', 'noscript', 'template', 'input[type="password"]',
+            '[hidden]', '[aria-hidden="true"]', '[inert]',
             'nav', 'footer', 'header',
             '[class*="sidebar"]', '[class*="nav"]',
             '[class*="footer"]', '[class*="header"]',
@@ -2177,6 +2195,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             '[role="navigation"]', '[role="banner"]',
             '[role="complementary"]',
             '#assistant-root',
+            '#assistant-agentic-root',
         ];
 
         // Clone body to avoid modifying the real DOM
@@ -2187,6 +2206,12 @@ function mountJournalCountdown(signal: AbortSignal) {
             try {
                 clone.querySelectorAll(sel).forEach(el => el.remove());
             } catch (e) { /* skip invalid selectors */ }
+        });
+        clone.querySelectorAll('[style]').forEach(el => {
+            const style = el.getAttribute('style') || '';
+            if (/(?:^|;)\s*display\s*:\s*none\b|(?:^|;)\s*visibility\s*:\s*hidden\b/i.test(style)) {
+                el.remove();
+            }
         });
 
         // textContent works on detached nodes; innerText requires layout
@@ -2445,11 +2470,16 @@ function mountJournalCountdown(signal: AbortSignal) {
         let timeoutId;
         let panelVisibility = '';
         const countdownVisibility = journalCountdownBadge?.style.visibility;
+        const hiddenOverlays = ['#assistant-journal', '#assistant-automation-notice', '#assistant-agentic-root']
+            .map(selector => document?.querySelector?.<HTMLElement>(selector))
+            .filter((el): el is HTMLElement => Boolean(el?.style))
+            .map(el => ({el, visibility: el.style.visibility}));
         try {
             // Keep extension UI out of the captured screenshot.
             panelVisibility = root.style.visibility;
             root.style.visibility = 'hidden';
             if (journalCountdownBadge) journalCountdownBadge.style.visibility = 'hidden';
+            hiddenOverlays.forEach(item => { item.el.style.visibility = 'hidden'; });
             const context = await prepareVisionQuestionContext();
             const visuals = window.BrowserAssistantQuestionVisuals;
             let images;
@@ -2466,6 +2496,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             }
             root.style.visibility = panelVisibility;
             if (journalCountdownBadge) journalCountdownBadge.style.visibility = countdownVisibility;
+            hiddenOverlays.forEach(item => { item.el.style.visibility = item.visibility; });
             await assertVisionQuestionCurrent(context);
             setLoading("Analyzing and cross-checking…");
 
@@ -2509,6 +2540,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         } finally {
             root.style.visibility = panelVisibility;
             if (journalCountdownBadge) journalCountdownBadge.style.visibility = countdownVisibility;
+            hiddenOverlays.forEach(item => { item.el.style.visibility = item.visibility; });
             // Text Scan can hand off to Vision without a visible error. In that
             // case, leave its in-progress state for the caller to clear.
             if (!scanWasAlreadyRunning) {
@@ -2753,7 +2785,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         const retry = document.createElement('button');
         retry.className = 'assistant-history-btn';
         retry.textContent = 'Retry history';
-        retry.onclick = openHistory;
+        retry.onclick = event => { if (typeof isTrustedPanelGesture === 'function' ? isTrustedPanelGesture(event) : (!event || event.isTrusted !== false)) void openHistory(); };
         container.append(error, retry);
     }
 
@@ -2777,7 +2809,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             clear.className = 'assistant-history-action danger';
             clear.id = 'assistant-clear-history-btn';
             clear.textContent = 'Clear';
-            clear.onclick = clearHistory;
+            clear.onclick = event => { if (isTrustedPanelGesture(event)) void clearHistory(); };
             actions.appendChild(clear);
         }
         header.append(title, actions);
@@ -2963,7 +2995,8 @@ function mountJournalCountdown(signal: AbortSignal) {
                     ${isMinimalMode ? '<div class="assistant-mode-indicator">MIN</div>' : ''}
                 </button>
             `;
-            document.getElementById('assistant-trigger').onclick = () => {
+            document.getElementById('assistant-trigger').onclick = event => {
+                if (!isTrustedPanelGesture(event)) return;
                 lastResultSummary = "";
                 openPanel();
             };
@@ -3004,20 +3037,20 @@ function mountJournalCountdown(signal: AbortSignal) {
                 </div>
             `;
 
-            document.getElementById('assistant-close-btn').onclick = closePanel;
+            document.getElementById('assistant-close-btn').onclick = event => { if (isTrustedPanelGesture(event)) closePanel(); };
             document.getElementById('mode-auto').onclick = () => selectTab('auto');
             document.getElementById('mode-mcq').onclick  = () => selectTab('mcq');
             document.getElementById('mode-apt').onclick  = () => selectTab('aptitude');
             document.getElementById('mode-code').onclick = () => selectTab('code');
             document.getElementById('mode-qa').onclick = () => selectTab('qa');
             bindTabKeyboardNavigation();
-            document.getElementById('assistant-history-btn').onclick = openHistory;
-            document.getElementById('assistant-scan-btn')?.addEventListener('click', scanPage);
-            document.getElementById('assistant-vision-btn')?.addEventListener('click', () => { void visionScan(); });
-            document.getElementById('assistant-auto-start-btn')?.addEventListener('click', startPracticeAutomation);
-            document.getElementById('assistant-export-question-btn')?.addEventListener('click', exportQuestionDiagnostic);
-            document.getElementById('assistant-auto-pause-btn')?.addEventListener('click', pauseOrResumeAutomation);
-            document.getElementById('assistant-auto-stop-btn')?.addEventListener('click', () => stopAutomation());
+            document.getElementById('assistant-history-btn').onclick = event => { if (isTrustedPanelGesture(event)) void openHistory(); };
+            document.getElementById('assistant-scan-btn')?.addEventListener('click', event => { if (isTrustedPanelGesture(event)) void scanPage(); });
+            document.getElementById('assistant-vision-btn')?.addEventListener('click', event => { if (isTrustedPanelGesture(event)) void visionScan(); });
+            document.getElementById('assistant-auto-start-btn')?.addEventListener('click', event => { if (isTrustedPanelGesture(event)) void startPracticeAutomation(); });
+            document.getElementById('assistant-export-question-btn')?.addEventListener('click', event => { if (isTrustedPanelGesture(event)) exportQuestionDiagnostic(); });
+            document.getElementById('assistant-auto-pause-btn')?.addEventListener('click', event => { if (isTrustedPanelGesture(event)) pauseOrResumeAutomation(); });
+            document.getElementById('assistant-auto-stop-btn')?.addEventListener('click', event => { if (isTrustedPanelGesture(event)) stopAutomation(); });
             updateAutomationUI();
 
             // Disable scan buttons while a scan is in progress (B3: prevent double-click)
@@ -3108,7 +3141,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                     <pre class="assistant-code-block"><code class="language-${language}">${escapeHtml(codeContent)}</code></pre>
                 `;
                 container.appendChild(codeBox);
-                document.getElementById(`copy-btn-${index}`).onclick = () => copyToClipboard(codeContent, `copy-btn-${index}`);
+                document.getElementById(`copy-btn-${index}`).onclick = event => { if (typeof isTrustedPanelGesture === 'function' ? isTrustedPanelGesture(event) : (!event || event.isTrusted !== false)) void copyToClipboard(codeContent, `copy-btn-${index}`); };
             } else if (res.type === 'overview') {
                 const item = document.createElement('div');
                 item.className = 'assistant-answer';
@@ -3186,8 +3219,9 @@ function mountJournalCountdown(signal: AbortSignal) {
             sessionStorage.removeItem(AUTO_RESUME_KEY);
         } catch { return; }
         const context = getAutomationContext();
-        const isFresh = Number.isFinite(resume?.createdAt) && Date.now() - resume.createdAt < 120000;
-        if (!isFresh || resume.targetId !== context.target?.id || context.mode !== 'FULL') return;
+        const isFresh = Number.isFinite(resume?.createdAt) && resume.createdAt <= Date.now() + 5000 && Date.now() - resume.createdAt < 120000;
+        const validStage = resume?.stage === undefined || ['course', 'start', 'solve', 'instructor'].includes(resume.stage);
+        if (!isFresh || !validStage || resume.targetId !== context.target?.id || context.mode !== 'FULL') return;
         if (resume.stage === 'instructor' && (resume.targetId !== 'ccbp-learning-practice'
             || (location.href !== resume.fromUrl && !isClassQuizRoute(location.pathname)))) return;
         if (!directRun) { isCollapsed = false; render(); }
