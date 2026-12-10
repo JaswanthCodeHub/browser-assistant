@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import os
+from pathlib import Path
+import re
 import secrets
 from typing import Any, Literal, get_args
 
@@ -25,6 +27,13 @@ from agentic_orchestrator import (
 )
 from agentic_planner import AllowedAction, TaskPlan, validate_goal_policy
 from agentic_transport import LocalExtensionTransport, active_browser_transport
+from agentic_oauth import (
+    is_mcp_oauth_enabled,
+    is_mcp_read_only_mode,
+    oauth_issuer_for_request,
+    supported_mcp_oauth_scopes,
+    verify_oauth_access_token,
+)
 
 ALLOWED_ACTIONS = tuple(get_args(AllowedAction))
 from local_security import (
@@ -414,6 +423,32 @@ _ADDITIONAL_STANDARD_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "assistant_search_documentation",
+        "description": "Search allowlisted Browser Assistant repository documentation (README, docs, changelog, security) safely offline.",
+        "risk_tier": "READ_ONLY",
+        "annotations": _ro_annotations(),
+        "inputSchema": {
+            "type": "object",
+            "required": ["query"],
+            "properties": {
+                "query": {"type": "string", "minLength": 2, "maxLength": 200},
+                "doc_name": {"type": "string", "maxLength": 80},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 10},
+            },
+            "additionalProperties": False,
+        },
+        "outputSchema": {
+            "type": "object",
+            "required": ["query", "matches", "searched_files"],
+            "properties": {
+                "query": {"type": "string"},
+                "matches": {"type": "array"},
+                "searched_files": {"type": "integer"},
+                "read_only": {"type": "boolean"},
+            },
+        },
+    },
+    {
         "name": "assistant_request_browser_observation",
         "description": "Check authorized extension browser session connection for an origin and return sanitized tab summary if connected.",
         "risk_tier": "READ_ONLY",
@@ -472,6 +507,43 @@ MCP_STANDARD_TOOLS: list[dict[str, Any]] = [
     for tool in (*MCP_TOOLS, *_ADDITIONAL_STANDARD_TOOLS)
 ]
 _TOOL_NAMES = frozenset(tool["name"] for tool in MCP_STANDARD_TOOLS)
+MCP_READ_ONLY_TOOL_NAMES: frozenset[str] = frozenset({
+    "assistant_get_health",
+    "assistant_get_status",
+    "assistant_get_capabilities",
+    "assistant_get_supported_actions",
+    "assistant_search_documentation",
+    "assistant_inspect_page_summary",
+})
+_READ_SCOPES = frozenset({"mcp:read", "mcp:research", "mcp:plan", "mcp:task"})
+_RESEARCH_SCOPES = frozenset({"mcp:read", "mcp:research", "mcp:plan", "mcp:task"})
+_PLAN_SCOPES = frozenset({"mcp:plan", "mcp:task"})
+_TASK_SCOPES = frozenset({"mcp:task"})
+MCP_TOOL_REQUIRED_SCOPES: dict[str, frozenset[str]] = {
+    "assistant_get_status": _READ_SCOPES,
+    "assistant_get_health": _READ_SCOPES,
+    "assistant_get_capabilities": _READ_SCOPES,
+    "assistant_get_supported_actions": _READ_SCOPES,
+    "assistant_search_documentation": _RESEARCH_SCOPES,
+    "assistant_inspect_page_summary": _RESEARCH_SCOPES,
+    "assistant_request_browser_observation": _READ_SCOPES,
+    "assistant_get_task_status": _READ_SCOPES,
+    "assistant_get_task_plan": _READ_SCOPES,
+    "assistant_get_task_report": _READ_SCOPES,
+    "assistant_get_verification_result": _READ_SCOPES,
+    "assistant_get_recovery_status": _READ_SCOPES,
+    "assistant_propose_plan": _PLAN_SCOPES,
+    "assistant_request_recovery": _PLAN_SCOPES,
+    "assistant_run_approved_step": _TASK_SCOPES,
+    "assistant_cancel_task": _TASK_SCOPES,
+}
+
+
+def visible_mcp_tools() -> list[dict[str, Any]]:
+    """Return tools exposed by this server profile (full or safe read-only mode)."""
+    if is_mcp_read_only_mode():
+        return [tool for tool in MCP_STANDARD_TOOLS if tool["name"] in MCP_READ_ONLY_TOOL_NAMES]
+    return list(MCP_STANDARD_TOOLS)
 
 
 class _StrictArgsModel(BaseModel):
@@ -485,6 +557,12 @@ class EmptyArgs(_StrictArgsModel):
 class InspectSummaryArgs(_StrictArgsModel):
     url: str = Field(min_length=4, max_length=2048)
     dom_snapshot: dict[str, Any] = Field(default_factory=dict)
+
+
+class SearchDocsArgs(_StrictArgsModel):
+    query: str = Field(min_length=2, max_length=200)
+    doc_name: str | None = Field(default=None, max_length=80)
+    limit: int = Field(default=5, ge=1, le=10)
 
 
 class ProposePlanArgs(_StrictArgsModel):
@@ -657,6 +735,104 @@ def _safe_mcp_payload(data: Any) -> Any:
     return sanitize_data(sanitize_transport_payload(data), configured_secrets())
 
 
+def _authorize_mcp_tool_call(
+    name: str,
+    *,
+    audit: McpAuditStore,
+    oauth_scopes: list[str] | None = None,
+) -> None:
+    if name not in _TOOL_NAMES:
+        audit.record(tool_name=name, origin="", status="rejected", summary={"reason": "unknown_tool"})
+        raise HTTPException(404, detail={"code": "unknown_mcp_tool", "message": f"Unknown MCP tool: {name}"})
+    if is_mcp_read_only_mode() and name not in MCP_READ_ONLY_TOOL_NAMES:
+        audit.record(tool_name=name, origin="", status="denied", summary={"reason": "read_only_mcp_mode"})
+        raise HTTPException(
+            403,
+            detail={
+                "code": "read_only_mcp_mode",
+                "message": f"Tool {name} is disabled while read-only MCP mode (MCP_READ_ONLY_TOOLS_ONLY=true) is active.",
+            },
+        )
+    if oauth_scopes is not None:
+        required = MCP_TOOL_REQUIRED_SCOPES.get(name, _TASK_SCOPES)
+        if not any(scope in required for scope in oauth_scopes):
+            audit.record(tool_name=name, origin="", status="denied", summary={"reason": "insufficient_scope"})
+            raise HTTPException(
+                403,
+                detail={
+                    "code": "insufficient_scope",
+                    "message": f"OAuth token does not grant required scope for {name}.",
+                },
+            )
+
+
+def _search_repo_documentation(query: str, *, doc_name: str | None = None, limit: int = 5) -> dict[str, Any]:
+    """Search strictly allowlisted markdown docs inside the repository without arbitrary FS access."""
+    candidate_root = Path(__file__).resolve().parents[1]
+    if not (candidate_root / "package.json").is_file() or not (candidate_root / "docs").is_dir():
+        return {"query": query, "matches": [], "searched_files": 0, "read_only": True}
+    root_resolved = candidate_root.resolve()
+    allowlisted: list[Path] = []
+    for name in ("README.md", "CHANGELOG.md", "SECURITY.md", "CONTRIBUTING.md"):
+        p = candidate_root / name
+        if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(root_resolved):
+            allowlisted.append(p)
+    docs_dir = candidate_root / "docs"
+    if docs_dir.is_dir() and not docs_dir.is_symlink():
+        for p in sorted(docs_dir.glob("*.md")):
+            if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(root_resolved):
+                allowlisted.append(p)
+
+    doc_filter = (doc_name or "").strip().lower().replace("\\", "/")
+    terms = [t for t in re.findall(r"[a-z0-9_.-]+", query.lower()) if len(t) >= 2] or [query.lower().strip()]
+    hits: list[dict[str, Any]] = []
+    searched = 0
+    for path in allowlisted:
+        rel = path.relative_to(candidate_root).as_posix()
+        if doc_filter and doc_filter not in rel.lower() and doc_filter != path.name.lower():
+            continue
+        searched += 1
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        heading = rel
+        for idx, line in enumerate(lines):
+            stripped = line.strip()
+            if stripped.startswith("#"):
+                heading = stripped.lstrip("#").strip()[:120] or heading
+            lower_line = stripped.lower()
+            score = sum(1 for term in terms if term in lower_line)
+            if query.lower().strip() in lower_line:
+                score += 2
+            if score > 0 and stripped:
+                window = " ".join(l.strip() for l in lines[max(0, idx - 1):min(len(lines), idx + 3)] if l.strip())
+                hits.append({
+                    "document": rel,
+                    "heading": heading,
+                    "line": idx + 1,
+                    "score": score,
+                    "snippet": window[:360],
+                })
+    hits.sort(key=lambda item: (-item["score"], item["document"], item["line"]))
+    deduped: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, int]] = set()
+    for hit in hits:
+        key = (hit["document"], hit["line"] // 4)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        deduped.append({k: v for k, v in hit.items() if k != "line"})
+        if len(deduped) >= limit:
+            break
+    return _safe_mcp_payload({
+        "query": query,
+        "matches": deduped,
+        "searched_files": searched,
+        "read_only": True,
+    })
+
+
 def _execute_mcp_non_plan_sync_tool(
     name: str,
     arguments: dict[str, Any],
@@ -666,10 +842,9 @@ def _execute_mcp_non_plan_sync_tool(
     groq_configured: bool = False,
     session_id: str | None = None,
     principal_hash: str | None = None,
+    oauth_scopes: list[str] | None = None,
 ) -> dict[str, Any]:
-    if name not in _TOOL_NAMES:
-        audit.record(tool_name=name, origin="", status="rejected", summary={"reason": "unknown_tool"})
-        raise HTTPException(404, detail={"code": "unknown_mcp_tool", "message": f"Unknown MCP tool: {name}"})
+    _authorize_mcp_tool_call(name, audit=audit, oauth_scopes=oauth_scopes)
 
     try:
         transport = active_browser_transport()
@@ -677,13 +852,15 @@ def _execute_mcp_non_plan_sync_tool(
         audit.record(tool_name=name, origin="", status="rejected", summary={"reason": "invalid_transport_config"})
         raise HTTPException(422, detail={"code": "invalid_transport_config", "message": str(exc)}) from exc
 
+    visible_names = [t["name"] for t in visible_mcp_tools()]
     if name == "assistant_get_status":
         EmptyArgs.model_validate(arguments)
         result = {
             "mcp_enabled": True,
             "agentic_v3_enabled": env_flag("AGENTIC_V3_ENABLED", False),
+            "read_only_mode": is_mcp_read_only_mode(),
             "transport": transport.capabilities(),
-            "tools": [t["name"] for t in MCP_STANDARD_TOOLS],
+            "tools": visible_names,
         }
         audit.record(tool_name=name, origin="", status="ok", summary={"transport": transport.transport_kind})
         return result
@@ -695,6 +872,8 @@ def _execute_mcp_non_plan_sync_tool(
             "mcp_enabled": True,
             "agentic_v3_enabled": env_flag("AGENTIC_V3_ENABLED", False),
             "cloud_browser_enabled": env_flag("CLOUD_BROWSER_ENABLED", False),
+            "read_only_mode": is_mcp_read_only_mode(),
+            "oauth_enabled": is_mcp_oauth_enabled(),
             "groq_configured": bool(groq_configured),
         }
         audit.record(tool_name=name, origin="", status="ok", summary={"status": "ok"})
@@ -706,6 +885,8 @@ def _execute_mcp_non_plan_sync_tool(
             "supported_protocol_versions": list(MCP_SUPPORTED_PROTOCOL_VERSIONS),
             "transport": transport.capabilities(),
             "privacy_modes": ["local_only", "cloud_allowed"],
+            "read_only_mode": is_mcp_read_only_mode(),
+            "oauth_enabled": is_mcp_oauth_enabled(),
             "limits": {
                 "max_payload_bytes": _mcp_max_payload_bytes(),
                 "session_ttl_seconds": _mcp_session_ttl_seconds(),
@@ -729,6 +910,12 @@ def _execute_mcp_non_plan_sync_tool(
             ],
         }
         audit.record(tool_name=name, origin="", status="ok", summary={"actions": len(ALLOWED_ACTIONS)})
+        return result
+
+    if name == "assistant_search_documentation":
+        parsed = SearchDocsArgs.model_validate(arguments)
+        result = _search_repo_documentation(parsed.query, doc_name=parsed.doc_name, limit=parsed.limit)
+        audit.record(tool_name=name, origin="local_docs", status="ok", summary={"matches": len(result["matches"])})
         return result
 
     if name == "assistant_inspect_page_summary":
@@ -1000,8 +1187,10 @@ def execute_mcp_tool(
     groq_configured: bool = False,
     session_id: str | None = None,
     principal_hash: str | None = None,
+    oauth_scopes: list[str] | None = None,
 ) -> dict[str, Any]:
     """Validate and execute one strictly scoped MCP tool call synchronously."""
+    _authorize_mcp_tool_call(name, audit=audit, oauth_scopes=oauth_scopes)
     if name == "assistant_propose_plan":
         if not env_flag("AGENTIC_V3_ENABLED", False):
             raise HTTPException(409, detail={"code": "agentic_disabled", "message": "Enable AGENTIC_V3_ENABLED before proposing plans."})
@@ -1040,6 +1229,7 @@ def execute_mcp_tool(
         groq_configured=groq_configured,
         session_id=session_id,
         principal_hash=principal_hash,
+        oauth_scopes=oauth_scopes,
     )
 
 
@@ -1054,8 +1244,10 @@ async def execute_mcp_tool_async(
     ollama_caller=None,
     session_id: str | None = None,
     principal_hash: str | None = None,
+    oauth_scopes: list[str] | None = None,
 ) -> dict[str, Any]:
     """Async MCP tool execution enabling live AI planning & recovery while preserving security boundaries."""
+    _authorize_mcp_tool_call(name, audit=audit, oauth_scopes=oauth_scopes)
     if name == "assistant_propose_plan":
         if not env_flag("AGENTIC_V3_ENABLED", False):
             raise HTTPException(409, detail={"code": "agentic_disabled", "message": "Enable AGENTIC_V3_ENABLED before proposing plans."})
@@ -1132,6 +1324,7 @@ async def execute_mcp_tool_async(
         groq_configured=groq_configured,
         session_id=session_id,
         principal_hash=principal_hash,
+        oauth_scopes=oauth_scopes,
     )
 
 
@@ -1177,13 +1370,24 @@ def create_mcp_well_known_router() -> APIRouter:
             raise HTTPException(status_code=404, detail="Not Found")
         host = (request.headers.get("host") or "127.0.0.1:8000").strip()
         scheme = "https" if is_trusted_https_request(request, host) else "http"
-        issuer = os.getenv("MCP_OAUTH_ISSUER", "").strip()
-        auth_servers = [issuer] if issuer.startswith("https://") else []
+        issuer = os.getenv("MCP_OAUTH_ISSUER", "").strip().rstrip("/")
+        if issuer.startswith("https://"):
+            auth_servers = [issuer]
+        elif is_mcp_oauth_enabled():
+            auth_servers = [oauth_issuer_for_request(request)]
+        else:
+            auth_servers = []
+        scopes = (
+            list(supported_mcp_oauth_scopes())
+            if (is_mcp_oauth_enabled() or is_mcp_read_only_mode())
+            else ["mcp:read", "mcp:plan", "mcp:task"]
+        )
         return {
             "resource": f"{scheme}://{host}/mcp",
             "authorization_servers": auth_servers,
             "bearer_methods_supported": ["header"],
-            "scopes_supported": ["mcp:read", "mcp:plan", "mcp:task"],
+            "scopes_supported": scopes,
+            "read_only_mode": is_mcp_read_only_mode(),
             "auth_mode": "oauth2_or_static_bearer" if auth_servers else "static_bearer_token",
         }
 
@@ -1217,11 +1421,38 @@ def create_mcp_router(
     def require_mcp_access(request: Request) -> None:
         if not env_flag("MCP_SERVER_ENABLED", False):
             raise HTTPException(status_code=404, detail="Not Found")
-        require_bearer_token(
-            request.headers.get("authorization", ""),
-            "MCP_API_TOKEN",
-            label="MCP",
-        )
+        req_state = getattr(request, "state", None)
+        if req_state is not None and getattr(req_state, "mcp_oauth_context", None):
+            return
+        auth_hdr = request.headers.get("authorization", "")
+        scheme, _, supplied = auth_hdr.partition(" ")
+        if scheme.lower() == "bearer" and supplied:
+            oauth_ctx = verify_oauth_access_token(supplied, get_orchestrator().store)
+            if oauth_ctx is not None:
+                if req_state is not None:
+                    req_state.mcp_oauth_context = oauth_ctx
+                return
+        try:
+            require_bearer_token(
+                auth_hdr,
+                "MCP_API_TOKEN",
+                label="MCP",
+            )
+        except HTTPException as exc:
+            oauth_ready = is_mcp_oauth_enabled() and bool(os.getenv("MCP_OAUTH_ADMIN_PASSWORD", "").strip())
+            if exc.status_code == 503 and oauth_ready:
+                raise HTTPException(
+                    status_code=401,
+                    detail={"code": "unauthorized", "message": "MCP authorization credential is missing or invalid."},
+                ) from exc
+            raise
+
+    def _request_principal_and_scopes(request: Request) -> tuple[str, list[str] | None]:
+        req_state = getattr(request, "state", None)
+        oauth_ctx = getattr(req_state, "mcp_oauth_context", None) if req_state is not None else None
+        if isinstance(oauth_ctx, dict) and oauth_ctx.get("principal_hash"):
+            return str(oauth_ctx["principal_hash"]), list(oauth_ctx.get("scopes") or [])
+        return _hash_principal(request.headers.get("authorization", "")), None
 
     router = APIRouter(
         prefix="/mcp",
@@ -1293,7 +1524,7 @@ def create_mcp_router(
                 http_status=400,
             )
 
-        principal_hash = _hash_principal(request.headers.get("authorization", ""))
+        principal_hash, oauth_scopes = _request_principal_and_scopes(request)
         req_origin = (request.headers.get("origin") or "").strip()
 
         try:
@@ -1340,7 +1571,7 @@ def create_mcp_router(
                             "serverInfo": {
                                 "name": "browser-assistant-mcp",
                                 "title": "Browser Assistant Standard MCP Server",
-                                "version": "2.9.62",
+                                "version": "3.0.1",
                             },
                             "instructions": (
                                 "Scoped Browser Assistant MCP server. Plans always require explicit Chrome extension UI approval; "
@@ -1468,7 +1699,7 @@ def create_mcp_router(
                     if claim_key:
                         orch.store.finish_mcp_request(sid, claim_key, status="completed")
                     return _format_mcp_success_response(
-                        {"jsonrpc": "2.0", "id": req_id, "result": {"tools": MCP_STANDARD_TOOLS}},
+                        {"jsonrpc": "2.0", "id": req_id, "result": {"tools": visible_mcp_tools()}},
                         wants_sse=wants_sse,
                         headers=session_headers,
                     )
@@ -1513,6 +1744,7 @@ def create_mcp_router(
                             ollama_caller=ollama_caller,
                             session_id=sid or None,
                             principal_hash=principal_hash,
+                            oauth_scopes=oauth_scopes,
                         )
                         if isinstance(raw_res, dict) and raw_res.get("id"):
                             produced_task_id = str(raw_res["id"])
@@ -1587,7 +1819,7 @@ def create_mcp_router(
         sid = (request.headers.get("mcp-session-id") or "").strip()
         if not sid:
             raise HTTPException(400, detail={"code": "missing_session_id", "message": "Mcp-Session-Id header is required."})
-        principal_hash = _hash_principal(request.headers.get("authorization", ""))
+        principal_hash, _oauth_scopes = _request_principal_and_scopes(request)
         try:
             session, expired = orch.store.lookup_mcp_session(sid, touch=False)
             if session is None:
@@ -1608,7 +1840,7 @@ def create_mcp_router(
     # Preserved legacy Phase 2/3 REST/RPC routes
     @router.get("/tools")
     def list_tools():
-        return {"tools": MCP_STANDARD_TOOLS}
+        return {"tools": visible_mcp_tools()}
 
     @router.post("/call")
     async def call_tool(
@@ -1619,7 +1851,7 @@ def create_mcp_router(
         try:
             audit = McpAuditStore(orch.store)
             groq_ok = bool(groq_configured_provider()) if groq_configured_provider else False
-            principal_hash = _hash_principal(request.headers.get("authorization", ""))
+            principal_hash, oauth_scopes = _request_principal_and_scopes(request)
             result = await execute_mcp_tool_async(
                 req.name,
                 req.arguments,
@@ -1629,6 +1861,7 @@ def create_mcp_router(
                 groq_caller=groq_caller,
                 ollama_caller=ollama_caller,
                 principal_hash=principal_hash or None,
+                oauth_scopes=oauth_scopes,
             )
             return {"tool": req.name, "result": result}
         except ValidationError as exc:
@@ -1648,14 +1881,14 @@ def create_mcp_router(
         try:
             audit = McpAuditStore(orch.store)
             if req.method == "tools/list":
-                return {"jsonrpc": "2.0", "id": req.id, "result": {"tools": MCP_STANDARD_TOOLS}}
+                return {"jsonrpc": "2.0", "id": req.id, "result": {"tools": visible_mcp_tools()}}
             if req.method == "tools/call":
                 name = req.params.get("name")
                 arguments = req.params.get("arguments") or {}
                 if not isinstance(name, str) or not isinstance(arguments, dict):
                     raise HTTPException(422, detail={"code": "invalid_params", "message": "tools/call requires string name and object arguments."})
                 groq_ok = bool(groq_configured_provider()) if groq_configured_provider else False
-                principal_hash = _hash_principal(request.headers.get("authorization", ""))
+                principal_hash, oauth_scopes = _request_principal_and_scopes(request)
                 result = await execute_mcp_tool_async(
                     name,
                     arguments,
@@ -1665,6 +1898,7 @@ def create_mcp_router(
                     groq_caller=groq_caller,
                     ollama_caller=ollama_caller,
                     principal_hash=principal_hash or None,
+                    oauth_scopes=oauth_scopes,
                 )
                 return {
                     "jsonrpc": "2.0",

@@ -29,6 +29,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exception_handlers import http_exception_handler
 from local_security import configured_secrets, env_flag, install_local_guards, redact, sanitize_data
 from agentic_memory import AgentMemoryUnavailableError
+from agentic_oauth import create_mcp_oauth_router, is_mcp_oauth_enabled, verify_oauth_access_token
 from vision_images import (compress_image_base64, unique_image_blocks, collect_image_evidence,
                            cross_check_visual_answers, relative_percentage_question, RELATIVE_PERCENTAGE_INSTRUCTION,
                            answer_permutation, cross_check_text_answers, solve_matrix_choice, solve_row_parallel_choice,
@@ -244,7 +245,13 @@ async def lifespan(_app: FastAPI):
             client.close()
 
 
-app = FastAPI(title="Browser Assistant API", version="3.0.0", lifespan=lifespan)
+def _verify_main_mcp_oauth_token(token: str):
+    if not is_mcp_oauth_enabled():
+        return None
+    return verify_oauth_access_token(token, get_agentic_orchestrator().store)
+
+
+app = FastAPI(title="Browser Assistant API", version="3.0.1", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,
@@ -252,6 +259,7 @@ install_local_guards(
         "/agent": ("AGENT_API_TOKEN", "AGENTIC_V3_ENABLED", "Agentic"),
         "/mcp": ("MCP_API_TOKEN", "MCP_SERVER_ENABLED", "MCP"),
     },
+    mcp_token_verifier=_verify_main_mcp_oauth_token,
 )
 
 @app.exception_handler(HTTPException)
@@ -2429,6 +2437,7 @@ app.include_router(
     )
 )
 app.include_router(create_mcp_well_known_router())
+app.include_router(create_mcp_oauth_router(lambda: get_agentic_orchestrator().store))
 
 def resolve_server_bind() -> tuple[str, int]:
     """Resolve bind host and port cleanly for local loopback, Docker, and hosted Render/PaaS runtimes."""

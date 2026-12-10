@@ -1,3 +1,9 @@
+# Browser Assistant 3.0.1
+
+- Add an opt-in, default-disabled OAuth 2.1 + PKCE (`S256`) authorization server (`server/agentic_oauth.py`, gated by `MCP_OAUTH_ENABLED=false` and `MCP_OAUTH_ADMIN_PASSWORD`) supporting `RFC 8414` discovery metadata, `RFC 7591` Dynamic Client Registration for trusted remote MCP client origins, `RFC 7009` revocation, single-use authorization codes, rotating refresh tokens, and replay-triggered family revocation alongside existing `MCP_API_TOKEN` Bearer authentication.
+- Add safe read-only remote MCP filtering (`MCP_READ_ONLY_TOOLS_ONLY=false` by default) and `assistant_search_documentation` (offline allowlisted markdown search over repository documentation) so remote MCP deployments can expose only health, capability, documentation, and sanitized page-summary tools while rejecting mutating/planning actions (`403 read_only_mcp_mode`) and preserving `OMNIMIND_ENABLED=false` and `CLOUD_BROWSER_ENABLED=false`.
+- Preserve all V3.0.0 QA Control, Text Scan, Vision Scan, answer verification, SQLite history, journal drafting, and six-subject (`60`-module) syllabus protections as well as retired ERP/mobile removals.
+
 # Browser Assistant 3.0.0
 
 - Introduce opt-in Agentic V3.0 task orchestration (`AGENTIC_V3_ENABLED=false` by default) featuring deterministic goal/origin policy checks, latency- and privacy-aware model routing across Groq and optional Ollama, structured task plans, before/after DOM evidence verification, failure classification, bounded retries/replanning, and cancellation.
