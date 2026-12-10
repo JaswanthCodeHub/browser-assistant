@@ -1,3 +1,11 @@
+# 3.0.0
+
+- Add opt-in Agentic V3.0 orchestration (`AGENTIC_V3_ENABLED=false` by default) with goal classification, capability/latency/local-privacy model routing across Groq and optional Ollama, structured plan policy validation, evidence-based postcondition verification, intelligent failure classification, bounded self-correction, adaptive replanning, and task cancellation.
+- Add Streamable HTTP MCP `v2025-11-25` server (`MCP_SERVER_ENABLED=false` by default) with `15` schema-validated `assistant_*` tools, RFC 9728 protected-resource metadata discovery, session & principal ownership enforcement, single-use context-bound approval grants, and independent `SERVER_API_TOKEN` / `AGENT_API_TOKEN` / `MCP_API_TOKEN` authentication.
+- Add optional read-only-by-default OmniMind MCP Brain stdio integration (`OMNIMIND_ENABLED=false`) for sanitized experience context retrieval and gated checkpoints alongside authoritative SQLite task state.
+- Harden backend security boundaries: reject caller-supplied actor/privilege fields, prevent pre-auth task/browser-session state disclosure, enforce SSRF/DNS-rebinding protections in `CloudBrowserTransport` (`CLOUD_BROWSER_ENABLED=false`), validate origin/host suffix matching and trusted reverse-proxy headers, and run Docker containers as non-root `appuser` with automatic cloud `0.0.0.0:$PORT` bind resolution.
+- Remove the retired ERP assignment tracking and mobile notification subsystems (`erp-*`, `mobile-*`, Web Push, VAPID, ntfy.sh, QR pairing, mobile gateway, and `erp-reminder-tick.yml`) while preserving QA Control, Text/Vision Scan, matrix/fraction/code verification, SQLite scan history, the journal prompt, and all six subject syllabi (`60` modules).
+
 # 2.9.62
 
 - Preserve all numeric matrices and their labels when a single MathML block contains a complete equation, instead of flattening its rows and duplicate renderer copies.

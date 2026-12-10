@@ -4,10 +4,12 @@ services:
       context: ./server
     image: ${DOCKER_IMAGE:-browser-assistant-server:latest}
     env_file:
-      - ./server/.env
+      - path: ./server/.env
+        required: false
     environment:
       SERVER_HOST: 0.0.0.0
       OLLAMA_HOST: http://host.docker.internal:11434
+      AGENT_TRUST_DOCKER_HOST_OLLAMA: "true"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:

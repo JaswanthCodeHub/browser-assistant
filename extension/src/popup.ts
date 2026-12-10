@@ -50,6 +50,36 @@ saveBackend?.addEventListener('click', async () => {
     }
 });
 
+const agenticEnabledInput = document.querySelector<HTMLInputElement>('#agentic-enabled');
+const agenticTokenInput = document.querySelector<HTMLInputElement>('#agentic-token');
+const saveAgenticBtn = document.querySelector<HTMLButtonElement>('#save-agentic');
+const agenticSettingsStatus = document.getElementById('agentic-settings-status');
+if (chrome.storage?.local) {
+    void chrome.storage.local.get(['assistantAgenticEnabled', 'assistantAgenticToken']).then(saved => {
+        if (agenticEnabledInput) agenticEnabledInput.checked = saved?.assistantAgenticEnabled === true;
+        if (agenticTokenInput) agenticTokenInput.value = typeof saved?.assistantAgenticToken === 'string' ? saved.assistantAgenticToken : '';
+    }).catch(() => {});
+}
+saveAgenticBtn?.addEventListener('click', async () => {
+    try {
+        const enabled = Boolean(agenticEnabledInput?.checked);
+        const token = agenticTokenInput?.value.trim() || '';
+        if (enabled && !token) {
+            throw Error('An Agentic API token is required before enabling Agentic V3.');
+        }
+        await chrome.storage.local.set({assistantAgenticEnabled: enabled, assistantAgenticToken: token});
+        if (agenticSettingsStatus) {
+            agenticSettingsStatus.textContent = enabled ? 'Agentic V3 enabled (token saved).' : 'Agentic V3 disabled.';
+            agenticSettingsStatus.hidden = false;
+        }
+    } catch (error) {
+        if (agenticSettingsStatus) {
+            agenticSettingsStatus.textContent = error.message;
+            agenticSettingsStatus.hidden = false;
+        }
+    }
+});
+
 const journalCountdown = document.getElementById('journal-countdown');
 let journalTimers: AssistantJournalTimer[] = [];
 function showJournalCountdown() {

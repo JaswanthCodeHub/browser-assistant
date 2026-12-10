@@ -11,3 +11,11 @@
 !journal_syllabus.json
 !local_security.py
 !vision_images.py
+!agentic_memory.py
+!agentic_planner.py
+!agentic_router.py
+!agentic_verifier.py
+!agentic_orchestrator.py
+!agentic_transport.py
+!agentic_mcp.py
+!omnimind_client.py

@@ -161,6 +161,7 @@ test('floating and separate panels in Chromium', {timeout: 120_000}, async t => 
                 }
                 return Response.json({
                     answer_verified: true,
+                    ...(body.require_answer_agreement ? {answer_agreement: true} : {}),
                     provider: 'local test',
                     results: JSON.stringify([{type: 'mcq', question: 'What is 6 + 7?', answer: 'Option C: 13'}]),
                 });

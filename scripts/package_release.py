@@ -9,8 +9,12 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 EXTENSION = ('manifest.json', 'background.js', 'editor-bridge.js', 'automation-policy.js',
              'detached-panel-background.js', 'detached-panel.html', 'detached-panel.js',
-             'question-visuals.js', 'answer-requests.js', 'coding-automation.js', 'coding-batch.js', 'content.js', 'journal-automation.js', 'popup.html', 'popup.js', 'styles.css')
-BACKEND = ('server/main.py', 'server/workspace_server.py', 'server/code_contract.py', 'server/local_security.py', 'server/vision_images.py', 'server/journal.py', 'server/journal_prompt.md', 'server/journal_syllabus.json', 'server/practice_quiz.html', 'server/requirements.txt', 'server/requirements.lock.txt',
+             'question-visuals.js', 'answer-requests.js', 'coding-automation.js', 'coding-batch.js', 'content.js', 'journal-automation.js',
+             'agentic-bootstrap.js', 'agentic-policy.js', 'agentic-extractor.js', 'agentic-executor.js', 'agentic-monitor.js',
+             'popup.html', 'popup.js', 'styles.css')
+BACKEND = ('server/main.py', 'server/workspace_server.py', 'server/code_contract.py', 'server/local_security.py', 'server/vision_images.py', 'server/journal.py',
+           'server/agentic_memory.py', 'server/agentic_planner.py', 'server/agentic_router.py', 'server/agentic_verifier.py', 'server/agentic_orchestrator.py', 'server/agentic_transport.py', 'server/agentic_mcp.py', 'server/omnimind_client.py',
+           'server/journal_prompt.md', 'server/journal_syllabus.json', 'server/practice_quiz.html', 'server/requirements.txt', 'server/requirements.lock.txt',
            'server/.env.example', 'server/Dockerfile', 'server/.dockerignore',
            'docker-compose.yml', 'README.md', 'LICENSE', 'CONTRIBUTING.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md', 'CHANGELOG.md',
            'docs/SETUP.md', 'docs/API.md', 'docs/JOURNALS.md', 'docs/ARCHITECTURE.md', 'docs/AUDIT.md', 'docs/LAUNCH.md',
@@ -28,10 +32,11 @@ def release_files():
     tests = tuple(path.relative_to(ROOT).as_posix() for path in sorted((ROOT/'extension').glob('*.test.cts')))
     tests += tuple(path.relative_to(ROOT).as_posix() for path in sorted((ROOT/'server').glob('test_*.py')))
     source = tuple(dict.fromkeys((*extension_assets, *typescript, *BACKEND, *tests, 'extension/fixtures/ccbp-ordering.html',
-        'package.json','package-lock.json','tsconfig.json','.gitignore','.editorconfig','AGENTS.md','scripts/check_repo.py',
-        'scripts/package_release.py','scripts/mark_workspace_build.cjs','scripts/start_journal_assistant.ps1','scripts/smoke_backend.py','scripts/test_separate_panel.cjs',
+        'package.json','package-lock.json','tsconfig.json','.gitignore','.editorconfig','AGENTS.md',
+        'scripts/check_repo.py','scripts/package_release.py',
+        'scripts/mark_workspace_build.cjs','scripts/start_journal_assistant.ps1','scripts/smoke_backend.py','scripts/test_separate_panel.cjs',
         'scripts/test_classroom_browser.cjs', 'scripts/test_manual_scan_browser.cjs', 'scripts/test_external_ide_browser.cjs', 'scripts/test_pseudocode_browser.cjs', 'scripts/test_sentence_scan_browser.cjs', 'scripts/test_keyword_transform_browser.cjs',
-        'scripts/test_writing_browser.cjs', 'scripts/test_vision_recovery_browser.cjs', '.github/workflows/ci.yml','.github/workflows/release.yml')))
+        'scripts/test_writing_browser.cjs', 'scripts/test_vision_recovery_browser.cjs', 'scripts/test_phase2_browser.cjs', '.github/workflows/ci.yml','.github/workflows/release.yml')))
     return [('extension',extension),('backend',BACKEND),('source',source)]
 
 
@@ -74,10 +79,11 @@ def validate_inputs(groups):
         runtime.update(group.get('js',[])+group.get('css',[]))
     assert runtime.issubset(EXTENSION), 'Manifest runtime file is absent from the archive'
     docker_allowed = set(re.findall(r'^!(.+)$',(ROOT/'server/.dockerignore').read_text(),re.M))
-    for line in (ROOT/'server/Dockerfile').read_text().splitlines():
-        if line.startswith('COPY '):
-            for source in line.split()[1:-1]:
-                assert source in docker_allowed, f'Docker excludes required file: {source}'
+    for dockerfile_name in ('server/Dockerfile',):
+        for line in (ROOT/dockerfile_name).read_text().splitlines():
+            if line.startswith('COPY '):
+                for source in line.split()[1:-1]:
+                    assert source in docker_allowed, f'Docker excludes required file ({dockerfile_name}): {source}'
 
 
 def main():
