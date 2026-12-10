@@ -743,6 +743,17 @@ def _render_consent_html(
 </html>"""
 
 
+_CSP_TRUSTED_REDIRECT_ORIGINS: tuple[str, ...] = (
+    "https://chatgpt.com",
+    "https://chat.openai.com",
+    "https://auth.openai.com",
+    "https://platform.openai.com",
+    "https://claude.ai",
+    "https://claude.com",
+    "https://console.anthropic.com",
+)
+
+
 def _render_oauth_notice_html(title: str, message: str) -> str:
     return (
         "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
@@ -752,7 +763,23 @@ def _render_oauth_notice_html(title: str, message: str) -> str:
     )
 
 
-def _security_html_response(content: str, *, status_code: int = 200) -> HTMLResponse:
+def _security_html_response(
+    content: str,
+    *,
+    status_code: int = 200,
+    allowed_form_origins: tuple[str, ...] = (),
+) -> HTMLResponse:
+    form_sources = ["'self'"]
+    for orig in allowed_form_origins:
+        clean = str(orig or "").strip()
+        if clean and clean not in form_sources and not any(ch.isspace() or ch == ";" for ch in clean):
+            form_sources.append(clean)
+    csp = (
+        "default-src 'none'; "
+        "style-src 'unsafe-inline'; "
+        f"form-action {' '.join(form_sources)}; "
+        "frame-ancestors 'none'"
+    )
     return HTMLResponse(
         content=content,
         status_code=status_code,
@@ -760,7 +787,7 @@ def _security_html_response(content: str, *, status_code: int = 200) -> HTMLResp
             "Cache-Control": "no-store",
             "Pragma": "no-cache",
             "X-Frame-Options": "DENY",
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+            "Content-Security-Policy": csp,
         },
     )
 
@@ -905,7 +932,8 @@ def create_mcp_oauth_router(memory_store: AgentMemoryStore | Callable[[], AgentM
             csrf_token=csrf_token,
             read_only_mode=is_mcp_read_only_mode(),
         )
-        return _security_html_response(page, status_code=200)
+        form_origins = tuple(sorted(_allowed_redirect_origins() | set(_CSP_TRUSTED_REDIRECT_ORIGINS) | {redirect_origin}))
+        return _security_html_response(page, status_code=200, allowed_form_origins=form_origins)
 
     @router.post("/oauth/authorize")
     async def oauth_authorize_post(request: Request):
@@ -921,7 +949,10 @@ def create_mcp_oauth_router(memory_store: AgentMemoryStore | Callable[[], AgentM
             return _security_html_response(_render_oauth_notice_html("OAuth Unavailable", str(exc)), status_code=503)
         if not auth_req:
             return _security_html_response(
-                _render_oauth_notice_html("Authorization Expired", "Invalid, expired, or already-used authorization request."),
+                _render_oauth_notice_html(
+                    "Authorization Expired",
+                    "Invalid, expired, or already-used authorization request. Close this tab and restart Connect in your MCP client.",
+                ),
                 status_code=400,
             )
         if action != "approve":

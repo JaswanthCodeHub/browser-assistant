@@ -1,3 +1,8 @@
+# 3.0.2
+
+- Allow validated client callback origins and trusted OAuth redirect destinations alongside `'self'` in the OAuth consent `Content-Security-Policy` `form-action` header (`server/agentic_oauth.py`) so browsers follow `POST /oauth/authorize` `303` redirects back to Claude and ChatGPT instead of blocking navigation and causing duplicate submission `Authorization Expired` errors.
+- Retain strict `default-src 'none'`, `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `Cache-Control: no-store`, mandatory PKCE `S256`, `600s` authorization request expiration, and single-use CSRF consumption, with added unit regression assertions for consent CSP headers and expired authorization requests.
+
 # 3.0.1
 
 - Add opt-in standards-compliant OAuth 2.1 + PKCE (`S256`) + Dynamic Client Registration (`RFC 7591`) + `RFC 8414` / `RFC 9728` authorization server (`MCP_OAUTH_ENABLED=false` by default) in `server/agentic_oauth.py` for remote MCP connectors while preserving static `MCP_API_TOKEN` Bearer support and independent `SERVER_API_TOKEN` / `AGENT_API_TOKEN` scoping.

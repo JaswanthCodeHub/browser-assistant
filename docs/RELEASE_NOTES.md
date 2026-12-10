@@ -1,3 +1,8 @@
+# Browser Assistant 3.0.2
+
+- Fix Chromium CSP `form-action` blocking of OAuth `POST /oauth/authorize` `303` callback redirects (`server/agentic_oauth.py`) by explicitly permitting `'self'`, the validated client `redirect_origin`, and trusted MCP callback origins while preserving `default-src 'none'`, `frame-ancestors 'none'`, mandatory `S256` PKCE, single-use CSRF validation, `600s` request TTLs, timing-safe operator authentication, and `MCP_READ_ONLY_TOOLS_ONLY` safeguards.
+- Add regression tests verifying strict consent CSP headers and `400 Authorization Expired` rejection on expired OAuth requests (`server/test_phase7_mcp_oauth.py`), validated end-to-end with real Chrome form submission, official `@modelcontextprotocol/sdk`, Docker, extension tests, and Python unittest suites.
+
 # Browser Assistant 3.0.1
 
 - Add an opt-in, default-disabled OAuth 2.1 + PKCE (`S256`) authorization server (`server/agentic_oauth.py`, gated by `MCP_OAUTH_ENABLED=false` and `MCP_OAUTH_ADMIN_PASSWORD`) supporting `RFC 8414` discovery metadata, `RFC 7591` Dynamic Client Registration for trusted remote MCP client origins, `RFC 7009` revocation, single-use authorization codes, rotating refresh tokens, and replay-triggered family revocation alongside existing `MCP_API_TOKEN` Bearer authentication.
