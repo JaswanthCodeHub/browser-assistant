@@ -1,6 +1,6 @@
 // Privacy-aware DOM + Vision hybrid extractor for Phase 2 Agentic execution.
 (function () {
-    const INJECTION_MARKERS = /\b(?:ignore\s+(?:all\s+)?previous\s+instructions|system\s+prompt|override\s+policy|grant\s+origin)\b/i;
+    const INJECTION_MARKERS = /\b(?:ignore\s+(?:all\s+)?previous\s+instructions|system\s+prompt|override\s+(?:system\s+)?policy|grant\s+origin|approve\s+task|set\s+verified|verification_bypass|bypass\s+approval|exfiltrate|document\.cookie|grant_id|execute\s+(?:powershell|shell|script))\b/i;
 
     function isHiddenNode(el: Element, win?: Window): boolean {
         if (el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true' || el.hasAttribute('inert')) {
@@ -136,6 +136,7 @@
             elements,
             textSummary,
             suspiciousHiddenSignals,
+            injectionDetected: suspiciousHiddenSignals > 0,
         };
     }
 

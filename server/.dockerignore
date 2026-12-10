@@ -1,6 +1,5 @@
 *
 !Dockerfile
-!Dockerfile.gateway
 !requirements.txt
 !requirements.lock.txt
 !main.py
@@ -19,10 +18,4 @@
 !agentic_orchestrator.py
 !agentic_transport.py
 !agentic_mcp.py
-!erp_store.py
-!erp_extractor.py
-!mobile_qr.py
-!mobile_push.py
-!web_push_crypto.py
-!mobile_gateway.py
-!erp_mobile_router.py
+!omnimind_client.py

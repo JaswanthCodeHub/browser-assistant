@@ -1,3 +1,12 @@
+# Browser Assistant 3.0.0
+
+- Introduce opt-in Agentic V3.0 task orchestration (`AGENTIC_V3_ENABLED=false` by default) featuring deterministic goal/origin policy checks, latency- and privacy-aware model routing across Groq and optional Ollama, structured task plans, before/after DOM evidence verification, failure classification, bounded retries/replanning, and cancellation.
+- Add standards-compliant Streamable HTTP MCP `v2025-11-25` support (`MCP_SERVER_ENABLED=false` by default) exposing `15` `assistant_*` tools with schema-validated error envelopes, RFC 9728 OAuth protected-resource discovery metadata, per-session and per-principal ownership isolation, and strictly scoped `SERVER_API_TOKEN`, `AGENT_API_TOKEN`, and `MCP_API_TOKEN` credentials.
+- Integrate an optional stdio client for an external OmniMind MCP Brain (`OMNIMIND_ENABLED=false`, `OMNIMIND_READ_ONLY=true` by default) providing principal-isolated context lookup, secret redaction, `Me/` private-note exclusion, write approval gates, and transparent SQLite fallback.
+- Strengthen execution safety and cloud readiness: reject forged actor/privilege parameters and cross-origin/cross-principal state probes, enforce `principal_hash` ownership on browser sessions, validate trusted proxy headers and exact Render/Koyeb hostnames, harden `CloudBrowserTransport` against SSRF while keeping `CLOUD_BROWSER_ENABLED=false`, and update the non-root Docker image for automatic `0.0.0.0:$PORT` PaaS binding.
+- Retire ERP assignment tracking, mobile PWA/QR pairing, Web Push/VAPID/ntfy.sh reminders, the separate mobile cloud gateway, and the hourly ERP GitHub Actions scheduler. Existing QA Control workflows, Text Scan, Vision Scan, mathematical/matrix/fraction/code verification, SQLite history, the journal prompt, and all six subject syllabi (`60` modules) remain preserved.
+- Verification uses mocked providers, isolated temporary databases, Docker container tests with an official `@modelcontextprotocol/sdk` client, and local Chromium fixtures; live external SaaS connectors and public cloud deployment require explicit user authorization and live HTTPS/OAuth configuration.
+
 # Browser Assistant 2.9.62
 
 - Fix numeric matrix questions whose raw TeX/MathJax rendering changed the extracted question identity during an answer request. Read every matrix in an inline equation, retain labels and signs, remove duplicate renderer text and normalize equivalent TeX/MathML numeric layouts to the same row-separated representation.

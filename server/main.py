@@ -25,9 +25,10 @@ from weakref import WeakKeyDictionary
 from code_contract import (coding_samples, validate_starter_interface, normalize_starter_code, prepare_starter,
                            python_list_return, returned_list_samples, sample_output_matches)
 from fastapi import Query, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exception_handlers import http_exception_handler
 from local_security import configured_secrets, env_flag, install_local_guards, redact, sanitize_data
+from agentic_memory import AgentMemoryUnavailableError
 from vision_images import (compress_image_base64, unique_image_blocks, collect_image_evidence,
                            cross_check_visual_answers, relative_percentage_question, RELATIVE_PERCENTAGE_INSTRUCTION,
                            answer_permutation, cross_check_text_answers, solve_matrix_choice, solve_row_parallel_choice,
@@ -105,8 +106,6 @@ FAST_CODE_MODE = env_flag("FAST_CODE_MODE", True)
 STRICT_REPAIR_REVIEW = env_flag("STRICT_REPAIR_REVIEW", False)
 AGENTIC_V3_ENABLED = env_flag("AGENTIC_V3_ENABLED", False)
 MCP_SERVER_ENABLED = env_flag("MCP_SERVER_ENABLED", False)
-ERP_MONITOR_ENABLED = env_flag("ERP_MONITOR_ENABLED", False)
-MOBILE_REMINDERS_ENABLED = env_flag("MOBILE_REMINDERS_ENABLED", False)
 TEXT_SOLVE_CONCURRENCY = max(1, int(os.getenv("TEXT_SOLVE_CONCURRENCY", "4")))
 VISION_SOLVE_CONCURRENCY = max(1, int(os.getenv("VISION_SOLVE_CONCURRENCY", "2")))
 CONCURRENCY_WAIT_SECONDS = max(0.05, float(os.getenv("CONCURRENCY_WAIT_SECONDS", "5.0")))
@@ -236,40 +235,42 @@ def initialize_history_database() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     initialize_history_database()
-    scheduler_task = None
-    if env_flag("ERP_MONITOR_ENABLED", ERP_MONITOR_ENABLED) or env_flag("MOBILE_REMINDERS_ENABLED", MOBILE_REMINDERS_ENABLED):
-        from mobile_push import run_scheduler_tick
-        interval = max(60, int(os.getenv("ERP_CLOUD_POLL_SECONDS", "900")))
-
-        async def _erp_scheduler_loop():
-            while True:
-                await asyncio.sleep(interval)
-                try:
-                    await run_scheduler_tick(get_erp_store())
-                except Exception as exc:
-                    logger.warning(f"ERP/mobile scheduler tick skipped: {redact(exc, configured_secrets(_groq_keys))}")
-
-        scheduler_task = asyncio.create_task(_erp_scheduler_loop())
     try:
         yield
     finally:
-        if scheduler_task is not None:
-            scheduler_task.cancel()
-            try:
-                await scheduler_task
-            except asyncio.CancelledError:
-                pass
+        if _shared_agentic_orchestrator is not None:
+            await _shared_agentic_orchestrator.aclose()
         for client in _groq_clients:
             client.close()
 
 
-app = FastAPI(title="Browser Assistant API", version="2.9.62", lifespan=lifespan)
-install_local_guards(app)
+app = FastAPI(title="Browser Assistant API", version="3.0.0", lifespan=lifespan)
+install_local_guards(
+    app,
+    allow_extension_cors=True,
+    scoped_token_prefixes={
+        "/agent": ("AGENT_API_TOKEN", "AGENTIC_V3_ENABLED", "Agentic"),
+        "/mcp": ("MCP_API_TOKEN", "MCP_SERVER_ENABLED", "MCP"),
+    },
+)
 
 @app.exception_handler(HTTPException)
 async def safe_http_error(request, exc):
     exc.detail = sanitize_data(exc.detail, configured_secrets(_groq_keys))
     return await http_exception_handler(request, exc)
+
+
+@app.exception_handler(AgentMemoryUnavailableError)
+async def handle_agentic_storage_unavailable(_request, _exc):
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": {
+                "code": "agent_memory_unavailable",
+                "message": "Agentic memory storage is temporarily unavailable.",
+            }
+        },
+    )
 
 class PageContent(BaseModel):
     text: str
@@ -414,9 +415,6 @@ async def health():
         "code_default_language": CODE_DEFAULT_LANGUAGE,
         "agentic_v3_enabled": env_flag("AGENTIC_V3_ENABLED", AGENTIC_V3_ENABLED),
         "mcp_server_enabled": env_flag("MCP_SERVER_ENABLED", MCP_SERVER_ENABLED),
-        "erp_monitor_enabled": env_flag("ERP_MONITOR_ENABLED", ERP_MONITOR_ENABLED),
-        "mobile_reminders_enabled": env_flag("MOBILE_REMINDERS_ENABLED", MOBILE_REMINDERS_ENABLED),
-        "erp_cloud_readonly_configured": bool(os.getenv("ERP_CLOUD_READONLY_URL", "").strip()),
     }
 
 
@@ -2380,52 +2378,74 @@ from journal import register_journal, load_syllabus
 register_journal(app, try_journal_cloud, try_ollama)
 
 from agentic_orchestrator import create_agentic_router
-from agentic_mcp import create_mcp_router
+from agentic_mcp import create_mcp_router, create_mcp_well_known_router
 _shared_agentic_orchestrator = None
+
+
+async def _agentic_groq_caller(messages: list, model: str) -> str:
+    return await try_groq(
+        messages,
+        model=model,
+        temperature=0.0,
+        _token_limit=min(GROQ_COMPLETION_TOKEN_LIMIT, 2048),
+        structured=True,
+    )
+
+
+async def _agentic_ollama_caller(messages: list) -> str:
+    return await try_ollama(messages, temperature=0.0)
+
+
+def _agentic_groq_available() -> bool:
+    return (get_groq_client() is not None) and (time.monotonic() >= _groq_disabled_until)
 
 
 def get_agentic_orchestrator():
     global _shared_agentic_orchestrator
     if _shared_agentic_orchestrator is None:
         from agentic_orchestrator import AgenticOrchestrator
-        _shared_agentic_orchestrator = AgenticOrchestrator()
+        _shared_agentic_orchestrator = AgenticOrchestrator(
+            groq_caller=_agentic_groq_caller,
+            ollama_caller=_agentic_ollama_caller,
+            groq_configured_provider=_agentic_groq_available,
+        )
     return _shared_agentic_orchestrator
 
 
 app.include_router(
     create_agentic_router(
         orchestrator_provider=get_agentic_orchestrator,
-        groq_configured_provider=lambda: get_groq_client() is not None,
+        groq_configured_provider=_agentic_groq_available,
+        groq_caller=_agentic_groq_caller,
+        ollama_caller=_agentic_ollama_caller,
     )
 )
 app.include_router(
     create_mcp_router(
         orchestrator_provider=get_agentic_orchestrator,
-        groq_configured_provider=lambda: get_groq_client() is not None,
+        groq_configured_provider=_agentic_groq_available,
+        groq_caller=_agentic_groq_caller,
+        ollama_caller=_agentic_ollama_caller,
     )
 )
+app.include_router(create_mcp_well_known_router())
 
-from erp_mobile_router import create_erp_router, create_mobile_router
-_shared_erp_store = None
+def resolve_server_bind() -> tuple[str, int]:
+    """Resolve bind host and port cleanly for local loopback, Docker, and hosted Render/PaaS runtimes."""
+    is_paas = bool(
+        os.getenv("RENDER", "").strip()
+        or os.getenv("RENDER_EXTERNAL_HOSTNAME", "").strip()
+        or os.getenv("KOYEB_PUBLIC_DOMAIN", "").strip()
+    )
+    host = os.getenv("SERVER_HOST", "").strip() or ("0.0.0.0" if is_paas else "127.0.0.1")
+    raw_port = os.getenv("SERVER_PORT", "").strip() or os.getenv("PORT", "").strip() or "8000"
+    return host, int(raw_port)
 
-
-def get_erp_store():
-    global _shared_erp_store
-    if _shared_erp_store is None:
-        from erp_store import ErpMonitorStore
-        _shared_erp_store = ErpMonitorStore()
-    return _shared_erp_store
-
-
-app.include_router(create_erp_router(store_provider=get_erp_store))
-app.include_router(create_mobile_router(store_provider=get_erp_store))
 
 if __name__ == "__main__":
     # The extension talks to this API through its background worker. Binding to
     # loopback keeps direct local runs unavailable to other network devices.
-    # Docker overrides SERVER_HOST because its published port is already bound
-    # to the host loopback interface in docker-compose.yml.
+    # Docker and hosted Render/Koyeb services override host/port cleanly.
     from workspace_server import run_workspace_server
-    raise SystemExit(run_workspace_server(
-        os.getenv("SERVER_HOST", "127.0.0.1"), int(os.getenv("SERVER_PORT", "8000")), app.version,
-    ))
+    bind_host, bind_port = resolve_server_bind()
+    raise SystemExit(run_workspace_server(bind_host, bind_port, app.version))

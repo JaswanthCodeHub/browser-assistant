@@ -56,7 +56,7 @@
 
     async function executeAuthorizedStep(step: ExecutionStep, opts: ExecuteOptions): Promise<{
         ok: boolean;
-        failure_class?: 'TRANSIENT_NETWORK' | 'STALE_ELEMENT' | 'VALIDATION_ERROR' | 'PERMISSION_DENIED' | 'USER_ABORT' | 'POLICY_BLOCKED';
+        failure_class?: 'TRANSIENT_NETWORK' | 'STALE_ELEMENT' | 'VALIDATION_ERROR' | 'PERMISSION_DENIED' | 'USER_ABORT' | 'POLICY_BLOCKED' | 'CHANGED_WEBPAGE' | 'MISSING_EVIDENCE' | 'STALE_CONTEXT';
         error_message?: string;
         before_snapshot: Record<string, unknown>;
         after_snapshot: Record<string, unknown>;
@@ -141,6 +141,7 @@
                         before_snapshot: beforeSnapshot,
                         after_snapshot: {
                             url: snapshot.url,
+                            digest: domDigest(opts.doc),
                             evidence_present: Boolean(snapshot.textSummary || snapshot.elements.length),
                             elements: snapshot.elements,
                             summary: snapshot.textSummary.slice(0, 1000),
@@ -195,7 +196,7 @@
                         failure_class: 'STALE_ELEMENT' as const,
                         error_message: `Target element not found or ambiguous: ${step.target_selector || '(missing)'}`,
                         before_snapshot: beforeSnapshot,
-                        after_snapshot: {url: beforeUrl},
+                        after_snapshot: {url: beforeUrl, element_missing: true},
                     };
                 }
                 if (targetEl.matches(':disabled') || targetEl.getAttribute('aria-disabled') === 'true') {
@@ -230,7 +231,9 @@
                         before_snapshot: beforeSnapshot,
                         after_snapshot: {
                             url: safeLocationUrl(opts.loc),
+                            digest: domDigest(opts.doc),
                             value_retained: retained,
+                            observed_value: nextVal,
                             dom_changed: domDigest(opts.doc) !== beforeDigest,
                         },
                     };

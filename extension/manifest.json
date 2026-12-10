@@ -1,7 +1,7 @@
 {
     "manifest_version": 3,
     "name": "Browser Assistant",
-  "version": "2.9.62",
+  "version": "3.0.0",
     "description": "Scans webpages for MCQs and coding problems. Powered by Groq (cloud) and Ollama (local fallback).",
     "permissions": [
         "activeTab",
@@ -31,8 +31,7 @@
                 "coding-batch.js",
                 "content.js",
                 "journal-automation.js",
-                "agentic-bootstrap.js",
-                "erp-monitor.js"
+                "agentic-bootstrap.js"
             ],
             "css": [
                 "styles.css"

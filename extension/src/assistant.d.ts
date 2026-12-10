@@ -31,7 +31,6 @@ interface AssistantMessage {
     origins?: string[];
     origin?: string;
     tokenRequired?: boolean;
-    items?: unknown[];
 }
 
 interface AssistantMessageResponse {
@@ -247,6 +246,7 @@ interface Window {
             }[];
             textSummary: string;
             suspiciousHiddenSignals: number;
+            injectionDetected?: boolean;
         };
         wrapUntrustedSnapshot(snapshot: unknown): string;
         redactScreenshotRegions(dataUrl: string, rects: {x: number; y: number; width: number; height: number}[]): Promise<string>;
@@ -254,7 +254,7 @@ interface Window {
     BrowserAssistantAgenticExecutor?: {
         executeAuthorizedStep(step: any, opts: any): Promise<{
             ok: boolean;
-            failure_class?: 'TRANSIENT_NETWORK' | 'STALE_ELEMENT' | 'VALIDATION_ERROR' | 'PERMISSION_DENIED' | 'USER_ABORT' | 'POLICY_BLOCKED';
+            failure_class?: 'TRANSIENT_NETWORK' | 'STALE_ELEMENT' | 'VALIDATION_ERROR' | 'PERMISSION_DENIED' | 'USER_ABORT' | 'POLICY_BLOCKED' | 'CHANGED_WEBPAGE' | 'MISSING_EVIDENCE' | 'STALE_CONTEXT';
             error_message?: string;
             before_snapshot: Record<string, unknown>;
             after_snapshot: Record<string, unknown>;
@@ -264,10 +264,6 @@ interface Window {
         mount(): Promise<void>;
         unmount(): void;
         getSnapshot(): {mounted: boolean; state: string; originAllowed: boolean};
-    };
-    BrowserAssistantErpMonitor?: {
-        extractErpSubmissionsFromDom(doc: Document, loc: Location): unknown[];
-        syncNow(force?: boolean): Promise<{ok: boolean; syncedCount: number}>;
     };
     monaco?: { editor?: {
         getEditors?(): AssistantMonacoEditor[];

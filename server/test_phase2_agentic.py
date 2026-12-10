@@ -6,15 +6,23 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
-from agentic_memory import AgentMemoryStore, extract_origin, sanitize_origin_url
+from agentic_memory import (
+    AgentMemoryStore,
+    AgentMemoryUnavailableError,
+    extract_origin,
+    sanitize_origin_url,
+)
 from agentic_orchestrator import (
     AgenticOrchestrator,
     ApproveTaskRequest,
     CreateTaskRequest,
     StepObservationRequest,
+    create_agentic_router,
 )
+from agentic_mcp import create_mcp_router
 from agentic_planner import (
     MAX_PLAN_STEPS,
     PlanStep,
@@ -301,3 +309,265 @@ class Phase2BAgenticCoreTests(unittest.TestCase):
                 dep(DummyReq("Bearer wrong"))
             self.assertEqual(bad_auth.exception.status_code, 401)
             dep(DummyReq("Bearer agent-secret-token"))
+
+    def test_phase3a_approval_binding_replay_protection_and_error_handling(self):
+        test_app = FastAPI()
+        test_app.include_router(create_agentic_router(orchestrator_provider=lambda: self.orch))
+        test_app.include_router(create_mcp_router(orchestrator_provider=lambda: self.orch))
+        client = TestClient(test_app, raise_server_exceptions=False)
+
+        env = {
+            "AGENTIC_V3_ENABLED": "true",
+            "MCP_SERVER_ENABLED": "true",
+            "AGENT_API_TOKEN": "agt-phase3a-token",
+            "MCP_API_TOKEN": "mcp-phase3a-token",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            ah = {"Authorization": "Bearer agt-phase3a-token"}
+            mh = {"Authorization": "Bearer mcp-phase3a-token"}
+
+            plan_res = client.post(
+                "/agent/plan",
+                headers=ah,
+                json={
+                    "goal": "Read form fixture safely",
+                    "url": "http://127.0.0.1:8000/practice?token=secret",
+                    "privacy_mode": "local_only",
+                    "dom_snapshot": {"elements": [{"tag": "input"}]},
+                },
+            )
+            self.assertEqual(plan_res.status_code, 200)
+            task = plan_res.json()
+            tid = task["id"]
+            digest = task["metadata"]["context_digest"]
+
+            # Malformed origin on /approve and /step must return 422, never 500
+            bad_approve = client.post(
+                f"/agent/tasks/{tid}/approve",
+                headers=ah,
+                json={"origin": "not-a-url", "approved_step_ids": ["s1"], "trusted_user_gesture": True},
+            )
+            self.assertEqual(bad_approve.status_code, 422)
+            self.assertEqual(bad_approve.json()["detail"]["code"], "invalid_origin")
+
+            # Same-origin different path mismatch blocked cleanly with 403
+            wrong_page = client.post(
+                f"/agent/tasks/{tid}/approve",
+                headers=ah,
+                json={
+                    "origin": "http://127.0.0.1:8000",
+                    "page_url": "http://127.0.0.1:8000/different-page",
+                    "context_digest": digest,
+                    "approved_step_ids": ["s1"],
+                    "trusted_user_gesture": True,
+                },
+            )
+            self.assertEqual(wrong_page.status_code, 403)
+            self.assertEqual(wrong_page.json()["detail"]["code"], "page_context_mismatch")
+
+            # MCP cannot touch extension_ui tasks (ownership checked BEFORE state, preventing state disclosure)
+            mcp_bypass = client.post(
+                "/mcp/call",
+                headers=mh,
+                json={
+                    "name": "assistant_run_approved_step",
+                    "arguments": {
+                        "task_id": tid,
+                        "step_id": "s1",
+                        "origin": "http://127.0.0.1:8000",
+                        "trusted_user_approval": True,
+                        "after_snapshot": {"evidence_present": True},
+                    },
+                },
+            )
+            self.assertEqual(mcp_bypass.status_code, 403)
+            self.assertEqual(mcp_bypass.json()["detail"]["code"], "task_ownership_mismatch")
+
+            # Even on an MCP-owned task, MCP cannot self-approve AWAITING_APPROVAL or pass forged snapshots
+            mcp_own = client.post(
+                "/mcp/call",
+                headers=mh,
+                json={
+                    "name": "assistant_propose_plan",
+                    "arguments": {
+                        "goal": "Read public docs safely",
+                        "url": "http://127.0.0.1:8000/practice",
+                        "privacy_mode": "local_only",
+                        "dom_snapshot": {"elements": [{"tag": "p", "text": "Docs"}]},
+                    },
+                },
+            )
+            self.assertEqual(mcp_own.status_code, 200, mcp_own.text)
+            mcp_tid = mcp_own.json()["result"]["id"]
+            mcp_own_bypass = client.post(
+                "/mcp/call",
+                headers=mh,
+                json={
+                    "name": "assistant_run_approved_step",
+                    "arguments": {
+                        "task_id": mcp_tid,
+                        "step_id": "s1",
+                        "origin": "http://127.0.0.1:8000",
+                        "trusted_user_approval": True,
+                        "after_snapshot": {"evidence_present": True},
+                    },
+                },
+            )
+            self.assertEqual(mcp_own_bypass.status_code, 403)
+            self.assertEqual(mcp_own_bypass.json()["detail"]["code"], "browser_approval_required")
+
+            # Approve s1 with matching page_url and context_digest
+            ok_approve = client.post(
+                f"/agent/tasks/{tid}/approve",
+                headers=ah,
+                json={
+                    "origin": "http://127.0.0.1:8000",
+                    "page_url": "http://127.0.0.1:8000/practice",
+                    "context_digest": digest,
+                    "approved_step_ids": ["s1"],
+                    "trusted_user_gesture": True,
+                },
+            )
+            self.assertEqual(ok_approve.status_code, 200)
+            grant_id = ok_approve.json()["metadata"]["approval_grants"]["s1"]["grant_id"]
+
+            # HTTP /step missing grant_id or wrong grant_id must fail 403
+            no_grant = client.post(
+                f"/agent/tasks/{tid}/step",
+                headers=ah,
+                json={
+                    "step_id": "s1",
+                    "origin": "http://127.0.0.1:8000",
+                    "after_snapshot": {"url": "http://127.0.0.1:8000/practice", "evidence_present": True},
+                },
+            )
+            self.assertEqual(no_grant.status_code, 403)
+            self.assertEqual(no_grant.json()["detail"]["code"], "invalid_approval_grant")
+
+            # Malformed origin on /step returns 422, never 500
+            bad_step = client.post(
+                f"/agent/tasks/{tid}/step",
+                headers=ah,
+                json={"step_id": "s1", "origin": "bad-origin", "grant_id": grant_id},
+            )
+            self.assertEqual(bad_step.status_code, 422)
+
+            # Valid s1 execution completes s1 and consumes its single-use grant
+            ok_step = client.post(
+                f"/agent/tasks/{tid}/step",
+                headers=ah,
+                json={
+                    "step_id": "s1",
+                    "origin": "http://127.0.0.1:8000",
+                    "page_url": "http://127.0.0.1:8000/practice",
+                    "grant_id": grant_id,
+                    "before_snapshot": {"url": "http://127.0.0.1:8000/practice", "digest": "5:form:"},
+                    "after_snapshot": {"url": "http://127.0.0.1:8000/practice", "evidence_present": True, "summary": "form"},
+                },
+            )
+            self.assertEqual(ok_step.status_code, 200)
+            self.assertEqual(ok_step.json()["decision"], "AWAITING_APPROVAL")
+
+            # Re-approving already completed stale step s1 fails 409
+            stale_reapprove = client.post(
+                f"/agent/tasks/{tid}/approve",
+                headers=ah,
+                json={"origin": "http://127.0.0.1:8000", "approved_step_ids": ["s1"], "trusted_user_gesture": True},
+            )
+            self.assertEqual(stale_reapprove.status_code, 409)
+            self.assertEqual(stale_reapprove.json()["detail"]["code"], "stale_step_approval")
+
+            # Direct MCP execution source is blocked at orchestrator level too
+            with self.assertRaises(HTTPException) as mcp_actor:
+                self.orch.approve_task(
+                    tid,
+                    ApproveTaskRequest(origin="http://127.0.0.1:8000", approved_step_ids=["s2"], trusted_user_gesture=True),
+                    actor_scope="mcp",
+                )
+            self.assertEqual(mcp_actor.exception.status_code, 403)
+
+            # Future EXTERNAL_OR_SUBMIT step cannot be batch pre-approved ahead of current_step_index
+            task_ext = self.store.create_task(
+                goal="Fill and submit practice form",
+                page_url="http://127.0.0.1:8000/practice",
+                state="AWAITING_APPROVAL",
+                privacy_mode="local_only",
+                plan={
+                    "goal": "Fill and submit practice form",
+                    "origin": "http://127.0.0.1:8000",
+                    "steps": [
+                        {"id": "s1", "action": "observe", "description": "Read", "risk_tier": "READ_ONLY", "expected_postcondition": "ok", "max_retries": 1},
+                        {"id": "s2", "action": "click", "target_selector": "#submit", "description": "Submit", "risk_tier": "EXTERNAL_OR_SUBMIT", "expected_postcondition": "done", "max_retries": 0},
+                    ],
+                },
+                metadata={"context_digest": "a" * 32, "approval_grants": {}},
+            )
+            preapprove_ext = client.post(
+                f"/agent/tasks/{task_ext['id']}/approve",
+                headers=ah,
+                json={"origin": "http://127.0.0.1:8000", "approved_step_ids": ["s1", "s2"], "trusted_user_gesture": True},
+            )
+            self.assertEqual(preapprove_ext.status_code, 422)
+            self.assertEqual(preapprove_ext.json()["detail"]["code"], "sensitive_step_preapproval_blocked")
+
+            # Contradictory snapshot (evidence_present=True with empty summary and elements) fails verification
+            app_ext = self.orch.approve_task(
+                task_ext["id"],
+                ApproveTaskRequest(origin="http://127.0.0.1:8000", approved_step_ids=["s1"], trusted_user_gesture=True),
+            )
+            g_ext = app_ext["metadata"]["approval_grants"]["s1"]["grant_id"]
+            bad_snap = client.post(
+                f"/agent/tasks/{task_ext['id']}/step",
+                headers=ah,
+                json={
+                    "step_id": "s1",
+                    "origin": "http://127.0.0.1:8000",
+                    "grant_id": g_ext,
+                    "after_snapshot": {"url": "http://127.0.0.1:8000/practice", "evidence_present": True, "summary": "", "elements": []},
+                },
+            )
+            self.assertEqual(bad_snap.status_code, 200)
+            self.assertEqual(bad_snap.json()["decision"], "FAILED")
+
+            # Unwritable storage returns sanitized HTTP 503 without leaking filesystem path
+            blocker = Path(self.tempdir.name) / "regular_file_blocker"
+            blocker.write_text("x", encoding="utf-8")
+            broken_orch = AgenticOrchestrator(store=AgentMemoryStore(blocker / "agent_memory.db"))
+            broken_app = FastAPI()
+            broken_app.include_router(create_agentic_router(orchestrator_provider=lambda: broken_orch))
+            broken_app.include_router(create_mcp_router(orchestrator_provider=lambda: broken_orch))
+            broken_client = TestClient(broken_app, raise_server_exceptions=False)
+            mem_res = broken_client.post("/agent/plan", headers=ah, json={"goal": "Inspect box", "url": "http://127.0.0.1:8000/practice"})
+            self.assertEqual(mem_res.status_code, 503)
+            self.assertEqual(mem_res.json()["detail"]["code"], "agent_memory_unavailable")
+            self.assertNotIn("regular_file_blocker", mem_res.text)
+            mcp_mem = broken_client.get("/mcp/audit", headers=mh)
+            self.assertEqual(mcp_mem.status_code, 503)
+            self.assertNotIn("regular_file_blocker", mcp_mem.text)
+
+    def test_memory_pruning_keeps_active_tasks_and_bounds_terminal_rows(self):
+        # Create 2 active + 25 completed tasks and prune to max_tasks=20
+        active_ids = []
+        for i in range(2):
+            t = self.store.create_task(
+                goal=f"Active {i}",
+                page_url="http://127.0.0.1:8000/practice",
+                state="AWAITING_APPROVAL",
+                privacy_mode="local_only",
+                plan={"steps": []},
+            )
+            active_ids.append(t["id"])
+        for i in range(25):
+            self.store.create_task(
+                goal=f"Done {i}",
+                page_url="http://127.0.0.1:8000/practice",
+                state="COMPLETED",
+                privacy_mode="local_only",
+                plan={"steps": []},
+            )
+        removed = self.store.prune_terminal_tasks(max_tasks=20)
+        self.assertEqual(removed, 7)
+        remaining = self.store.list_tasks(limit=100)
+        self.assertEqual(len(remaining), 20)
+        for aid in active_ids:
+            self.assertIsNotNone(self.store.get_task(aid))

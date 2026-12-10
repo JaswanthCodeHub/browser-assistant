@@ -10,6 +10,18 @@
     let isOpen = true;
     let originAllowed = false;
     let mountGeneration = 0;
+    let planningGeneration = 0;
+    let recoveryGeneration = 0;
+    let sessionRegistered = false;
+    const browserSessionId = newClientTaskId().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+    const cancelledTaskIds = new Set<string>();
+
+    function newClientTaskId(): string {
+        if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+            return crypto.randomUUID();
+        }
+        return `agent_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`;
+    }
 
     function formatAgentError(res: AssistantMessageResponse, fallback: string): string {
         const detailMsg = (res?.data as {detail?: {message?: string} | string})?.detail;
@@ -37,6 +49,59 @@
             } catch (error) {
                 reject(error);
             }
+        });
+    }
+
+    function safeCurrentPageUrl(): string {
+        const origin = window.location?.origin || '';
+        const pathname = window.location?.pathname || '/';
+        return origin && origin !== 'null' ? `${origin}${pathname}` : String(window.location?.href || '').split(/[?#]/)[0];
+    }
+
+    function sendAgentMessageBestEffort(msg: AssistantMessage): void {
+        try {
+            chrome.runtime?.sendMessage?.(msg, () => {
+                void chrome.runtime?.lastError;
+            });
+        } catch {
+            // Best-effort non-blocking notification (never breaks UI or unit mocks).
+        }
+    }
+
+    function syncBrowserSessionHeartbeat(active: boolean) {
+        if (!active) {
+            if (!sessionRegistered) return;
+            sessionRegistered = false;
+            sendAgentMessageBestEffort({
+                action: 'agent:api',
+                path: `/agent/sessions/${browserSessionId}`,
+                method: 'DELETE',
+            });
+            return;
+        }
+        if (!originAllowed) return;
+        const extractor = window.BrowserAssistantAgenticExtractor;
+        const policy = window.BrowserAssistantAgenticPolicy;
+        if (!extractor || !policy) return;
+        if (policy.detectRestrictedContext(window.location, document).restricted) return;
+        const snap = extractor.extractSanitizedDomSnapshot(document, window.location);
+        const elementCount = Array.isArray(snap.elements) ? snap.elements.length : 0;
+        const summaryLen = typeof snap.textSummary === 'string' ? snap.textSummary.length : 0;
+        sessionRegistered = true;
+        sendAgentMessageBestEffort({
+            action: 'agent:api',
+            path: '/agent/sessions/heartbeat',
+            method: 'POST',
+            body: {
+                browser_session_id: browserSessionId,
+                page_url: safeCurrentPageUrl(),
+                dom_digest: `dom:${elementCount}:${summaryLen}`,
+                summary: {
+                    title: String(document.title || '').slice(0, 80),
+                    element_count: elementCount,
+                },
+                ttl_seconds: 120,
+            },
         });
     }
 
@@ -85,7 +150,8 @@
         const stateBadge = document.createElement('span');
         stateBadge.className = 'badge';
         stateBadge.id = 'agentic-state-badge';
-        stateBadge.textContent = state;
+        const ver = currentTask?.plan?.plan_version ? ` v${currentTask.plan.plan_version}` : '';
+        stateBadge.textContent = `${state}${ver}`;
         const toggle = document.createElement('button');
         toggle.type = 'button';
         toggle.textContent = isOpen ? 'Hide' : 'Show';
@@ -114,9 +180,14 @@
             if (!isTrustedEvent(e)) return;
             const policy = window.BrowserAssistantAgenticPolicy;
             if (!policy) return;
-            if (originAllowed) await policy.revokeOrigin(window.location.href);
-            else await policy.grantOrigin(window.location.href);
+            if (originAllowed) {
+                syncBrowserSessionHeartbeat(false);
+                await policy.revokeOrigin(window.location.href);
+            } else {
+                await policy.grantOrigin(window.location.href);
+            }
             await refreshOriginState();
+            if (originAllowed) syncBrowserSessionHeartbeat(true);
             renderMonitor();
         };
         originRow.append(originLabel, originBtn);
@@ -195,6 +266,44 @@
             shell.appendChild(approveRow);
         }
 
+        const recoverPending = Boolean(state === 'PAUSED' && currentTask?.metadata?.recovery_pending);
+        if (recoverPending) {
+            const recoverRow = document.createElement('div');
+            recoverRow.className = 'row';
+            const recoverBtn = document.createElement('button');
+            recoverBtn.type = 'button';
+            recoverBtn.id = 'agentic-recover-btn';
+            recoverBtn.textContent = 'Recover & Replan';
+            recoverBtn.disabled = !originAllowed;
+            recoverBtn.onclick = async e => {
+                if (!isTrustedEvent(e)) return;
+                await recoverActiveTask();
+            };
+            recoverRow.appendChild(recoverBtn);
+            shell.appendChild(recoverRow);
+        }
+
+        if (currentTask && (steps.length || ['COMPLETED', 'FAILED', 'CANCELLED', 'PAUSED'].includes(state))) {
+            const doneCount = Array.isArray(currentTask.steps)
+                ? currentTask.steps.filter((s: any) => s?.status === 'COMPLETED').length
+                : Math.min(currentIdx, steps.length);
+            const failCount = Array.isArray(currentTask.steps)
+                ? currentTask.steps.filter((s: any) => s?.status === 'FAILED' || s?.status === 'UNVERIFIED').length
+                : 0;
+            const replanCount = Array.isArray(currentTask?.metadata?.recovery_attempts)
+                ? currentTask.metadata.recovery_attempts.length
+                : 0;
+            const summary = document.createElement('div');
+            summary.className = 'msg';
+            summary.id = 'agentic-report-summary';
+            const provider = currentTask?.metadata?.route_provider || 'none';
+            const expCount = Number(currentTask?.metadata?.memory_context_used?.count || 0);
+            const cacheTag = currentTask?.metadata?.plan_cache_hit ? ' · Cached' : '';
+            const expTag = expCount > 0 ? ` · Mem ${expCount}` : '';
+            summary.textContent = `Plan v${currentTask?.plan?.plan_version || 1} · Verified ${doneCount}/${steps.length} · Failed checks ${failCount} · Recoveries ${replanCount} · Provider ${provider}${expTag}${cacheTag}`;
+            shell.appendChild(summary);
+        }
+
         if (statusMessage || currentTask?.error) {
             const msg = document.createElement('div');
             msg.className = 'msg';
@@ -221,6 +330,15 @@
             renderMonitor();
             return;
         }
+        const myPlanningGen = ++planningGeneration;
+        const clientTaskId = newClientTaskId();
+        currentTask = {
+            id: clientTaskId,
+            goal,
+            origin: window.location.origin,
+            state: 'PLANNING',
+            plan: {steps: []},
+        };
         statusMessage = 'Planning…';
         renderMonitor();
         const snapshot = extractor.extractSanitizedDomSnapshot(document, window.location);
@@ -234,15 +352,31 @@
                 privacy_mode: privacyMode,
                 requires_vision: false,
                 dom_snapshot: snapshot,
+                task_id: clientTaskId,
             },
         });
+        if (myPlanningGen !== planningGeneration || cancelledTaskIds.has(clientTaskId)) {
+            return;
+        }
         if (!res.ok) {
+            currentTask = null;
             statusMessage = formatAgentError(res, 'Planning failed.');
             renderMonitor();
             return;
         }
         currentTask = res.data;
-        statusMessage = 'Plan ready for trusted approval.';
+        const meta = currentTask?.metadata || {};
+        if (currentTask?.state === 'AWAITING_CLARIFICATION') {
+            statusMessage = currentTask.error || 'Goal needs clarification before planning.';
+        } else if (currentTask?.state === 'FAILED') {
+            statusMessage = currentTask.error || 'Planning failed.';
+        } else if (meta.plan_source === 'ai_dynamic') {
+            statusMessage = `AI plan ready (${meta.route_provider || 'provider'}/${meta.route_model || 'model'}).`;
+        } else if (meta.fallback_used) {
+            statusMessage = 'Safe read-only fallback plan ready for approval.';
+        } else {
+            statusMessage = 'Plan ready for trusted approval.';
+        }
         renderMonitor();
     }
 
@@ -256,12 +390,16 @@
         }
         activeAbort?.abort();
         activeAbort = new AbortController();
+        const pageUrl = safeCurrentPageUrl();
+        const contextDigest = currentTask?.metadata?.context_digest;
         const approveRes = await sendAgentMessage({
             action: 'agent:api',
             path: `/agent/tasks/${currentTask.id}/approve`,
             method: 'POST',
             body: {
                 origin: window.location.origin,
+                page_url: pageUrl,
+                ...(typeof contextDigest === 'string' && contextDigest.length >= 16 ? {context_digest: contextDigest} : {}),
                 approved_step_ids: [stepId],
                 trusted_user_gesture: true,
             },
@@ -280,6 +418,7 @@
 
         const executor = window.BrowserAssistantAgenticExecutor;
         if (!executor) return;
+        const stepGrantId = currentTask?.metadata?.approval_grants?.[step.id]?.grant_id;
         const maxRetries = step.risk_tier === 'EXTERNAL_OR_SUBMIT' ? 0 : Math.min(2, Number(step.max_retries ?? 1));
         for (let attempt = 1; attempt <= 1 + maxRetries; attempt++) {
             const outcome = await executor.executeAuthorizedStep(step, {
@@ -297,9 +436,14 @@
                 body: {
                     step_id: step.id,
                     origin: window.location.origin,
+                    page_url: safeCurrentPageUrl(),
+                    ...(typeof stepGrantId === 'string' && stepGrantId.length >= 8 ? {grant_id: stepGrantId} : {}),
                     attempt,
                     before_snapshot: outcome.before_snapshot,
                     after_snapshot: outcome.after_snapshot,
+                    ...(typeof outcome.before_snapshot?.digest === 'string' && outcome.before_snapshot.digest
+                        ? {expected_dom_digest: String(outcome.before_snapshot.digest).slice(0, 500)}
+                        : {}),
                     failure_class: outcome.failure_class || null,
                     error_message: outcome.error_message || '',
                 },
@@ -316,12 +460,65 @@
         renderMonitor();
     }
 
-    async function cancelActiveTask() {
-        activeAbort?.abort();
+    async function recoverActiveTask() {
         if (!currentTask?.id) return;
+        const extractor = window.BrowserAssistantAgenticExtractor;
+        const policy = window.BrowserAssistantAgenticPolicy;
+        if (!extractor || !policy) return;
+        await refreshOriginState();
+        if (!originAllowed) {
+            statusMessage = 'Origin authorization is required before recovery.';
+            renderMonitor();
+            return;
+        }
+        const restricted = policy.detectRestrictedContext(window.location, document);
+        if (restricted.restricted) {
+            statusMessage = restricted.reason;
+            renderMonitor();
+            return;
+        }
+        const targetId = String(currentTask.id);
+        const myRecGen = ++recoveryGeneration;
+        statusMessage = 'Recovering plan…';
+        renderMonitor();
+        const fresh = extractor.extractSanitizedDomSnapshot(document, window.location);
         const res = await sendAgentMessage({
             action: 'agent:api',
-            path: `/agent/tasks/${currentTask.id}/cancel`,
+            path: `/agent/tasks/${targetId}/recover`,
+            method: 'POST',
+            body: {
+                origin: window.location.origin,
+                page_url: safeCurrentPageUrl(),
+                fresh_dom_snapshot: fresh,
+                reason: currentTask?.error || 'Recover after step failure or stale context.',
+                allow_ai_replan: true,
+            },
+        });
+        if (myRecGen !== recoveryGeneration || cancelledTaskIds.has(targetId)) {
+            return;
+        }
+        if (!res.ok || !res.data) {
+            statusMessage = formatAgentError(res, 'Recovery replanning failed.');
+            renderMonitor();
+            return;
+        }
+        currentTask = res.data;
+        statusMessage = currentTask.state === 'AWAITING_APPROVAL'
+            ? `Recovered plan v${currentTask?.plan?.plan_version || 2} ready for explicit approval.`
+            : (currentTask.error || `Task ${currentTask.state}`);
+        renderMonitor();
+    }
+
+    async function cancelActiveTask() {
+        planningGeneration += 1;
+        recoveryGeneration += 1;
+        activeAbort?.abort();
+        if (!currentTask?.id) return;
+        const targetId = String(currentTask.id);
+        cancelledTaskIds.add(targetId);
+        const res = await sendAgentMessage({
+            action: 'agent:api',
+            path: `/agent/tasks/${targetId}/cancel`,
             method: 'POST',
             body: {},
         });
@@ -329,6 +526,7 @@
             currentTask = res.data;
             statusMessage = 'Task aborted.';
         } else {
+            currentTask = {...currentTask, state: 'CANCELLED'};
             statusMessage = formatAgentError(res, 'Task aborted locally.');
         }
         renderMonitor();
@@ -355,6 +553,7 @@
     function unmount() {
         mountGeneration += 1;
         activeAbort?.abort();
+        syncBrowserSessionHeartbeat(false);
         host?.remove();
         host = null;
         shadow = null;

@@ -35,59 +35,6 @@
             <button id="save-agentic" type="button">Save Agentic settings</button>
             <p id="agentic-settings-status" role="status" hidden></p>
         </section>
-        <details id="mobile-connection-section" class="popup-card mobile-connection-card" aria-labelledby="mobile-connection-title">
-            <summary id="mobile-connection-title" class="mobile-connection-heading">Mobile Connection</summary>
-            <div class="mobile-connection-body">
-                <label><input id="erp-mobile-enabled" type="checkbox"> Enable ERP Monitoring &amp; Mobile Reminders</label>
-                <label for="erp-token">ERP API token</label>
-                <input id="erp-token" type="password" autocomplete="off">
-                <label for="mobile-token">Mobile API token</label>
-                <input id="mobile-token" type="password" autocomplete="off">
-                <label for="mobile-public-url">Optional HTTPS Mobile Gateway / Tunnel URL</label>
-                <input id="mobile-public-url" type="url" placeholder="https://127.0.0.1:8443" autocomplete="off">
-                <label><input id="mobile-sync-to-cloud" type="checkbox"> Sync ERP deadlines &amp; mobile pairing directly to this HTTPS Gateway (laptop-off cloud mode)</label>
-                <button id="save-erp-mobile" type="button">Save ERP &amp; Mobile settings</button>
-                <p id="erp-mobile-settings-status" role="status" hidden></p>
-
-                <div class="mobile-subsection">
-                    <strong>Connection Status</strong>
-                    <p id="mobile-connection-status" role="status">Disabled</p>
-                    <div class="mobile-actions">
-                        <button id="mobile-generate-qr-btn" type="button">Generate QR Code</button>
-                        <button id="mobile-pair-btn" type="button">Pair Mobile Device</button>
-                        <button id="mobile-test-notif-btn" type="button">Send Test Notification</button>
-                        <button id="mobile-disconnect-btn" type="button">Disconnect Device</button>
-                    </div>
-                    <div id="mobile-qr-preview" hidden>
-                        <img id="mobile-qr-img" alt="Mobile pairing QR code">
-                        <p id="mobile-pair-url" class="mobile-pair-url"></p>
-                    </div>
-                    <p id="mobile-action-status" role="status" hidden></p>
-                </div>
-
-                <div class="mobile-subsection">
-                    <strong>ERP Synchronization Status</strong>
-                    <p id="erp-sync-status" role="status">Disabled by default.</p>
-                    <p id="erp-authorized-origins">Authorized ERP sites: none</p>
-                    <div class="mobile-actions">
-                        <button id="erp-authorize-origin-btn" type="button">Authorize current ERP site</button>
-                        <button id="erp-sync-now-btn" type="button">Sync ERP Now</button>
-                    </div>
-                </div>
-
-                <div class="mobile-subsection">
-                    <strong>Notification Preferences</strong>
-                    <label for="mobile-prefs-lead">Reminder lead hours (comma-separated)</label>
-                    <input id="mobile-prefs-lead" type="text" value="24,6,1" autocomplete="off">
-                    <label for="mobile-prefs-daily-hour">Daily summary hour (UTC 0-23)</label>
-                    <input id="mobile-prefs-daily-hour" type="number" min="0" max="23" value="3">
-                    <label><input id="mobile-prefs-daily-enabled" type="checkbox" checked> Daily pending summary</label>
-                    <label><input id="mobile-prefs-new" type="checkbox" checked> New assignment notifications</label>
-                    <label><input id="mobile-prefs-changed" type="checkbox" checked> Deadline change notifications</label>
-                    <button id="mobile-save-prefs-btn" type="button">Save Notification Preferences</button>
-                </div>
-            </div>
-        </details>
         <section class="popup-card" aria-labelledby="popup-shortcuts">
             <h2 id="popup-shortcuts">Keyboard shortcuts</h2>
             <div class="shortcut-row"><span>Open panel</span> <span><kbd>`</kbd> <kbd>⌃⇧O</kbd></span></div>
@@ -101,6 +48,5 @@
         </section>
     </main>
     <script src="popup.js"></script>
-    <script src="mobile-ui.js"></script>
 </body>
 </html>

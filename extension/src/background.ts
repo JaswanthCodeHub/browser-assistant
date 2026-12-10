@@ -73,43 +73,6 @@ function isPrivateOrBlockedHost(hostname: string): 'loopback' | 'private' | null
     return null;
 }
 
-async function isErpEnabled(): Promise<boolean> {
-    if (!chrome.storage?.local) return false;
-    const saved = await chrome.storage.local.get('assistantErpEnabled');
-    return saved?.assistantErpEnabled === true;
-}
-
-async function isMobileEnabled(): Promise<boolean> {
-    if (!chrome.storage?.local) return false;
-    const saved = await chrome.storage.local.get('assistantMobileEnabled');
-    return saved?.assistantMobileEnabled === true;
-}
-
-async function erpOrMobileConnection(scope: 'erp' | 'mobile'): Promise<{url: string; token: string}> {
-    const base = await backendConnection();
-    if (!chrome.storage?.local) return {url: base.url, token: ''};
-    const key = scope === 'erp' ? 'assistantErpToken' : 'assistantMobileToken';
-    const saved = await chrome.storage.local.get([key, 'assistantMobilePublicUrl', 'assistantErpCloudGatewaySync']);
-    const token = typeof saved[key] === 'string' ? saved[key].trim() : '';
-    let url = base.url;
-    if (saved.assistantErpCloudGatewaySync === true && typeof saved.assistantMobilePublicUrl === 'string' && saved.assistantMobilePublicUrl.trim()) {
-        let parsed: URL;
-        try {
-            parsed = new URL(saved.assistantMobilePublicUrl.trim());
-        } catch {
-            throw Error('Invalid Mobile Gateway URL in Mobile Connection settings.');
-        }
-        const blocked = isPrivateOrBlockedHost(parsed.hostname);
-        const allowHttpLocal = parsed.protocol === 'http:' && blocked === 'loopback';
-        if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash
-            || (parsed.protocol !== 'https:' && !allowHttpLocal) || blocked === 'private') {
-            throw Error('Mobile Gateway URL must be a plain HTTPS host (private/metadata hosts blocked).');
-        }
-        url = parsed.origin;
-    }
-    return {url, token};
-}
-
 async function isAgenticEnabled(): Promise<boolean> {
     if (!chrome.storage?.local) return false;
     const saved = await chrome.storage.local.get('assistantAgenticEnabled');
@@ -208,8 +171,20 @@ chrome.runtime.onInstalled.addListener(details => {
 async function clearRetiredReminderSettings() {
     try {
         const storage = chrome.storage.local;
+        const retiredKeys = new Set([
+            'assistantMobileEnabled',
+            'assistantMobileToken',
+            'assistantMobilePublicUrl',
+            'assistantErpCloudGatewaySync',
+            'assistantErpEnabled',
+            'assistantErpToken',
+            'assistantErpOrigins',
+            'assistantErpLastSync',
+        ]);
         const keys = Object.keys(await storage.get()).filter(key =>
-            key === 'assistantJournalReminderConfig' || key.startsWith('assistantJournalReminder:'));
+            key === 'assistantJournalReminderConfig'
+            || key.startsWith('assistantJournalReminder:')
+            || retiredKeys.has(key));
         if (keys.length) await storage.remove(keys);
     } catch (error) {
         console.warn('Could not remove retired journal reminder settings.', error);
@@ -517,12 +492,20 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                 '/agent/status': ['GET'],
                 '/agent/plan': ['POST'],
                 '/agent/tasks': ['GET', 'POST'],
+                '/agent/sessions/heartbeat': ['POST'],
+                '/agent/memory/experiences': ['GET'],
+                '/agent/memory/omnimind/health': ['GET'],
+                '/agent/memory/omnimind/tasks': ['GET'],
             };
             const path = typeof request.path === 'string' ? request.path : '';
             const method = request.method || 'POST';
-            const taskMatch = /^\/agent\/tasks\/[a-zA-Z0-9_-]{1,64}(?:\/(approve|cancel|pause|resume|step))?$/.test(path);
+            const taskMatch = /^\/agent\/tasks\/[a-zA-Z0-9_-]{1,64}(?:\/(approve|cancel|pause|resume|step|recover|report|omnimind-save|omnimind-checkpoint))?$/.test(path);
+            const sessionDeleteMatch = /^\/agent\/sessions\/[a-zA-Z0-9_-]{4,64}$/.test(path) && method === 'DELETE';
+            const memoryDeleteMatch = /^\/agent\/memory\/experiences\/[a-zA-Z0-9_-]{4,64}$/.test(path) && method === 'DELETE';
             const routeAllowed = allowedAgentRoutes[path]?.includes(method)
-                || (taskMatch && (method === 'GET' || (method === 'POST' && /\/(approve|cancel|pause|resume|step)$/.test(path))));
+                || sessionDeleteMatch
+                || memoryDeleteMatch
+                || (taskMatch && (method === 'GET' || (method === 'POST' && /\/(approve|cancel|pause|resume|step|recover|omnimind-save|omnimind-checkpoint)$/.test(path))));
             if (!routeAllowed) {
                 sendResponse({error: 'Blocked Agentic API path or method'});
                 return false;
@@ -558,138 +541,6 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                     : /backend URL|Backend connection|loopback URL/.test(error.message) ? error.message
                     : 'Agentic backend is unavailable.',
             }));
-            return true;
-        }
-    }
-
-    if (request.action.startsWith('erp:') || request.action.startsWith('mobile:')) {
-        if (sender.id !== chrome.runtime.id) {
-            sendResponse({error: 'Blocked ERP/Mobile sender'});
-            return false;
-        }
-        if (request.action === 'erp:status') {
-            (async () => {
-                const enabled = await isErpEnabled();
-                const mobileEnabled = await isMobileEnabled();
-                const saved = chrome.storage?.local
-                    ? await chrome.storage.local.get(['assistantErpOrigins', 'assistantErpLastSync'])
-                    : {};
-                const origins = Array.isArray(saved?.assistantErpOrigins) ? saved.assistantErpOrigins : [];
-                return {ok: true, enabled, mobileEnabled, origins, lastSync: saved?.assistantErpLastSync || null};
-            })().then(sendResponse).catch(error => sendResponse({ok: false, error: error.message}));
-            return true;
-        }
-        if (request.action === 'erp:sync') {
-            (async () => {
-                if (!(await isErpEnabled())) {
-                    return {ok: false, status: 403, error: 'ERP monitoring is disabled.'};
-                }
-                let senderOrigin = '';
-                let cleanSenderUrl = '';
-                try {
-                    const parsed = new URL(sender.url || sender.tab?.url || '');
-                    if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Invalid origin');
-                    senderOrigin = parsed.origin.toLowerCase();
-                    cleanSenderUrl = `${parsed.origin}${parsed.pathname || '/'}`;
-                } catch {
-                    return {ok: false, status: 403, error: 'ERP sync requires an authorized web tab.'};
-                }
-                const saved = chrome.storage?.local ? await chrome.storage.local.get(['assistantErpOrigins']) : {};
-                const allowed = Array.isArray(saved?.assistantErpOrigins) ? saved.assistantErpOrigins : [];
-                if (!allowed.includes(senderOrigin)) {
-                    return {ok: false, status: 403, error: 'Origin is not opted in for ERP monitoring.'};
-                }
-                const {url, token} = await erpOrMobileConnection('erp');
-                if (!token) {
-                    return {ok: false, status: 401, error: 'ERP API token is required in Mobile Connection settings.'};
-                }
-                const rawItems = Array.isArray(request.items) ? request.items.slice(0, 100) : [];
-                const cleanItems = rawItems.map((entry: any) => ({
-                    title: String(entry?.title || '').slice(0, 300),
-                    subject: String(entry?.subject || 'General').slice(0, 200),
-                    due_at: entry?.due_at ? String(entry.due_at).slice(0, 120) : null,
-                    deadline: entry?.deadline ? String(entry.deadline).slice(0, 120) : null,
-                    status: String(entry?.status || 'Pending').slice(0, 80),
-                    url: String(entry?.url || cleanSenderUrl).split(/[?#]/)[0].slice(0, 2048),
-                    ...(entry?.assignment_id ? {assignment_id: String(entry.assignment_id).slice(0, 120)} : {}),
-                }));
-                const response = await fetch(`${url}/erp/sync/local`, {
-                    signal: AbortSignal.timeout(20000),
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json', Authorization: `Bearer ${token}`},
-                    body: JSON.stringify({origin_url: cleanSenderUrl, items: cleanItems}),
-                    redirect: 'error',
-                });
-                const text = await response.text();
-                let data;
-                try { data = text ? JSON.parse(text) : {}; }
-                catch { data = {detail: text || 'Unexpected ERP server response'}; }
-                if (response.ok && chrome.storage?.local) {
-                    await chrome.storage.local.set({
-                        assistantErpLastSync: {
-                            origin: senderOrigin,
-                            discovered_count: data?.discovered_count ?? cleanItems.length,
-                            new_count: data?.new_count ?? 0,
-                            syncedAt: new Date().toISOString(),
-                        },
-                    }).catch(() => {});
-                }
-                return {ok: response.ok, status: response.status, data};
-            })().then(sendResponse).catch(error => sendResponse({ok: false, error: error.message}));
-            return true;
-        }
-        if (request.action === 'mobile:api') {
-            const path = typeof request.path === 'string' ? request.path : '';
-            const method = request.method || 'GET';
-            const erpRoutes: Record<string, string[]> = {
-                '/erp/status': ['GET'],
-                '/erp/submissions': ['GET'],
-                '/erp/sync/cloud': ['POST'],
-                '/erp/reminders/tick': ['POST'],
-            };
-            const mobileRoutes: Record<string, string[]> = {
-                '/mobile/pairing/start': ['POST'],
-                '/mobile/devices': ['GET'],
-                '/mobile/preferences': ['GET', 'PUT'],
-                '/mobile/summary': ['GET'],
-                '/mobile/notifications': ['GET'],
-            };
-            const devActionMatch = /^\/mobile\/devices\/[a-zA-Z0-9_-]{1,64}(?:\/test)?$/.test(path);
-            const isErpRoute = Boolean(erpRoutes[path]?.includes(method));
-            const isMobileRoute = Boolean(
-                mobileRoutes[path]?.includes(method)
-                || (devActionMatch && ((path.endsWith('/test') && method === 'POST') || (!path.endsWith('/test') && method === 'DELETE'))),
-            );
-            if (!isErpRoute && !isMobileRoute) {
-                sendResponse({ok: false, error: 'Blocked ERP/Mobile API path or method'});
-                return false;
-            }
-            (async () => {
-                const enabled = isErpRoute ? await isErpEnabled() : await isMobileEnabled();
-                if (!enabled) {
-                    return {ok: false, status: 403, error: 'ERP/Mobile reminders are disabled.'};
-                }
-                const {url, token} = await erpOrMobileConnection(isErpRoute ? 'erp' : 'mobile');
-                if (!token) {
-                    return {ok: false, status: 401, error: `${isErpRoute ? 'ERP' : 'Mobile'} API token is required in settings.`};
-                }
-                let body: string | undefined;
-                if (method !== 'GET' && method !== 'DELETE' && request.body !== undefined) {
-                    body = JSON.stringify(request.body);
-                }
-                const response = await fetch(`${url}${path}`, {
-                    signal: AbortSignal.timeout(20000),
-                    method,
-                    headers: {'Content-Type': 'application/json', Authorization: `Bearer ${token}`},
-                    body,
-                    redirect: 'error',
-                });
-                const text = await response.text();
-                let data;
-                try { data = text ? JSON.parse(text) : {}; }
-                catch { data = {detail: text || 'Unexpected server response'}; }
-                return {ok: response.ok, status: response.status, data};
-            })().then(sendResponse).catch(error => sendResponse({ok: false, error: error.message}));
             return true;
         }
     }

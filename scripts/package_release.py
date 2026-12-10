@@ -11,17 +11,15 @@ EXTENSION = ('manifest.json', 'background.js', 'editor-bridge.js', 'automation-p
              'detached-panel-background.js', 'detached-panel.html', 'detached-panel.js',
              'question-visuals.js', 'answer-requests.js', 'coding-automation.js', 'coding-batch.js', 'content.js', 'journal-automation.js',
              'agentic-bootstrap.js', 'agentic-policy.js', 'agentic-extractor.js', 'agentic-executor.js', 'agentic-monitor.js',
-             'erp-monitor.js', 'mobile-ui.js',
              'popup.html', 'popup.js', 'styles.css')
 BACKEND = ('server/main.py', 'server/workspace_server.py', 'server/code_contract.py', 'server/local_security.py', 'server/vision_images.py', 'server/journal.py',
-           'server/agentic_memory.py', 'server/agentic_planner.py', 'server/agentic_router.py', 'server/agentic_verifier.py', 'server/agentic_orchestrator.py', 'server/agentic_transport.py', 'server/agentic_mcp.py',
-           'server/erp_store.py', 'server/erp_extractor.py', 'server/mobile_qr.py', 'server/web_push_crypto.py', 'server/mobile_push.py', 'server/erp_mobile_router.py', 'server/mobile_gateway.py',
+           'server/agentic_memory.py', 'server/agentic_planner.py', 'server/agentic_router.py', 'server/agentic_verifier.py', 'server/agentic_orchestrator.py', 'server/agentic_transport.py', 'server/agentic_mcp.py', 'server/omnimind_client.py',
            'server/journal_prompt.md', 'server/journal_syllabus.json', 'server/practice_quiz.html', 'server/requirements.txt', 'server/requirements.lock.txt',
            'server/.env.example', 'server/Dockerfile', 'server/.dockerignore',
            'docker-compose.yml', 'README.md', 'LICENSE', 'CONTRIBUTING.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md', 'CHANGELOG.md',
            'docs/SETUP.md', 'docs/API.md', 'docs/JOURNALS.md', 'docs/ARCHITECTURE.md', 'docs/AUDIT.md', 'docs/LAUNCH.md',
            'docs/ROADMAP.md', 'docs/RELEASE_NOTES.md', 'docs/FEATURE_PRESERVATION.md', 'docs/REPAIR_REPORT.md',
-           'docs/SEPARATE_PANEL.md', 'docs/MOBILE_CLOUD_SETUP.md')
+           'docs/SEPARATE_PANEL.md')
 
 
 def release_files():
@@ -34,11 +32,11 @@ def release_files():
     tests = tuple(path.relative_to(ROOT).as_posix() for path in sorted((ROOT/'extension').glob('*.test.cts')))
     tests += tuple(path.relative_to(ROOT).as_posix() for path in sorted((ROOT/'server').glob('test_*.py')))
     source = tuple(dict.fromkeys((*extension_assets, *typescript, *BACKEND, *tests, 'extension/fixtures/ccbp-ordering.html',
-        'package.json','package-lock.json','tsconfig.json','.gitignore','.editorconfig','AGENTS.md','render.yaml',
-        'server/Dockerfile.gateway','scripts/check_repo.py','scripts/package_release.py','scripts/prepare_cloud_gateway.py',
+        'package.json','package-lock.json','tsconfig.json','.gitignore','.editorconfig','AGENTS.md',
+        'scripts/check_repo.py','scripts/package_release.py',
         'scripts/mark_workspace_build.cjs','scripts/start_journal_assistant.ps1','scripts/smoke_backend.py','scripts/test_separate_panel.cjs',
         'scripts/test_classroom_browser.cjs', 'scripts/test_manual_scan_browser.cjs', 'scripts/test_external_ide_browser.cjs', 'scripts/test_pseudocode_browser.cjs', 'scripts/test_sentence_scan_browser.cjs', 'scripts/test_keyword_transform_browser.cjs',
-        'scripts/test_writing_browser.cjs', 'scripts/test_vision_recovery_browser.cjs', 'scripts/test_phase2_browser.cjs', 'scripts/test_phase3_browser.cjs', '.github/workflows/ci.yml','.github/workflows/release.yml','.github/workflows/erp-reminder-tick.yml')))
+        'scripts/test_writing_browser.cjs', 'scripts/test_vision_recovery_browser.cjs', 'scripts/test_phase2_browser.cjs', '.github/workflows/ci.yml','.github/workflows/release.yml')))
     return [('extension',extension),('backend',BACKEND),('source',source)]
 
 
@@ -81,7 +79,7 @@ def validate_inputs(groups):
         runtime.update(group.get('js',[])+group.get('css',[]))
     assert runtime.issubset(EXTENSION), 'Manifest runtime file is absent from the archive'
     docker_allowed = set(re.findall(r'^!(.+)$',(ROOT/'server/.dockerignore').read_text(),re.M))
-    for dockerfile_name in ('server/Dockerfile', 'server/Dockerfile.gateway'):
+    for dockerfile_name in ('server/Dockerfile',):
         for line in (ROOT/dockerfile_name).read_text().splitlines():
             if line.startswith('COPY '):
                 for source in line.split()[1:-1]:

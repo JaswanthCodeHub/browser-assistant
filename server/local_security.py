@@ -36,11 +36,6 @@ def configured_secrets(*extra_collections) -> tuple[str, ...]:
         "AGENT_API_TOKEN",
         "MCP_API_TOKEN",
         "CLOUD_BROWSER_API_TOKEN",
-        "ERP_API_TOKEN",
-        "MOBILE_API_TOKEN",
-        "ERP_CLOUD_READONLY_TOKEN",
-        "ERP_LIBSQL_AUTH_TOKEN",
-        "MOBILE_VAPID_PRIVATE_PKCS8_B64",
     ):
         token = os.getenv(env_var, "").strip()
         if token and token not in seen:
@@ -149,9 +144,27 @@ def require_bearer_token(auth_header: str, env_var: str, *, label: str = "API") 
             status_code=401,
             detail={
                 "code": "unauthorized",
-                "message": f"{label} Bearer authorization is required.",
+                "message": f"{label} authorization credential is missing or invalid.",
             },
         )
+
+
+def is_trusted_https_request(request, host: str | None = None) -> bool:
+    """Resolve HTTPS scheme safely, honoring X-Forwarded-Proto only behind trusted PaaS/proxies."""
+    if getattr(getattr(request, "url", None), "scheme", "") == "https":
+        return True
+    trusted_proxy = bool(
+        os.getenv("RENDER", "").strip()
+        or os.getenv("RENDER_EXTERNAL_HOSTNAME", "").strip()
+        or os.getenv("KOYEB_PUBLIC_DOMAIN", "").strip()
+        or env_flag("TRUST_PROXY_HEADERS", False)
+    )
+    if trusted_proxy:
+        fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+        if fwd_proto == "https":
+            return True
+    clean_host = (host or "").split(":", 1)[0].strip().lower()
+    return bool(clean_host and (clean_host.endswith(".onrender.com") or clean_host.endswith(".koyeb.app")))
 
 
 def install_local_guards(
@@ -160,14 +173,12 @@ def install_local_guards(
     rate_limiter: SlidingWindowRateLimiter | None = None,
     public_paths: tuple[str, ...] = (),
     allow_extension_cors: bool = False,
-    allow_mobile_public_host: bool = False,
+    scoped_token_prefixes: dict[str, tuple[str, str, str]] | None = None,
 ):
     allowed_hosts = {'localhost', '127.0.0.1', '::1', 'testserver'}
     allowed_hosts.update(name.strip().lower() for name in os.getenv('SERVER_ALLOWED_HOSTS', '').split(',') if name.strip())
     api_token = os.getenv('SERVER_API_TOKEN', '').strip()
-    mobile_token = os.getenv('MOBILE_API_TOKEN', '').strip()
-    erp_token = os.getenv('ERP_API_TOKEN', '').strip()
-    has_hosted_auth = bool(api_token or mobile_token or erp_token)
+    has_hosted_auth = bool(api_token)
     allowed_extension_ids = {
         ext_id.strip().lower()
         for ext_id in os.getenv('SERVER_ALLOWED_EXTENSION_IDS', '').split(',')
@@ -185,15 +196,6 @@ def install_local_guards(
         r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.koyeb\.app', koyeb_host
     ):
         allowed_hosts.add(koyeb_host)
-    if allow_mobile_public_host and (api_token or mobile_token):
-        raw_pub_base = os.getenv('MOBILE_PUBLIC_BASE_URL', '').strip()
-        if raw_pub_base:
-            try:
-                parsed_pub = urlsplit(raw_pub_base)
-                if parsed_pub.scheme == 'https' and parsed_pub.hostname and not parsed_pub.username and not parsed_pub.password:
-                    allowed_hosts.add(parsed_pub.hostname.lower())
-            except ValueError:
-                pass
 
     if rate_limiter is None:
         max_reqs = int(os.getenv('RATE_LIMIT_MAX_REQUESTS', '120'))
@@ -201,10 +203,19 @@ def install_local_guards(
         rate_limiter = SlidingWindowRateLimiter(max_requests=max_reqs, window_seconds=window_secs)
     app.state.rate_limiter = rate_limiter
     public_path_set = set(public_paths)
+    scoped_prefixes = tuple(
+        (prefix.rstrip("/"), cfg)
+        for prefix, cfg in sorted((scoped_token_prefixes or {}).items(), key=lambda item: len(item[0]), reverse=True)
+    )
+
+    def _match_scoped_prefix(req_path: str):
+        for prefix, cfg in scoped_prefixes:
+            if req_path == prefix or req_path.startswith(f"{prefix}/"):
+                return cfg
+        return None
 
     @app.middleware('http')
     async def local_browser_guard(request, call_next):
-        raw_host = request.headers.get('host', '').strip().lower()
         try:
             parsed_host = urlsplit('http://' + request.headers.get('host', ''))
             host = parsed_host.hostname
@@ -228,8 +239,7 @@ def install_local_guards(
             else:
                 extension_origin = bool(re.fullmatch(r'chrome-extension://[a-p]{32}', origin))
             local_origin = parsed.scheme in {'http', 'https'} and parsed.hostname in {'localhost','127.0.0.1','::1'}
-            same_mobile_origin = path.startswith('/mobile/') and parsed.scheme in {'http', 'https'} and bool(raw_host) and parsed.netloc.lower() == raw_host
-            if not extension_origin and not local_origin and not same_mobile_origin:
+            if not extension_origin and not local_origin:
                 return JSONResponse({'detail':'Cross-site access to this API is not allowed.'}, status_code=403)
         if allow_extension_cors and extension_origin and request.method == 'OPTIONS':
             return Response(
@@ -237,25 +247,63 @@ def install_local_guards(
                 headers={
                     'Access-Control-Allow-Origin': origin,
                     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-                    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+                    'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID',
+                    'Access-Control-Expose-Headers': 'Mcp-Session-Id, MCP-Protocol-Version, Retry-After',
                     'Access-Control-Max-Age': '600',
                     'Vary': 'Origin',
                 },
             )
-        # Phase 3 /erp/* and /mobile/* enforce dedicated scoped tokens (ERP_API_TOKEN,
-        # MOBILE_API_TOKEN, single-use pairing code, or per-device tokens) so the
-        # paired phone PWA and ERP sync never require the master SERVER_API_TOKEN.
-        uses_scoped_phase3_auth = path.startswith(('/erp/', '/mobile/'))
-        if api_token and path not in public_path_set and not uses_scoped_phase3_auth:
+        is_mcp_route = path == '/mcp' or path.startswith('/mcp/')
+        is_agent_route = path == '/agent' or path.startswith('/agent/')
+        is_oauth_metadata = path in {
+            '/.well-known/oauth-protected-resource',
+            '/.well-known/oauth-protected-resource/mcp',
+        }
+        req_scheme = 'https' if is_trusted_https_request(request, host) else 'http'
+        if (is_mcp_route or is_agent_route) and any(
+            k.lower() in {'token', 'access_token', 'api_key', 'bearer', 'mcp_token', 'agent_token', 'server_token'}
+            for k in request.query_params.keys()
+        ):
+            return JSONResponse(
+                {'detail': {'code': 'credential_in_query', 'message': 'Passing credentials in URL query parameters is forbidden; use Authorization: Bearer headers.'}},
+                status_code=401,
+            )
+        scoped_cfg = _match_scoped_prefix(path)
+        if is_oauth_metadata and env_flag('MCP_SERVER_ENABLED', False) and request.method == 'GET':
+            enforce_server_token = False
+        else:
+            enforce_server_token = bool(api_token and path not in public_path_set)
+        if scoped_cfg is not None and env_flag(scoped_cfg[1], False):
+            env_var, _flag_var, label = scoped_cfg
+            enforce_server_token = False
+            try:
+                require_bearer_token(
+                    request.headers.get('authorization', ''),
+                    env_var,
+                    label=label,
+                )
+            except HTTPException as exc:
+                headers = {}
+                if is_mcp_route and exc.status_code == 401 and host:
+                    raw_host_hdr = (request.headers.get('host') or host).strip()
+                    headers['WWW-Authenticate'] = (
+                        'Bearer realm="browser-assistant-mcp", '
+                        f'resource_metadata="{req_scheme}://{raw_host_hdr}/.well-known/oauth-protected-resource/mcp"'
+                    )
+                return JSONResponse(
+                    {'detail': sanitize_data(exc.detail, configured_secrets())},
+                    status_code=exc.status_code,
+                    headers=headers,
+                )
+        if enforce_server_token:
             scheme, _, supplied = request.headers.get('authorization', '').partition(' ')
             if scheme.lower() != 'bearer' or not supplied or not hmac.compare_digest(supplied.encode(), api_token.encode()):
-                return JSONResponse({'detail':'API authorization is required.'}, status_code=401)
-        if path in {'/solve', '/solve-vision', '/journal'} or path.startswith(('/agent/', '/mcp/', '/erp/', '/mobile/')):
+                return JSONResponse({'detail': 'API authorization is required.'}, status_code=401)
+        if path in {'/solve', '/solve-vision', '/journal'} or is_agent_route or is_mcp_route:
             client_host = request.client.host if request.client else 'local'
             group = ('vision' if path == '/solve-vision'
-                     else 'agent' if path.startswith('/agent/')
-                     else 'mcp' if path.startswith('/mcp/')
-                     else 'erp_mobile' if path.startswith(('/erp/', '/mobile/'))
+                     else 'agent' if is_agent_route
+                     else 'mcp' if is_mcp_route
                      else 'inference')
             limiter = getattr(request.app.state, 'rate_limiter', rate_limiter)
             allowed, retry_after = limiter.check(f'{client_host}:{group}')
@@ -268,6 +316,7 @@ def install_local_guards(
         response = await call_next(request)
         if allow_extension_cors and extension_origin and origin:
             response.headers['Access-Control-Allow-Origin'] = origin
+            response.headers['Access-Control-Expose-Headers'] = 'Mcp-Session-Id, MCP-Protocol-Version, Retry-After'
             existing_vary = response.headers.get('Vary', '')
             if 'Origin' not in existing_vary:
                 response.headers['Vary'] = f'{existing_vary}, Origin'.lstrip(', ')

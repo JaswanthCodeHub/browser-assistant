@@ -12,7 +12,7 @@ function backgroundHarness(storageValues = {}) {
         runtime: {
             id: 'ours',
             getURL: path => `chrome-extension://ours/${path}`,
-            getManifest: () => ({version: '2.9.62'}),
+            getManifest: () => ({version: '3.0.0'}),
             onInstalled: {addListener() {}},
             onMessage: {addListener(fn) { listener = fn; }},
         },
@@ -112,6 +112,21 @@ test('Agentic background messages stay disabled by default and verify sender ide
     const untrusted = await h.send({action: 'agent:status'}, {id: 'evil-ext'});
     assert.match(untrusted.error, /Blocked/i);
     assert.equal(h.fetches.length, 0);
+
+    // When enabled on hosted backend, backend API calls keep assistantBackendToken while agentic uses assistantAgenticToken
+    const hosted = backgroundHarness({
+        assistantAgenticEnabled: true,
+        assistantBackendUrl: 'https://assistant.onrender.com',
+        assistantBackendToken: 'srv-token-separate',
+        assistantAgenticToken: 'agt-token-separate',
+    });
+    await hosted.send({action: 'apiRequest', path: '/health', method: 'GET'});
+    await hosted.send({action: 'agent:api', path: '/agent/status', method: 'GET'});
+    assert.equal(hosted.fetches.length, 2);
+    assert.equal(hosted.fetches[0].url, 'https://assistant.onrender.com/health');
+    assert.equal(hosted.fetches[0].options.headers.Authorization, 'Bearer srv-token-separate');
+    assert.equal(hosted.fetches[1].url, 'https://assistant.onrender.com/agent/status');
+    assert.equal(hosted.fetches[1].options.headers.Authorization, 'Bearer agt-token-separate');
 });
 
 test('cleanBodyText strips hidden, aria-hidden, inert, and inline-hidden injection traps', () => {
