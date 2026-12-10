@@ -1571,7 +1571,7 @@ def create_mcp_router(
                             "serverInfo": {
                                 "name": "browser-assistant-mcp",
                                 "title": "Browser Assistant Standard MCP Server",
-                                "version": "3.0.1",
+                                "version": "3.0.2",
                             },
                             "instructions": (
                                 "Scoped Browser Assistant MCP server. Plans always require explicit Chrome extension UI approval; "

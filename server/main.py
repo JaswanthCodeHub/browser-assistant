@@ -251,7 +251,7 @@ def _verify_main_mcp_oauth_token(token: str):
     return verify_oauth_access_token(token, get_agentic_orchestrator().store)
 
 
-app = FastAPI(title="Browser Assistant API", version="3.0.1", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="3.0.2", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,

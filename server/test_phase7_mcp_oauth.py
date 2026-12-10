@@ -118,6 +118,12 @@ def _complete_pkce_flow(
     assert auth_get.status_code == 200, auth_get.text
     assert "<script>" not in auth_get.text
     assert auth_get.headers.get("X-Frame-Options") == "DENY"
+    csp = auth_get.headers.get("Content-Security-Policy", "")
+    redirect_orig = f"{urlsplit(redirect_uri).scheme}://{urlsplit(redirect_uri).netloc}"
+    assert "default-src 'none'" in csp
+    assert "frame-ancestors 'none'" in csp
+    assert f"form-action 'self'" in csp and redirect_orig in csp
+    assert "form-action *" not in csp and "evil.example" not in csp
     csrf = _extract_csrf(auth_get.text)
 
     auth_post = client.post(
@@ -283,6 +289,12 @@ class Phase7McpOAuthAndReadOnlyTests(unittest.TestCase):
                     },
                 )
                 self.assertEqual(auth_page.status_code, 200)
+                auth_csp = auth_page.headers.get("Content-Security-Policy", "")
+                self.assertIn("default-src 'none'", auth_csp)
+                self.assertIn("frame-ancestors 'none'", auth_csp)
+                self.assertIn("form-action 'self'", auth_csp)
+                self.assertIn("https://claude.ai", auth_csp)
+                self.assertNotIn("form-action *", auth_csp)
                 csrf = _extract_csrf(auth_page.text)
 
                 wrong_pw = client.post(
@@ -297,6 +309,32 @@ class Phase7McpOAuthAndReadOnlyTests(unittest.TestCase):
                     follow_redirects=False,
                 )
                 self.assertEqual(replay_csrf.status_code, 400)
+
+                # Expired CSRF authorization request fails cleanly (400 Authorization Expired)
+                expired_auth = client.get(
+                    "/oauth/authorize",
+                    params={
+                        "response_type": "code",
+                        "client_id": cinfo["client_id"],
+                        "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+                        "code_challenge": chal,
+                        "code_challenge_method": "S256",
+                        "state": "st-exp",
+                    },
+                )
+                exp_csrf = _extract_csrf(expired_auth.text)
+                with self.store._connect(immediate=True) as conn:
+                    conn.execute(
+                        "UPDATE mcp_oauth_auth_requests SET expires_at = expires_at - 3600 WHERE csrf_token_hash = ?",
+                        (hashlib.sha256(exp_csrf.encode("utf-8")).hexdigest(),),
+                    )
+                exp_post = client.post(
+                    "/oauth/authorize",
+                    data={"csrf_token": exp_csrf, "action": "approve", "admin_password": "synth-op-secret-pass"},
+                    follow_redirects=False,
+                )
+                self.assertEqual(exp_post.status_code, 400)
+                self.assertIn("Authorization Expired", exp_post.text)
 
                 # Full code issuance + PKCE mismatch check + auth-code replay family revocation
                 auth_page2 = client.get(
@@ -518,7 +556,7 @@ class Phase7McpOAuthAndReadOnlyTests(unittest.TestCase):
                     },
                 )
                 self.assertEqual(init.status_code, 200)
-                self.assertEqual(init.json()["result"]["serverInfo"]["version"], "3.0.1")
+                self.assertEqual(init.json()["result"]["serverInfo"]["version"], "3.0.2")
                 sid = init.headers["Mcp-Session-Id"]
                 sess_h = {**auth_h, "Mcp-Session-Id": sid, "MCP-Protocol-Version": "2025-11-25"}
                 self.assertEqual(client.post("/mcp", headers=sess_h, json={"jsonrpc": "2.0", "method": "notifications/initialized"}).status_code, 202)
