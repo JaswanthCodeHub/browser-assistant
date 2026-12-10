@@ -13,7 +13,7 @@ EXTENSION = ('manifest.json', 'background.js', 'editor-bridge.js', 'automation-p
              'agentic-bootstrap.js', 'agentic-policy.js', 'agentic-extractor.js', 'agentic-executor.js', 'agentic-monitor.js',
              'popup.html', 'popup.js', 'styles.css')
 BACKEND = ('server/main.py', 'server/workspace_server.py', 'server/code_contract.py', 'server/local_security.py', 'server/vision_images.py', 'server/journal.py',
-           'server/agentic_memory.py', 'server/agentic_planner.py', 'server/agentic_router.py', 'server/agentic_verifier.py', 'server/agentic_orchestrator.py', 'server/agentic_transport.py', 'server/agentic_mcp.py', 'server/omnimind_client.py',
+           'server/agentic_memory.py', 'server/agentic_planner.py', 'server/agentic_router.py', 'server/agentic_verifier.py', 'server/agentic_orchestrator.py', 'server/agentic_transport.py', 'server/agentic_mcp.py', 'server/agentic_oauth.py', 'server/omnimind_client.py',
            'server/journal_prompt.md', 'server/journal_syllabus.json', 'server/practice_quiz.html', 'server/requirements.txt', 'server/requirements.lock.txt',
            'server/.env.example', 'server/Dockerfile', 'server/.dockerignore',
            'docker-compose.yml', 'README.md', 'LICENSE', 'CONTRIBUTING.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md', 'CHANGELOG.md',

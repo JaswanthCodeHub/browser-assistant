@@ -18,4 +18,5 @@
 !agentic_orchestrator.py
 !agentic_transport.py
 !agentic_mcp.py
+!agentic_oauth.py
 !omnimind_client.py

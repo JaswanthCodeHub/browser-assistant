@@ -6,7 +6,7 @@ import os
 import re
 from threading import Lock
 import time
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
@@ -35,6 +35,7 @@ def configured_secrets(*extra_collections) -> tuple[str, ...]:
         "SERVER_API_TOKEN",
         "AGENT_API_TOKEN",
         "MCP_API_TOKEN",
+        "MCP_OAUTH_ADMIN_PASSWORD",
         "CLOUD_BROWSER_API_TOKEN",
     ):
         token = os.getenv(env_var, "").strip()
@@ -174,6 +175,7 @@ def install_local_guards(
     public_paths: tuple[str, ...] = (),
     allow_extension_cors: bool = False,
     scoped_token_prefixes: dict[str, tuple[str, str, str]] | None = None,
+    mcp_token_verifier: Callable[[str], dict[str, Any] | None] | None = None,
 ):
     allowed_hosts = {'localhost', '127.0.0.1', '::1', 'testserver'}
     allowed_hosts.update(name.strip().lower() for name in os.getenv('SERVER_ALLOWED_HOSTS', '').split(',') if name.strip())
@@ -229,6 +231,18 @@ def install_local_guards(
         path = request.url.path
         origin = request.headers.get('origin')
         extension_origin = False
+        req_scheme = 'https' if is_trusted_https_request(request, host) else 'http'
+        raw_host_hdr = (request.headers.get('host') or host or '').strip()
+        oauth_active = env_flag('MCP_SERVER_ENABLED', False) and env_flag('MCP_OAUTH_ENABLED', False)
+        is_oauth_route = path in {'/oauth/register', '/oauth/authorize', '/oauth/token', '/oauth/revoke'}
+        is_oauth_form_same_origin = bool(
+            oauth_active
+            and path == '/oauth/authorize'
+            and request.method == 'POST'
+            and origin
+            and raw_host_hdr
+            and origin.lower() == f'{req_scheme}://{raw_host_hdr.lower()}'
+        )
         if origin:
             try:
                 parsed = urlsplit(origin)
@@ -239,7 +253,7 @@ def install_local_guards(
             else:
                 extension_origin = bool(re.fullmatch(r'chrome-extension://[a-p]{32}', origin))
             local_origin = parsed.scheme in {'http', 'https'} and parsed.hostname in {'localhost','127.0.0.1','::1'}
-            if not extension_origin and not local_origin:
+            if not extension_origin and not local_origin and not is_oauth_form_same_origin:
                 return JSONResponse({'detail':'Cross-site access to this API is not allowed.'}, status_code=403)
         if allow_extension_cors and extension_origin and request.method == 'OPTIONS':
             return Response(
@@ -255,11 +269,15 @@ def install_local_guards(
             )
         is_mcp_route = path == '/mcp' or path.startswith('/mcp/')
         is_agent_route = path == '/agent' or path.startswith('/agent/')
-        is_oauth_metadata = path in {
+        is_oauth_protected_meta = path in {
             '/.well-known/oauth-protected-resource',
             '/.well-known/oauth-protected-resource/mcp',
         }
-        req_scheme = 'https' if is_trusted_https_request(request, host) else 'http'
+        is_oauth_as_meta = path in {
+            '/.well-known/oauth-authorization-server',
+            '/.well-known/oauth-authorization-server/mcp',
+            '/.well-known/openid-configuration',
+        }
         if (is_mcp_route or is_agent_route) and any(
             k.lower() in {'token', 'access_token', 'api_key', 'bearer', 'mcp_token', 'agent_token', 'server_token'}
             for k in request.query_params.keys()
@@ -269,41 +287,61 @@ def install_local_guards(
                 status_code=401,
             )
         scoped_cfg = _match_scoped_prefix(path)
-        if is_oauth_metadata and env_flag('MCP_SERVER_ENABLED', False) and request.method == 'GET':
+        if (
+            (is_oauth_protected_meta and env_flag('MCP_SERVER_ENABLED', False) and request.method == 'GET')
+            or (((is_oauth_as_meta and request.method == 'GET') or is_oauth_route) and oauth_active)
+        ):
             enforce_server_token = False
         else:
             enforce_server_token = bool(api_token and path not in public_path_set)
         if scoped_cfg is not None and env_flag(scoped_cfg[1], False):
             env_var, _flag_var, label = scoped_cfg
             enforce_server_token = False
-            try:
-                require_bearer_token(
-                    request.headers.get('authorization', ''),
-                    env_var,
-                    label=label,
-                )
-            except HTTPException as exc:
-                headers = {}
-                if is_mcp_route and exc.status_code == 401 and host:
-                    raw_host_hdr = (request.headers.get('host') or host).strip()
-                    headers['WWW-Authenticate'] = (
-                        'Bearer realm="browser-assistant-mcp", '
-                        f'resource_metadata="{req_scheme}://{raw_host_hdr}/.well-known/oauth-protected-resource/mcp"'
+            auth_hdr = request.headers.get('authorization', '')
+            scheme, _, supplied = auth_hdr.partition(' ')
+            oauth_ctx = None
+            if is_mcp_route and mcp_token_verifier is not None and scheme.lower() == 'bearer' and supplied:
+                oauth_ctx = mcp_token_verifier(supplied)
+            if oauth_ctx is not None:
+                request.state.mcp_oauth_context = oauth_ctx
+            else:
+                try:
+                    require_bearer_token(
+                        auth_hdr,
+                        env_var,
+                        label=label,
                     )
-                return JSONResponse(
-                    {'detail': sanitize_data(exc.detail, configured_secrets())},
-                    status_code=exc.status_code,
-                    headers=headers,
-                )
+                except HTTPException as exc:
+                    headers = {}
+                    oauth_ready = oauth_active and bool(os.getenv('MCP_OAUTH_ADMIN_PASSWORD', '').strip())
+                    if is_mcp_route and exc.status_code == 503 and oauth_ready:
+                        exc = HTTPException(
+                            status_code=401,
+                            detail={
+                                'code': 'unauthorized',
+                                'message': f'{label} authorization credential is missing or invalid.',
+                            },
+                        )
+                    if is_mcp_route and exc.status_code == 401 and host:
+                        headers['WWW-Authenticate'] = (
+                            'Bearer realm="browser-assistant-mcp", '
+                            f'resource_metadata="{req_scheme}://{raw_host_hdr}/.well-known/oauth-protected-resource/mcp"'
+                        )
+                    return JSONResponse(
+                        {'detail': sanitize_data(exc.detail, configured_secrets())},
+                        status_code=exc.status_code,
+                        headers=headers,
+                    )
         if enforce_server_token:
             scheme, _, supplied = request.headers.get('authorization', '').partition(' ')
             if scheme.lower() != 'bearer' or not supplied or not hmac.compare_digest(supplied.encode(), api_token.encode()):
                 return JSONResponse({'detail': 'API authorization is required.'}, status_code=401)
-        if path in {'/solve', '/solve-vision', '/journal'} or is_agent_route or is_mcp_route:
+        if path in {'/solve', '/solve-vision', '/journal'} or is_agent_route or is_mcp_route or is_oauth_route:
             client_host = request.client.host if request.client else 'local'
             group = ('vision' if path == '/solve-vision'
                      else 'agent' if is_agent_route
                      else 'mcp' if is_mcp_route
+                     else 'oauth' if is_oauth_route
                      else 'inference')
             limiter = getattr(request.app.state, 'rate_limiter', rate_limiter)
             allowed, retry_after = limiter.check(f'{client_host}:{group}')

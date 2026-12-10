@@ -12,7 +12,7 @@ function backgroundHarness(storageValues = {}) {
         runtime: {
             id: 'ours',
             getURL: path => `chrome-extension://ours/${path}`,
-            getManifest: () => ({version: '3.0.0'}),
+            getManifest: () => ({version: '3.0.1'}),
             onInstalled: {addListener() {}},
             onMessage: {addListener(fn) { listener = fn; }},
         },

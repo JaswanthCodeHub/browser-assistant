@@ -1,6 +1,6 @@
 {
   "name": "browser-assistant",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "Chrome extension and local Python backend for exploring webpage questions and coding exercises",
   "license": "MIT",
   "repository": {
@@ -37,6 +37,7 @@
     "server/.env.example",
     "server/agentic_mcp.py",
     "server/agentic_memory.py",
+    "server/agentic_oauth.py",
     "server/agentic_orchestrator.py",
     "server/agentic_planner.py",
     "server/agentic_router.py",

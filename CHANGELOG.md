@@ -1,3 +1,9 @@
+# 3.0.1
+
+- Add opt-in standards-compliant OAuth 2.1 + PKCE (`S256`) + Dynamic Client Registration (`RFC 7591`) + `RFC 8414` / `RFC 9728` authorization server (`MCP_OAUTH_ENABLED=false` by default) in `server/agentic_oauth.py` for remote MCP connectors while preserving static `MCP_API_TOKEN` Bearer support and independent `SERVER_API_TOKEN` / `AGENT_API_TOKEN` scoping.
+- Enforce fail-closed OAuth consent with CSRF protection, timing-safe operator password verification (`MCP_OAUTH_ADMIN_PASSWORD`), trusted redirect-origin allowlisting, `client_secret_basic` / `client_secret_post` / `none` authentication, rotating refresh tokens, and atomic replay family revocation.
+- Add `MCP_READ_ONLY_TOOLS_ONLY` (`false` by default) to restrict remote MCP clients to safe read-only tools (`assistant_get_health`, `assistant_get_status`, `assistant_get_capabilities`, `assistant_get_supported_actions`, `assistant_search_documentation`, `assistant_inspect_page_summary`) while keeping planning, browser mutation, restricted assessments, and private OmniMind notes inaccessible.
+
 # 3.0.0
 
 - Add opt-in Agentic V3.0 orchestration (`AGENTIC_V3_ENABLED=false` by default) with goal classification, capability/latency/local-privacy model routing across Groq and optional Ollama, structured plan policy validation, evidence-based postcondition verification, intelligent failure classification, bounded self-correction, adaptive replanning, and task cancellation.

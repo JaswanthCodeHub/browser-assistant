@@ -10,7 +10,7 @@ RUN pip install --no-cache-dir --require-hashes -r requirements.lock.txt \
     && groupadd -r appuser \
     && useradd -r -g appuser -d /app -s /sbin/nologin appuser
 
-COPY main.py workspace_server.py code_contract.py local_security.py vision_images.py journal.py agentic_memory.py agentic_planner.py agentic_router.py agentic_verifier.py agentic_orchestrator.py agentic_transport.py agentic_mcp.py omnimind_client.py journal_prompt.md journal_syllabus.json practice_quiz.html ./
+COPY main.py workspace_server.py code_contract.py local_security.py vision_images.py journal.py agentic_memory.py agentic_planner.py agentic_router.py agentic_verifier.py agentic_orchestrator.py agentic_transport.py agentic_mcp.py agentic_oauth.py omnimind_client.py journal_prompt.md journal_syllabus.json practice_quiz.html ./
 
 RUN chown -R appuser:appuser /app
 
