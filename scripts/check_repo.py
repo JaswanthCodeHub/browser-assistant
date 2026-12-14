@@ -14,10 +14,13 @@ for ref in refs:
     assert (ROOT / 'extension' / ref).is_file(), f'Missing extension file: {ref}'
 for path in (ROOT / 'extension').glob('*.js'):
     subprocess.run(['node', '--check', str(path)], check=True)
+for path in (ROOT / 'server').glob('*.mjs'):
+    subprocess.run(['node', '--check', str(path)], check=True)
 for folder in ('server', 'scripts'):
     for path in (ROOT / folder).glob('*.py'):
         ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
 assert f'version="{manifest["version"]}"' in (ROOT / 'server/main.py').read_text(encoding='utf-8')
+assert f'DEFAULT_BACKEND_VERSION = "{manifest["version"]}"' in (ROOT / 'server/agentic_mcp.py').read_text(encoding='utf-8')
 paths = list(ROOT.glob('*.md')) + list((ROOT / 'docs').glob('*.md'))
 for path in paths:
     if path.name == 'QA_REPORT.md':

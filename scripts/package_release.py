@@ -13,13 +13,13 @@ EXTENSION = ('manifest.json', 'background.js', 'editor-bridge.js', 'automation-p
              'agentic-bootstrap.js', 'agentic-policy.js', 'agentic-extractor.js', 'agentic-executor.js', 'agentic-monitor.js',
              'popup.html', 'popup.js', 'styles.css')
 BACKEND = ('server/main.py', 'server/workspace_server.py', 'server/code_contract.py', 'server/local_security.py', 'server/vision_images.py', 'server/journal.py',
-           'server/agentic_memory.py', 'server/agentic_planner.py', 'server/agentic_router.py', 'server/agentic_verifier.py', 'server/agentic_orchestrator.py', 'server/agentic_transport.py', 'server/agentic_mcp.py', 'server/agentic_oauth.py', 'server/omnimind_client.py',
+           'server/agentic_memory.py', 'server/agentic_planner.py', 'server/agentic_router.py', 'server/agentic_verifier.py', 'server/agentic_orchestrator.py', 'server/agentic_transport.py', 'server/agentic_mcp.py', 'server/agentic_oauth.py', 'server/omnimind_client.py', 'server/omnimind_windows_bridge.mjs', 'server/omnimind_atomic_move.py',
            'server/journal_prompt.md', 'server/journal_syllabus.json', 'server/practice_quiz.html', 'server/requirements.txt', 'server/requirements.lock.txt',
            'server/.env.example', 'server/Dockerfile', 'server/.dockerignore',
            'docker-compose.yml', 'README.md', 'LICENSE', 'CONTRIBUTING.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md', 'CHANGELOG.md',
            'docs/SETUP.md', 'docs/API.md', 'docs/JOURNALS.md', 'docs/ARCHITECTURE.md', 'docs/AUDIT.md', 'docs/LAUNCH.md',
            'docs/ROADMAP.md', 'docs/RELEASE_NOTES.md', 'docs/FEATURE_PRESERVATION.md', 'docs/REPAIR_REPORT.md',
-           'docs/SEPARATE_PANEL.md')
+           'docs/SEPARATE_PANEL.md', 'docs/OMNIMIND_WINDOWS.md')
 
 
 def release_files():
@@ -34,7 +34,10 @@ def release_files():
     source = tuple(dict.fromkeys((*extension_assets, *typescript, *BACKEND, *tests, 'extension/fixtures/ccbp-ordering.html',
         'package.json','package-lock.json','tsconfig.json','.gitignore','.editorconfig','AGENTS.md',
         'scripts/check_repo.py','scripts/package_release.py',
+        'scripts/verify_mcp_runtime.py', 'scripts/verify_mcp_runtime.cjs',
+        'tools/dev_agent/coordinator.py', 'tools/dev_agent/test_coordinator.py', 'tools/dev_agent/README.md',
         'scripts/mark_workspace_build.cjs','scripts/start_journal_assistant.ps1','scripts/smoke_backend.py','scripts/test_separate_panel.cjs',
+        'scripts/test_keyboard_shortcuts.cjs', 'scripts/test_panel_tone.cjs',
         'scripts/test_classroom_browser.cjs', 'scripts/test_manual_scan_browser.cjs', 'scripts/test_external_ide_browser.cjs', 'scripts/test_pseudocode_browser.cjs', 'scripts/test_sentence_scan_browser.cjs', 'scripts/test_keyword_transform_browser.cjs',
         'scripts/test_writing_browser.cjs', 'scripts/test_vision_recovery_browser.cjs', 'scripts/test_phase2_browser.cjs', '.github/workflows/ci.yml','.github/workflows/release.yml')))
     return [('extension',extension),('backend',BACKEND),('source',source)]
@@ -66,7 +69,7 @@ def validate_inputs(groups):
         for name in files:
             path = ROOT/name
             assert path.is_file() and path.resolve().is_relative_to(ROOT.resolve()), f'Invalid release source: {name}'
-            assert path.name != '.env' and path.suffix not in {'.db','.log','.zip','.pyc'}, name
+            assert path.name != '.env' and path.suffix not in {'.db','.log','.zip','.pyc','.token'}, name
             assert not any(part in {'node_modules','__pycache__','.git','.venv','tmp','.cache'} for part in path.parts), name
             text = path.read_text(encoding='utf-8-sig')
             assert not re.search(r'gsk_[a-zA-Z0-9]{24,}|\bsk-[a-zA-Z0-9]{24,}',text), f'Credential-like value in release input: {name}'
@@ -74,6 +77,7 @@ def validate_inputs(groups):
         if re.match(r'GROQ_API_KEY(?:_[2-7])?=',line):
             assert not line.split('=',1)[1].strip(), 'Example keys must be empty'
     assert f'version="{manifest["version"]}"' in (ROOT/'server/main.py').read_text(encoding='utf-8')
+    assert f'DEFAULT_BACKEND_VERSION = "{manifest["version"]}"' in (ROOT/'server/agentic_mcp.py').read_text(encoding='utf-8'), 'MCP default backend version must match manifest'
     runtime = {manifest['background']['service_worker'],manifest['action']['default_popup']}
     for group in manifest['content_scripts']:
         runtime.update(group.get('js',[])+group.get('css',[]))

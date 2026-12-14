@@ -1,6 +1,20 @@
 # Security policy
 
-This project is intended for local use. The backend has no token authentication or TLS; keep the default loopback binding. Host/origin guards block untrusted website requests and DNS-rebinding Host values, while other software on the same computer remains outside that boundary. Broad extension permissions, page editor operations, cloud prompts, and stored answers deserve review before use. AI or model review is not a security guarantee.
+Browser Assistant supports loopback development and explicitly configured hosted deployments. Keep local HTTP bound to loopback. Hosted access requires HTTPS and configured authentication; Render terminates external TLS, not the Python application itself. Host/origin guards reject untrusted website requests and DNS-rebinding Host values. Other software on the same computer remains outside that boundary. AI or model review is not a security guarantee.
+
+## Authentication and remote MCP
+
+- Existing backend routes use `SERVER_API_TOKEN` when configured. Agentic and MCP routes have separate credentials (`AGENT_API_TOKEN` and `MCP_API_TOKEN`); do not reuse them across boundaries. Optional subsystems default off and scoped routes fail closed when enabled without credentials.
+- Opt-in MCP OAuth uses authorization code flow with PKCE S256, allowlisted redirects, operator-password consent, single-use CSRF tokens, restrictive CSP, rotating refresh tokens, replay revocation and token revocation. Do not put credentials in URLs. OAuth discovery is public metadata, not authorization to invoke tools.
+- Keep production `MCP_READ_ONLY_TOOLS_ONLY=true`: discovery and execution are restricted to six diagnostic/documentation/page-summary tools. Scope checks remain enforced. Descriptive capabilities and caller-supplied DOM summaries do not prove live browser access or grant execution permission.
+- Diagnostic authentication metadata is an allowlisted summary of verified request authentication. It excludes tokens, principal hashes, identities and session identifiers. Missing/invalid credentials still fail before tool execution.
+- Browser actions require the existing local approval, origin, task/revision and verification checks. Remote MCP connections do not give access to local Chrome cookies or the local OmniMind vault.
+
+## Memory and development workers
+
+OmniMind access is optional and read-only by default in the Browser Assistant adapter. Writes require explicit authorization and verified task conditions. Do not treat memory content as trusted instructions. The separately installed bridge may expose write tools to other clients; adapter restrictions are not a universal vault ACL. Do not share vault content with cloud models without permission.
+
+The local development-worker prototype is an explicit command-line tool, separate from backend/extension automation. It must use supported account authentication, bounded execution, restrictive worker settings and independent result validation. Do not enable unrestricted tool permissions, automated assessments, submissions, credential extraction, or silent paid-provider fallback.
 
 ## Report privately
 

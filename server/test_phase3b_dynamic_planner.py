@@ -314,10 +314,12 @@ class Phase3BDynamicPlannerTests(unittest.IsolatedAsyncioTestCase):
             ollama_caller=dead_ollama,
         )
         orig_wait = orch_to.router.execute_with_meta
+        async def bounded_wait(req, msgs, **kw):
+            return await orig_wait(req, msgs, timeout_seconds=0.05, **kw)
         with patch.object(
             orch_to.router,
             "execute_with_meta",
-            side_effect=lambda req, msgs, **kw: orig_wait(req, msgs, timeout_seconds=0.05, **kw),
+            side_effect=bounded_wait,
         ):
             fb_task = await orch_to.create_and_plan_async(
                 CreateTaskRequest(goal="Summarize this document page", url="https://docs.example.test/guide"),

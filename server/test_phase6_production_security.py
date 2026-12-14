@@ -53,6 +53,11 @@ def _build_hosted_app(orch: AgenticOrchestrator, *, groq_configured_provider=lam
 
 class Phase6ProductionSecurityTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
+        # These security workflows use mocked providers, not a real local model.
+        # Keep unrelated host memory pressure from changing their route/HTTP results.
+        ram = patch("agentic_orchestrator.get_available_ram_mb", return_value=4096)
+        ram.start()
+        self.addCleanup(ram.stop)
         self._tmp = tempfile.TemporaryDirectory()
         self.db_path = Path(self._tmp.name) / "agent_memory.db"
         self.hist_path = Path(self._tmp.name) / "scan_history.db"

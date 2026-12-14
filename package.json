@@ -1,6 +1,6 @@
 {
   "name": "browser-assistant",
-  "version": "3.0.2",
+  "version": "3.0.3",
   "description": "Chrome extension and local Python backend for exploring webpage questions and coding exercises",
   "license": "MIT",
   "repository": {
@@ -50,6 +50,8 @@
     "server/local_security.py",
     "server/main.py",
     "server/omnimind_client.py",
+    "server/omnimind_windows_bridge.mjs",
+    "server/omnimind_atomic_move.py",
     "server/workspace_server.py",
     "server/practice_quiz.html",
     "server/requirements.lock.txt",

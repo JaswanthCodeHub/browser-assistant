@@ -1,5 +1,7 @@
 """Phase 5B tests for secure optional OmniMind stdio MCP integration using isolated test vaults."""
 import asyncio
+from dataclasses import replace
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -314,6 +316,22 @@ rl.on('line', (line) => {
         finally:
             await corrupt_client.aclose()
 
+    async def test_read_only_startup_does_not_initialize_missing_database(self):
+        if not self._has_real_omnimind():
+            self.skipTest("Local OmniMind installation not found")
+        empty = self.tmp_dir / "read-only-uninitialized"
+        empty.mkdir()
+        cfg = OmniMindConfig(True, str(VERIFIED_NODE_PATH), str(VERIFIED_BRIDGE_PATH), str(empty),
+                             True, False, False, 3.0, 2000)
+        client = OmniMindStdioClient(cfg, cooldown_seconds=0.0)
+        try:
+            with self.assertRaises(OmniMindUnavailableError):
+                await client.initialize()
+            self.assertEqual(list(empty.iterdir()), [])
+            self.assertIsNone(client._proc)
+        finally:
+            await client.aclose()
+
     async def test_04_live_stdio_e2e_docs_workflow_read_only_write_auth_privacy_injection_and_sqlite_fallback(self):
         if not self._has_real_omnimind():
             self.skipTest("Local OmniMind installation not found; skipping live stdio OmniMind test.")
@@ -346,6 +364,13 @@ rl.on('line', (line) => {
             max_context_chars=6000,
         )
         ro_client = OmniMindStdioClient(ro_cfg)
+        # A blank disposable template has no workflow DB. Initialize it through
+        # the normal write-capable bridge before exercising true read-only mode.
+        seed_client = OmniMindStdioClient(replace(ro_cfg, read_only=False))
+        try:
+            await seed_client.initialize()
+        finally:
+            await seed_client.aclose()
         ollama_prompts: list[list[dict]] = []
         groq_prompts: list[list[dict]] = []
 
@@ -388,6 +413,24 @@ rl.on('line', (line) => {
                     set(health["tools"]),
                     {"brain_context", "brain_search", "brain_read", "brain_capture", "brain_tasks", "brain_task", "brain_health"},
                 )
+
+                # The same child can be called from another event loop. The
+                # actual SDK server also rejects writes independently of client checks.
+                pid = ro_client._proc.pid
+                context = await asyncio.to_thread(lambda: asyncio.run(ro_client.call_tool("brain_context", {"query": "documentation"})))
+                self.assertIsInstance(context, dict)
+                self.assertEqual(ro_client._proc.pid, pid)
+                db_path = self.test_vault / ".omnimind" / "workflow.sqlite"
+                before_db = hashlib.sha256(db_path.read_bytes()).hexdigest()
+                async with ro_client._locked():
+                    ro_client._req_seq += 1
+                    req = ro_client._req_seq
+                    await ro_client._send_json_line({"jsonrpc": "2.0", "id": req, "method": "tools/call",
+                        "params": {"name": "brain_capture", "arguments": {"title": "unauthorized disposable capture"}}})
+                    denied = await ro_client._read_rpc_response(req, ro_cfg.timeout_seconds)
+                    self.assertTrue(denied["isError"])
+                    self.assertIn("Read-only", denied["content"][0]["text"])
+                self.assertEqual(hashlib.sha256(db_path.read_bytes()).hexdigest(), before_db)
 
                 # Read-only mode MUST reject persistent write tools
                 with self.assertRaises(OmniMindPermissionError):
@@ -491,6 +534,8 @@ rl.on('line', (line) => {
                 self.assertEqual(done["decision"], "COMPLETED")
         finally:
             await ro_client.aclose()
+            self.assertIsNone(ro_client._proc)
+            self.assertFalse(ro_client._readers)
 
         # 2. Explicitly authorized persistent write (OMNIMIND_READ_ONLY=false + explicit UI consent)
         rw_cfg = OmniMindConfig(

@@ -1,3 +1,17 @@
+# Browser Assistant 3.0.3 (local release candidate; unpublished)
+
+- Return the running backend version and a verified, non-identifying authentication summary in MCP health/status, with matching output schemas and route-level OAuth/static-token coverage.
+- Correct authentication and deployment documentation in SECURITY.md.
+- Replace loop-bound OmniMind subprocess pipes with bounded, cross-loop-safe stdio supervision and offload child reaping from the event loop (`server/omnimind_client.py`); enforce read-only database startup and reject write RPCs in the read-only bridge.
+- Gate Windows development-worker launch on successful process-tree containment; add native `@openai/codex` executable discovery, read-only auth readiness inspection, and verified per-run isolated `codex_cli` execution (`--ignore-user-config --ignore-rules --ephemeral -s read-only`) with JSONL tool/MCP-violation rejection and bounded opt-in sequential continuity (`tools/dev_agent/coordinator.py`).
+- Fix `scripts/verify_mcp_runtime.cjs` Chrome OAuth verification to abort non-loopback network traffic and capture the loopback `303` callback locally alongside robust `@modelcontextprotocol/sdk` version lookup.
+- Include `scripts/test_keyboard_shortcuts.cjs` and `scripts/test_panel_tone.cjs` in `scripts/package_release.py`, enforce `DEFAULT_BACKEND_VERSION` validation, and run `tools/dev_agent` tests in `.github/workflows/release.yml`.
+- Record validated synthetic-worker checkpoints locally; reject unreadable configuration and non-boolean MCP disable flags before any worker launch (`antigravity_cli` fails closed when global OmniMind lacks `"disabled": true`).
+- Exclude the local pairing credential from Git discovery and reject token files in release inputs.
+- Add a process-local compatibility adapter for the existing OmniMind v1 bridge: fsynced Windows atomic no-replace rename when hard links are unavailable, without editing installed files or the live vault.
+- Add a separate opt-in local development-worker prototype with fixed synthetic fixtures, bounded process supervision, credential isolation, independent validation and fail-closed startup checks. No remote MCP tools or production execution capabilities are added.
+- Publication, remote deployment, live ChatGPT/Claude web connector execution, and laptop-off agent execution remain pending explicit approval or unsupported locally.
+
 # Browser Assistant 3.0.2
 
 - Fix Chromium CSP `form-action` blocking of OAuth `POST /oauth/authorize` `303` callback redirects (`server/agentic_oauth.py`) by explicitly permitting `'self'`, the validated client `redirect_origin`, and trusted MCP callback origins while preserving `default-src 'none'`, `frame-ancestors 'none'`, mandatory `S256` PKCE, single-use CSRF validation, `600s` request TTLs, timing-safe operator authentication, and `MCP_READ_ONLY_TOOLS_ONLY` safeguards.

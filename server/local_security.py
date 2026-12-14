@@ -304,6 +304,7 @@ def install_local_guards(
                 oauth_ctx = mcp_token_verifier(supplied)
             if oauth_ctx is not None:
                 request.state.mcp_oauth_context = oauth_ctx
+                request.state.mcp_authentication = {"authenticated": True, "method": "oauth"}
             else:
                 try:
                     require_bearer_token(
@@ -311,6 +312,8 @@ def install_local_guards(
                         env_var,
                         label=label,
                     )
+                    if is_mcp_route:
+                        request.state.mcp_authentication = {"authenticated": True, "method": "static_bearer"}
                 except HTTPException as exc:
                     headers = {}
                     oauth_ready = oauth_active and bool(os.getenv('MCP_OAUTH_ADMIN_PASSWORD', '').strip())

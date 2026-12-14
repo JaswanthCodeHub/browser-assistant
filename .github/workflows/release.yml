@@ -36,6 +36,7 @@ jobs:
         working-directory: server
       - run: python -m unittest discover -p 'test*.py' -v
         working-directory: server
+      - run: python -m unittest discover -s tools/dev_agent -p 'test_*.py' -v
       - name: Package matching version
         id: pack
         env:

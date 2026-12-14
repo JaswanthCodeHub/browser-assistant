@@ -54,6 +54,33 @@ MCP_SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = (
 MCP_SESSION_PROTOCOL_VERSIONS = frozenset({"2025-11-25", "2025-06-18", "2025-03-26"})
 MCP_DEFAULT_MAX_PAYLOAD_BYTES = 262_144
 MCP_MAX_SESSIONS = 256
+DEFAULT_BACKEND_VERSION = "3.0.3"
+
+
+def _diagnostic_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
+    """Whitelist diagnostics supplied by the router after verified authentication."""
+    metadata = metadata or {}
+    auth = metadata.get("authentication") or {}
+    method = auth.get("method")
+    verified = auth.get("authenticated") is True and method in {"oauth", "static_bearer"}
+    return {
+        "version": str(metadata.get("version") or DEFAULT_BACKEND_VERSION),
+        "authentication": {
+            "authenticated": verified,
+            "method": method if verified else "unverified",
+        },
+    }
+
+
+AUTHENTICATION_SCHEMA = {
+    "type": "object",
+    "required": ["authenticated", "method"],
+    "properties": {
+        "authenticated": {"type": "boolean"},
+        "method": {"type": "string", "enum": ["oauth", "static_bearer", "unverified"]},
+    },
+    "additionalProperties": False,
+}
 
 
 def _mcp_session_ttl_seconds() -> float:
@@ -103,8 +130,10 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
         "outputSchema": {
             "type": "object",
-            "required": ["mcp_enabled", "agentic_v3_enabled", "transport", "tools"],
+            "required": ["version", "authentication", "mcp_enabled", "agentic_v3_enabled", "transport", "tools"],
             "properties": {
+                "version": {"type": "string"},
+                "authentication": AUTHENTICATION_SCHEMA,
                 "mcp_enabled": {"type": "boolean"},
                 "agentic_v3_enabled": {"type": "boolean"},
                 "transport": {"type": "object"},
@@ -209,8 +238,10 @@ _ADDITIONAL_STANDARD_TOOLS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "outputSchema": {
             "type": "object",
-            "required": ["status", "mcp_enabled", "agentic_v3_enabled", "cloud_browser_enabled"],
+            "required": ["version", "authentication", "status", "mcp_enabled", "agentic_v3_enabled", "cloud_browser_enabled"],
             "properties": {
+                "version": {"type": "string"},
+                "authentication": AUTHENTICATION_SCHEMA,
                 "status": {"type": "string"},
                 "mcp_enabled": {"type": "boolean"},
                 "agentic_v3_enabled": {"type": "boolean"},
@@ -843,6 +874,7 @@ def _execute_mcp_non_plan_sync_tool(
     session_id: str | None = None,
     principal_hash: str | None = None,
     oauth_scopes: list[str] | None = None,
+    diagnostics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     _authorize_mcp_tool_call(name, audit=audit, oauth_scopes=oauth_scopes)
 
@@ -856,6 +888,7 @@ def _execute_mcp_non_plan_sync_tool(
     if name == "assistant_get_status":
         EmptyArgs.model_validate(arguments)
         result = {
+            **_diagnostic_metadata(diagnostics),
             "mcp_enabled": True,
             "agentic_v3_enabled": env_flag("AGENTIC_V3_ENABLED", False),
             "read_only_mode": is_mcp_read_only_mode(),
@@ -868,6 +901,7 @@ def _execute_mcp_non_plan_sync_tool(
     if name == "assistant_get_health":
         EmptyArgs.model_validate(arguments)
         result = {
+            **_diagnostic_metadata(diagnostics),
             "status": "ok",
             "mcp_enabled": True,
             "agentic_v3_enabled": env_flag("AGENTIC_V3_ENABLED", False),
@@ -1188,6 +1222,7 @@ def execute_mcp_tool(
     session_id: str | None = None,
     principal_hash: str | None = None,
     oauth_scopes: list[str] | None = None,
+    diagnostics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Validate and execute one strictly scoped MCP tool call synchronously."""
     _authorize_mcp_tool_call(name, audit=audit, oauth_scopes=oauth_scopes)
@@ -1230,6 +1265,7 @@ def execute_mcp_tool(
         session_id=session_id,
         principal_hash=principal_hash,
         oauth_scopes=oauth_scopes,
+        diagnostics=diagnostics,
     )
 
 
@@ -1245,6 +1281,7 @@ async def execute_mcp_tool_async(
     session_id: str | None = None,
     principal_hash: str | None = None,
     oauth_scopes: list[str] | None = None,
+    diagnostics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Async MCP tool execution enabling live AI planning & recovery while preserving security boundaries."""
     _authorize_mcp_tool_call(name, audit=audit, oauth_scopes=oauth_scopes)
@@ -1325,6 +1362,7 @@ async def execute_mcp_tool_async(
         session_id=session_id,
         principal_hash=principal_hash,
         oauth_scopes=oauth_scopes,
+        diagnostics=diagnostics,
     )
 
 
@@ -1407,6 +1445,7 @@ def create_mcp_router(
     groq_configured_provider=None,
     groq_caller=None,
     ollama_caller=None,
+    backend_version_provider=None,
 ) -> APIRouter:
     """Create the default-disabled, Bearer-authenticated /mcp Streamable HTTP & legacy APIRouter."""
     default_orchestrator = AgenticOrchestrator(
@@ -1423,6 +1462,7 @@ def create_mcp_router(
             raise HTTPException(status_code=404, detail="Not Found")
         req_state = getattr(request, "state", None)
         if req_state is not None and getattr(req_state, "mcp_oauth_context", None):
+            req_state.mcp_authentication = {"authenticated": True, "method": "oauth"}
             return
         auth_hdr = request.headers.get("authorization", "")
         scheme, _, supplied = auth_hdr.partition(" ")
@@ -1431,6 +1471,7 @@ def create_mcp_router(
             if oauth_ctx is not None:
                 if req_state is not None:
                     req_state.mcp_oauth_context = oauth_ctx
+                    req_state.mcp_authentication = {"authenticated": True, "method": "oauth"}
                 return
         try:
             require_bearer_token(
@@ -1438,6 +1479,8 @@ def create_mcp_router(
                 "MCP_API_TOKEN",
                 label="MCP",
             )
+            if req_state is not None:
+                req_state.mcp_authentication = {"authenticated": True, "method": "static_bearer"}
         except HTTPException as exc:
             oauth_ready = is_mcp_oauth_enabled() and bool(os.getenv("MCP_OAUTH_ADMIN_PASSWORD", "").strip())
             if exc.status_code == 503 and oauth_ready:
@@ -1446,6 +1489,12 @@ def create_mcp_router(
                     detail={"code": "unauthorized", "message": "MCP authorization credential is missing or invalid."},
                 ) from exc
             raise
+
+    def _runtime_version() -> str:
+        return str(backend_version_provider()) if backend_version_provider else DEFAULT_BACKEND_VERSION
+
+    def _request_diagnostics(request: Request) -> dict[str, Any]:
+        return {"version": _runtime_version(), "authentication": getattr(request.state, "mcp_authentication", {})}
 
     def _request_principal_and_scopes(request: Request) -> tuple[str, list[str] | None]:
         req_state = getattr(request, "state", None)
@@ -1571,7 +1620,7 @@ def create_mcp_router(
                             "serverInfo": {
                                 "name": "browser-assistant-mcp",
                                 "title": "Browser Assistant Standard MCP Server",
-                                "version": "3.0.2",
+                                "version": _runtime_version(),
                             },
                             "instructions": (
                                 "Scoped Browser Assistant MCP server. Plans always require explicit Chrome extension UI approval; "
@@ -1745,6 +1794,7 @@ def create_mcp_router(
                             session_id=sid or None,
                             principal_hash=principal_hash,
                             oauth_scopes=oauth_scopes,
+                            diagnostics=_request_diagnostics(request),
                         )
                         if isinstance(raw_res, dict) and raw_res.get("id"):
                             produced_task_id = str(raw_res["id"])
@@ -1862,6 +1912,7 @@ def create_mcp_router(
                 ollama_caller=ollama_caller,
                 principal_hash=principal_hash or None,
                 oauth_scopes=oauth_scopes,
+                diagnostics=_request_diagnostics(request),
             )
             return {"tool": req.name, "result": result}
         except ValidationError as exc:
@@ -1899,6 +1950,7 @@ def create_mcp_router(
                     ollama_caller=ollama_caller,
                     principal_hash=principal_hash or None,
                     oauth_scopes=oauth_scopes,
+                    diagnostics=_request_diagnostics(request),
                 )
                 return {
                     "jsonrpc": "2.0",

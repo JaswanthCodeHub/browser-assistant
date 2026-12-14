@@ -7,6 +7,9 @@ an optional, read-only-by-default long-term knowledge and checkpoint context lay
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
+import queue
+import threading
 from dataclasses import dataclass
 import hashlib
 import json
@@ -204,10 +207,14 @@ class OmniMindStdioClient:
         self._cooldown_seconds = max(0.0, float(cooldown_seconds))
         self._cooldown_until = 0.0
         self._last_error = ""
-        self._proc: asyncio.subprocess.Process | None = None
-        self._loop: asyncio.AbstractEventLoop | None = None
-        self._io_lock: asyncio.Lock | None = None
-        self._lock_loop: asyncio.AbstractEventLoop | None = None
+        # Ordinary binary pipes are independent of the caller's event loop.
+        # FastAPI TestClient portals and sync/async entrypoints can change loops.
+        self._proc: subprocess.Popen | None = None
+        self._io_lock = threading.Lock()
+        self._pipe_stop: threading.Event | None = None
+        self._frames: queue.Queue | None = None
+        self._readers: list[threading.Thread] = []
+        self._connected_config: OmniMindConfig | None = None
         self._req_seq = 0
         self._discovered_tools: dict[str, dict[str, Any]] = {}
         self._initialized = False
@@ -218,12 +225,16 @@ class OmniMindStdioClient:
             return self._explicit_config
         return load_omnimind_config(require_valid=require_valid)
 
-    def _get_lock(self) -> asyncio.Lock:
-        loop = asyncio.get_running_loop()
-        if self._io_lock is None or self._lock_loop is not loop:
-            self._io_lock = asyncio.Lock()
-            self._lock_loop = loop
-        return self._io_lock
+    @asynccontextmanager
+    async def _locked(self):
+        # No blocking lock acquisition on an asyncio loop and no abandoned
+        # acquisition in a cancelled executor future.
+        while not self._io_lock.acquire(blocking=False):
+            await asyncio.sleep(0.01)
+        try:
+            yield
+        finally:
+            self._io_lock.release()
 
     def status_snapshot(self) -> dict[str, Any]:
         try:
@@ -236,7 +247,7 @@ class OmniMindStdioClient:
                 "read_only": env_flag("OMNIMIND_READ_ONLY", True),
                 "error": redact(str(exc), configured_secrets()),
             }
-        running = bool(self._proc is not None and self._proc.returncode is None and self._initialized)
+        running = bool(self._proc is not None and self._proc.poll() is None and self._initialized)
         return {
             "enabled": cfg.enabled,
             "configured": bool(cfg.node_path and cfg.bridge_path and cfg.vault_path),
@@ -250,100 +261,90 @@ class OmniMindStdioClient:
             "last_error": redact(self._last_error, configured_secrets()),
         }
 
+    @staticmethod
+    def _reap_proc_sync(
+        proc: subprocess.Popen,
+        stop: threading.Event | None,
+        readers: list[threading.Thread],
+    ) -> None:
+        if stop is not None:
+            stop.set()
+        # Stop before closing pipe objects: a reader/writer may be blocked in
+        # an OS call. Reap on the same ordinary Popen regardless of event loop.
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except (subprocess.TimeoutExpired, OSError):
+                if proc.poll() is None:
+                    proc.kill()
+                try:
+                    proc.wait(timeout=2)
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
+        for reader in readers:
+            reader.join(timeout=2)
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+
     async def _terminate_proc(self) -> None:
         proc = self._proc
-        proc_loop = self._loop
+        stop, readers = self._pipe_stop, self._readers
         self._proc = None
-        self._loop = None
+        self._pipe_stop = None
+        self._frames = None
+        self._readers = []
+        self._connected_config = None
         self._initialized = False
         self._discovered_tools = {}
         self._protocol_version = ""
         if proc is None:
             return
         try:
-            current_loop = asyncio.get_running_loop()
-        except RuntimeError:
-            current_loop = None
-        same_loop = proc_loop is not None and current_loop is proc_loop and not proc_loop.is_closed()
-        try:
-            if proc.stdin is not None and not proc.stdin.is_closing():
-                proc.stdin.close()
-        except Exception:
-            pass
-        if proc.returncode is None:
-            try:
-                proc.terminate()
-                if same_loop:
-                    await asyncio.wait_for(proc.wait(), timeout=2.0)
-                else:
-                    # Wait briefly via non-event-loop OS poll when invoked across different event loops (e.g., TestClient portal).
-                    deadline = time.monotonic() + 1.5
-                    while proc.returncode is None and time.monotonic() < deadline:
-                        time.sleep(0.02)
-                    if proc.returncode is None:
-                        proc.kill()
-            except (asyncio.TimeoutError, ProcessLookupError, OSError, RuntimeError):
-                try:
-                    proc.kill()
-                    if same_loop:
-                        await asyncio.wait_for(proc.wait(), timeout=2.0)
-                except Exception:
-                    pass
-        transport = getattr(proc, "_transport", None)
-        if transport is not None:
-            try:
-                if same_loop:
-                    transport.close()
-                    await asyncio.sleep(0.02)
-                else:
-                    for fd in (0, 1, 2):
-                        pipe = transport.get_pipe_transport(fd)
-                        if pipe is not None and hasattr(pipe, "abort"):
-                            pipe.abort()
-                    transport.close()
-            except Exception:
-                pass
+            await asyncio.to_thread(self._reap_proc_sync, proc, stop, readers)
+        except BaseException:
+            self._reap_proc_sync(proc, stop, readers)
+            raise
 
     async def aclose(self) -> None:
-        """Terminate child Node.js stdio server cleanly."""
-        lock = self._get_lock()
-        async with lock:
+        """Terminate and reap the owned stdio server on any caller loop."""
+        async with self._locked():
             await self._terminate_proc()
 
     async def _send_json_line(self, payload: dict[str, Any]) -> None:
         proc = self._proc
-        if proc is None or proc.stdin is None or proc.returncode is not None:
+        if proc is None or proc.stdin is None or proc.poll() is not None:
             raise OmniMindUnavailableError("OmniMind stdio process is not running.")
         encoded = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
-        proc.stdin.write(encoded)
-        await proc.stdin.drain()
+        if len(encoded) > MAX_STDIO_LINE_BYTES:
+            raise OmniMindUnavailableError("OmniMind request exceeded maximum buffer limit.")
+        def send():
+            proc.stdin.write(encoded)
+            proc.stdin.flush()
+        try:
+            await asyncio.wait_for(asyncio.to_thread(send), timeout=self._connected_config.timeout_seconds)
+        except (OSError, ValueError, asyncio.TimeoutError) as exc:
+            raise OmniMindUnavailableError("OmniMind stdio send failed or timed out.") from exc
 
     async def _read_rpc_response(self, expected_id: int, timeout: float) -> dict[str, Any]:
-        proc = self._proc
-        if proc is None or proc.stdout is None:
+        proc, frames = self._proc, self._frames
+        if proc is None or frames is None:
             raise OmniMindUnavailableError("OmniMind stdout stream unavailable.")
         deadline = time.monotonic() + timeout
         while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if time.monotonic() >= deadline:
                 raise OmniMindUnavailableError("Timed out waiting for OmniMind stdio response.")
             try:
-                line_bytes = await asyncio.wait_for(proc.stdout.readline(), timeout=remaining)
-            except asyncio.TimeoutError as exc:
-                raise OmniMindUnavailableError("Timed out waiting for OmniMind stdio response.") from exc
+                line_bytes = frames.get_nowait()
+            except queue.Empty:
+                await asyncio.sleep(0.01)
+                continue
             if not line_bytes:
-                rc = proc.returncode
-                stderr_hint = ""
-                if proc.stderr is not None:
-                    try:
-                        err_raw = await asyncio.wait_for(proc.stderr.read(1024), timeout=0.25)
-                        stderr_hint = sanitize_memory_text(err_raw.decode("utf-8", "replace"), max_len=240)
-                    except Exception:
-                        pass
-                raise OmniMindUnavailableError(
-                    f"OmniMind stdio server exited unexpectedly (code={rc})."
-                    + (f" {stderr_hint}" if stderr_hint else "")
-                )
+                raise OmniMindUnavailableError("OmniMind stdio server exited unexpectedly.")
             if len(line_bytes) > MAX_STDIO_LINE_BYTES:
                 raise OmniMindUnavailableError("OmniMind stdio response exceeded maximum buffer limit.")
             line = line_bytes.decode("utf-8", "replace").strip()
@@ -373,7 +374,7 @@ class OmniMindStdioClient:
 
     async def _ensure_connected_locked(self, cfg: OmniMindConfig) -> None:
         now = time.monotonic()
-        running = self._proc is not None and self._proc.returncode is None and self._loop is asyncio.get_running_loop()
+        running = self._proc is not None and self._proc.poll() is None and self._connected_config == cfg
         if running and self._initialized:
             return
         if self._proc is not None:
@@ -384,23 +385,57 @@ class OmniMindStdioClient:
             )
 
         kwargs: dict[str, Any] = {
-            "stdin": asyncio.subprocess.PIPE,
-            "stdout": asyncio.subprocess.PIPE,
-            "stderr": asyncio.subprocess.PIPE,
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
             "cwd": str(Path(cfg.bridge_path).parent),
             "env": _minimal_subprocess_env(cfg.vault_path),
-            "limit": MAX_STDIO_LINE_BYTES,
+
         }
         if sys.platform == "win32":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
         try:
-            self._proc = await asyncio.create_subprocess_exec(
-                cfg.node_path,
-                cfg.bridge_path,
-                **kwargs,
-            )
-            self._loop = asyncio.get_running_loop()
+            command = [cfg.node_path, cfg.bridge_path]
+            # Reuse the installed v1 bridge, with a process-local Windows
+            # atomic no-replace fallback. Synthetic fault bridges stay intact.
+            bridge_dir = Path(cfg.bridge_path).parent
+            if (cfg.read_only or sys.platform == "win32") and (bridge_dir / "brain.mjs").is_file() and (bridge_dir / "package.json").is_file():
+                command = [cfg.node_path, str(Path(__file__).with_name("omnimind_windows_bridge.mjs")),
+                           cfg.bridge_path, sys.executable, str(Path(__file__).with_name("omnimind_atomic_move.py")),
+                           "read-only" if cfg.read_only else "read-write"]
+            self._proc = subprocess.Popen(command, **kwargs)
+            self._connected_config = cfg
+            frames = self._frames = queue.Queue(maxsize=8)
+            stop = self._pipe_stop = threading.Event()
+            proc = self._proc
+            def read_stdout():
+                try:
+                    while not stop.is_set():
+                        line = proc.stdout.readline(MAX_STDIO_LINE_BYTES + 1)
+                        while not stop.is_set():
+                            try:
+                                frames.put(line, timeout=0.05)
+                                break
+                            except queue.Full:
+                                continue
+                        if not line or len(line) > MAX_STDIO_LINE_BYTES:
+                            break
+                except (OSError, ValueError):
+                    if not stop.is_set():
+                        try: frames.put_nowait(b"")
+                        except queue.Full: pass
+            def drain_stderr():
+                # Never retain or expose arbitrary bridge stderr (private paths).
+                try:
+                    while not stop.is_set() and proc.stderr.read(4096):
+                        pass
+                except (OSError, ValueError):
+                    pass
+            self._readers = [threading.Thread(target=fn, daemon=True, name="omnimind-pipe")
+                             for fn in (read_stdout, drain_stderr)]
+            for reader in self._readers:
+                reader.start()
             self._req_seq = 1
             await self._send_json_line({
                 "jsonrpc": "2.0",
@@ -409,7 +444,7 @@ class OmniMindStdioClient:
                 "params": {
                     "protocolVersion": OMNIMIND_PROTOCOL_VERSIONS[0],
                     "capabilities": {},
-                    "clientInfo": {"name": "browser-assistant", "version": "2.9.62"},
+                    "clientInfo": {"name": "browser-assistant", "version": "3.0.3"},
                 },
             })
             init_res = await self._read_rpc_response(1, cfg.timeout_seconds)
@@ -450,6 +485,9 @@ class OmniMindStdioClient:
             self._initialized = True
             self._last_error = ""
             self._cooldown_until = 0.0
+        except asyncio.CancelledError:
+            await self._terminate_proc()
+            raise
         except Exception as exc:
             self._last_error = redact(str(exc), configured_secrets())[:300]
             self._cooldown_until = time.monotonic() + self._cooldown_seconds
@@ -463,8 +501,7 @@ class OmniMindStdioClient:
         cfg = self.current_config(require_valid=True)
         if not cfg.enabled:
             raise OmniMindPermissionError("OmniMind integration is disabled (OMNIMIND_ENABLED=false).")
-        lock = self._get_lock()
-        async with lock:
+        async with self._locked():
             await self._ensure_connected_locked(cfg)
             return {
                 "connected": True,
@@ -494,8 +531,7 @@ class OmniMindStdioClient:
                     "OmniMind is in read-only mode or missing explicit user authorization for persistent writes."
                 )
 
-        lock = self._get_lock()
-        async with lock:
+        async with self._locked():
             attempts = 2 if not _is_mutating_call(tool_name, args) else 1
             for attempt in range(attempts):
                 try:

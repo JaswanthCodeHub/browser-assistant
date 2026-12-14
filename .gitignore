@@ -26,6 +26,7 @@ ENV/
 .env.*.local
 *.pem
 *.key
+/server/assistant-pairing.token
 
 # ========================
 # Database

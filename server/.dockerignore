@@ -20,3 +20,5 @@
 !agentic_mcp.py
 !agentic_oauth.py
 !omnimind_client.py
+!omnimind_windows_bridge.mjs
+!omnimind_atomic_move.py

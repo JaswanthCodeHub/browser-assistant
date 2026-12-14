@@ -556,7 +556,7 @@ class Phase7McpOAuthAndReadOnlyTests(unittest.TestCase):
                     },
                 )
                 self.assertEqual(init.status_code, 200)
-                self.assertEqual(init.json()["result"]["serverInfo"]["version"], "3.0.2")
+                self.assertEqual(init.json()["result"]["serverInfo"]["version"], main.app.version)
                 sid = init.headers["Mcp-Session-Id"]
                 sess_h = {**auth_h, "Mcp-Session-Id": sid, "MCP-Protocol-Version": "2025-11-25"}
                 self.assertEqual(client.post("/mcp", headers=sess_h, json={"jsonrpc": "2.0", "method": "notifications/initialized"}).status_code, 202)

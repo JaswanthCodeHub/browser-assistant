@@ -47,12 +47,13 @@ function fixtureServer() {
 test('Phase 2 Agentic OFF compatibility, closed Shadow DOM activation, and popup controls in Chromium', {timeout: 120_000}, async () => {
     const server = await fixtureServer();
     const profile = await mkdtemp(path.join(tmpdir(), 'browser-assistant-phase2-'));
-    const context = await chromium.launchPersistentContext(profile, {
-        channel: 'chromium',
-        headless: true,
-        args: ['--disable-extensions-except=' + extension, '--load-extension=' + extension],
-    });
+    let context;
     try {
+        context = await chromium.launchPersistentContext(profile, {
+            channel: 'chromium',
+            headless: true,
+            args: ['--disable-extensions-except=' + extension, '--load-extension=' + extension],
+        });
         context.setDefaultTimeout(15_000);
         const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
         const base = worker.url().replace(/\/[^/]+$/, '');
@@ -111,7 +112,7 @@ test('Phase 2 Agentic OFF compatibility, closed Shadow DOM activation, and popup
         await page.bringToFront();
         await page.waitForFunction(() => !document.getElementById('assistant-agentic-root'));
     } finally {
-        await context.close();
+        if (context) await context.close();
         await new Promise(resolve => server.close(resolve));
         await rm(profile, {recursive: true, force: true});
     }
