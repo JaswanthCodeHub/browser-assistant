@@ -1,3 +1,10 @@
+# 3.0.5
+
+- Add isolated `antigravity_acp` (`--worker agy_acp`) execution to `tools/dev_agent/coordinator.py` using official `agy acp --stdio --gemini-dir <temp_dir> --app-data-dir ba-iso-cli --include-default-customizations=false --sandbox --disable-telemetry`, confining session config and MCP startup strictly to a disposable directory while preserving global `~/.gemini/*/mcp_config.json` and failing closed on any `session/request_permission` or tool/MCP event (`isolation_violation`).
+- Add sanitized Google OAuth and quota readiness checks (`agy login --status`, `agy usage --json`) and verify bounded sequential Codex-to-Antigravity subscription continuity under Windows Job Object containment without API keys or paid credit overflow (`useG1Credits: false`).
+- Resolve moderate development-only `css-what` advisories (`GHSA-4x64-245j-54h4`, `GHSA-2xp8-p559-r942`, `GHSA-9j36-46c5-8qff`) in `package-lock.json` (`8.0.0 -> 8.1.0`), leaving zero vulnerabilities reported by `npm audit`.
+- Fix a race condition in `extension/src/content.ts` (`waitForReadableQuestion`) where exiting the instructor waiting modal immediately after `history.pushState` could transition `automation.state` before `revalidateAutomationAfterNavigation()` ran, causing a false `NAVIGATED` stop; add deterministic regression coverage in `extension/class-quiz-wait.test.cts`.
+
 # 3.0.4
 
 - Fix cross-platform Linux/POSIX Codex CLI executable test assertion in `tools/dev_agent/test_coordinator.py`, add OS file-lock duplicate-execution prevention (`_execution_guard`), and add bounded opt-in transient network retry (`--retry-transient`) without retrying quota limits or policy refusals.

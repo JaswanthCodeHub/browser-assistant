@@ -50,6 +50,49 @@ for (const cancel of [false, true]) {
     });
 }
 
+test('instructor lobby exit revalidates SPA navigation before leaving WAITING_FOR_INSTRUCTOR', async () => {
+    for (const allowRoute of [true, false]) {
+        let now = 0;
+        let seenStateDuringRevalidate = null;
+        const automation = {running: true, runId: 1, targetId: 'ccbp-learning-practice', state: 'IDLE'};
+        const question = {signature: 'quiz-q1'};
+        const adapter = {isWaitingForInstructor: () => now < 250};
+        const source = fs.readFileSync(`${__dirname}/content.js`, 'utf8');
+        const context = vm.createContext({
+            automation, document: {}, Date: {now: () => now},
+            window: {location: {href: 'https://learning.ccbp.in/course?s_id=lobby'}},
+            lastObservedAutomationUrl: 'https://learning.ccbp.in/course?s_id=lobby',
+            revalidateAutomationAfterNavigation() {
+                seenStateDuringRevalidate = automation.state;
+                if (allowRoute) {
+                    context.lastObservedAutomationUrl = context.window.location.href;
+                } else {
+                    automation.running = false;
+                    automation.state = 'NAVIGATED';
+                }
+            },
+            getAutomationContext: () => ({mode: 'FULL', target: {id: automation.targetId}}),
+            getAutomationAdapter: () => adapter,
+            waitWhilePaused: async () => automation.running,
+            getAuthorizedQuestion: () => now >= 250 ? question : null,
+            updateAutomationUI() {},
+            setTimeout: (fn, ms) => {
+                now += ms;
+                if (now >= 250) context.window.location.href = allowRoute
+                    ? 'https://learning.ccbp.in/classroom-quiz/live'
+                    : 'https://learning.ccbp.in/home';
+                fn();
+            },
+        });
+        vm.runInContext(source.slice(source.indexOf('    async function waitForReadableQuestion('),
+            source.indexOf('    function isClassQuizRoute(')), context);
+        const result = await context.waitForReadableQuestion(1);
+        assert.equal(seenStateDuringRevalidate, 'WAITING_FOR_INSTRUCTOR');
+        assert.equal(result, allowRoute ? question : null);
+        assert.equal(automation.running, allowRoute);
+    }
+});
+
 for (const method of ['waitForPracticeTransition', 'waitForAdvanceOrTransition']) {
     test(`${method} waits through a 12-second class hold and resumes without clicking`, async () => {
         let now = 0, waitingStateSeen = false;

@@ -545,6 +545,12 @@ function mountJournalCountdown(signal: AbortSignal) {
                 await new Promise(resolve => setTimeout(resolve, 250));
                 continue;
             }
+            if (automation.state === 'WAITING_FOR_INSTRUCTOR' && typeof window !== 'undefined'
+                && typeof revalidateAutomationAfterNavigation === 'function'
+                && window.location.href !== lastObservedAutomationUrl) {
+                revalidateAutomationAfterNavigation();
+                if (!automation.running || automation.runId !== runId) return null;
+            }
             deadline ??= Date.now() + timeoutMs;
             if (Date.now() >= deadline) return null;
             const question = getAuthorizedQuestion(context);

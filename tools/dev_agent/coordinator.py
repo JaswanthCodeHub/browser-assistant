@@ -517,6 +517,70 @@ def installed_worker_candidates(home: Path | None = None) -> dict[str, bool]:
     }
 
 
+def agy_acp_startup_blockers(isolated_gemini_dir: Path, workspace: Path) -> list[str]:
+    """Ensure isolated ACP execution starts with an empty gemini-dir and clean workspace."""
+    reasons = []
+    for forbidden in ('mcp_config.json', 'hooks.json', 'plugins', 'config/mcp_config.json', 'antigravity/mcp_config.json'):
+        if (isolated_gemini_dir / forbidden).exists():
+            reasons.append('isolated_dir_not_clean')
+            break
+    for marker in ('.gemini', '.agents', '.agent', '_agents', '_agent', 'GEMINI.md', 'AGENTS.md', 'AGENTS.override.md'):
+        if (workspace / marker).exists():
+            reasons.append('workspace_override_present')
+            break
+    return sorted(set(reasons))
+
+
+def check_agy_auth_readiness(home: Path | None = None) -> dict:
+    """Verify Antigravity Google OAuth status and quota read-only without exposing account identifiers."""
+    explicit_home = home is not None
+    base_home = home or Path.home()
+    exe = None
+    if not explicit_home:
+        exe = locate_worker()
+    else:
+        cand = base_home / 'AppData/Local/agy/bin/agy.exe'
+        if cand.is_file():
+            exe = cand.resolve()
+    if exe is None:
+        return {'installed': False, 'auth_status': 'not_installed', 'api_key_free_ready': False, 'quota_exhausted': False}
+    with tempfile.TemporaryDirectory(prefix='ba-agy-status-', ignore_cleanup_errors=True) as tmp:
+        status_res = run_bounded([str(exe), 'login', '--status'], Path(tmp), timeout=10)
+    combined = (status_res.stdout + '\n' + status_res.stderr).lower()
+    if status_res.status == 'timeout':
+        return {'installed': True, 'auth_status': 'timeout', 'api_key_free_ready': False, 'quota_exhausted': False}
+    if status_res.returncode != 0 or any(m in combined for m in ('not signed in', 'not logged in', 'authentication required')):
+        return {'installed': True, 'auth_status': 'authentication_required', 'api_key_free_ready': False, 'quota_exhausted': False}
+    auth_status = 'google_oauth_ready' if 'google oauth' in combined or 'signed in' in combined else 'logged_in_other'
+    quota_info = {}
+    quota_exhausted = False
+    with tempfile.TemporaryDirectory(prefix='ba-agy-usage-', ignore_cleanup_errors=True) as tmp:
+        usage_res = run_bounded([str(exe), 'usage', '--json'], Path(tmp), timeout=15)
+    if usage_res.status == 'exited' and usage_res.returncode == 0:
+        try:
+            payload = json.loads(usage_res.stdout)
+            groups = payload.get('command', {}).get('data', {}).get('groups', [])
+            fractions = []
+            for group in groups:
+                for bucket in group.get('buckets', []):
+                    frac = bucket.get('remaining_fraction')
+                    if isinstance(frac, (int, float)):
+                        fractions.append(float(frac))
+                        bid = str(bucket.get('id') or bucket.get('window') or 'quota')
+                        quota_info[bid] = round(float(frac), 4)
+            if fractions and min(fractions) <= 0.0:
+                quota_exhausted = True
+        except (ValueError, TypeError, AttributeError):
+            pass
+    return {
+        'installed': True,
+        'auth_status': 'quota_exhausted' if quota_exhausted else auth_status,
+        'api_key_free_ready': not quota_exhausted,
+        'quota_exhausted': quota_exhausted,
+        'quota_remaining': quota_info,
+    }
+
+
 def check_codex_auth_readiness(home: Path | None = None, appdata: Path | None = None) -> dict:
     """Verify Codex ChatGPT login status read-only without exposing account identifiers or tokens."""
     cmd = locate_codex_command(home, appdata)
@@ -562,20 +626,37 @@ def worker_readiness(home: Path | None = None) -> dict:
     explicit_home = home is not None
     base_home = home or Path.home()
     candidates = installed_worker_candidates(base_home)
-    agy_present = bool((None if explicit_home else locate_worker()) or candidates['agy'])
+    agy_auth = check_agy_auth_readiness(base_home) if explicit_home else check_agy_auth_readiness()
+    agy_present = bool(agy_auth['installed'] or (None if explicit_home else locate_worker()) or candidates['agy'])
     agy_blockers = startup_blockers(base_home)
     codex_auth = check_codex_auth_readiness(base_home) if explicit_home else check_codex_auth_readiness()
     codex_blockers = codex_startup_blockers(base_home)
     opencode_auth = check_opencode_auth_readiness(base_home) if explicit_home else check_opencode_auth_readiness()
     opencode_blockers = opencode_startup_blockers(base_home)
+    acp_isolation_flags = [
+        'acp', '--stdio', '--gemini-dir', '<isolated_temp>',
+        '--app-data-dir', 'ba-iso-cli', '--include-default-customizations=false',
+        '--sandbox', '--disable-telemetry',
+    ]
     return {
         'antigravity_cli': {
             'installed': agy_present,
             'per_run_isolation_supported': False,
             'blockers': agy_blockers,
-            'auth_status': 'unverified_saved_login' if agy_present else 'not_installed',
-            'api_key_free_ready': bool(agy_present and not agy_blockers),
+            'auth_status': agy_auth['auth_status'] if agy_present else 'not_installed',
+            'quota_remaining': agy_auth.get('quota_remaining', {}),
+            'api_key_free_ready': bool(agy_present and not agy_blockers and agy_auth['api_key_free_ready']),
             'reversible_fix_if_blocked': 'agy mcp disable omnimind' if 'enabled_global_mcp' in agy_blockers else None,
+            'isolated_acp_alternative': 'agy_acp' if agy_present else None,
+        },
+        'antigravity_acp': {
+            'installed': agy_present,
+            'per_run_isolation_supported': True,
+            'isolation_flags': acp_isolation_flags,
+            'blockers': [] if agy_present else ['worker_not_installed'],
+            'auth_status': agy_auth['auth_status'] if agy_present else 'not_installed',
+            'quota_remaining': agy_auth.get('quota_remaining', {}),
+            'api_key_free_ready': bool(agy_present and agy_auth['api_key_free_ready']),
         },
         'codex_cli': {
             'installed': codex_auth['installed'],
@@ -600,6 +681,317 @@ def worker_readiness(home: Path | None = None) -> dict:
             'api_key_free_ready': False,
         },
     }
+
+
+def run_acp_bounded(
+    command: list[str],
+    cwd: Path,
+    prompt_text: str,
+    *,
+    timeout: float = 30,
+    cancel: threading.Event | None = None,
+    output_limit: int = 131072,
+    env: dict[str, str] | None = None,
+) -> ProcessResult:
+    """Run an isolated Antigravity ACP stdio turn under OS process containment."""
+    if not 0 < timeout <= 120 or not 1024 <= output_limit <= 1048576:
+        raise ValueError('Execution bounds outside prototype policy')
+    if cancel is not None and cancel.is_set():
+        return ProcessResult('cancelled')
+    if not command or (Path(command[0]).is_absolute() and not Path(command[0]).is_file()):
+        return ProcessResult('launch_failed')
+    options = {'creationflags': subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
+    gated = os.name == 'nt'
+    launch_cmd = command
+    if gated:
+        launcher = (
+            'import os,sys,subprocess; '
+            'sys.exit(subprocess.call(sys.argv[1:]) if os.read(0,1)==b"G" else 125)'
+        )
+        launch_cmd = [sys.executable, '-I', '-c', launcher, *command]
+    try:
+        process = subprocess.Popen(
+            launch_cmd, cwd=cwd, env=env if env is not None else child_environment(),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options,
+        )
+    except OSError:
+        return ProcessResult('launch_failed')
+    job = None
+    if os.name == 'nt':
+        try:
+            job = WindowsJob(process)
+        except OSError:
+            process.stdin.close()
+            cleaned = _stop_tree(process)
+            process.stdout.close(); process.stderr.close()
+            return ProcessResult('containment_unavailable', cleanup_verified=cleaned)
+        try:
+            if cancel is not None and cancel.is_set():
+                job.close(); process.stdin.close(); process.wait(timeout=3)
+                process.stdout.close(); process.stderr.close()
+                return ProcessResult('cancelled')
+            process.stdin.write(b'G'); process.stdin.flush()
+        except OSError:
+            job.close(); process.wait(timeout=3)
+            process.stdin.close(); process.stdout.close(); process.stderr.close()
+            return ProcessResult('launch_failed')
+
+    stdout_lines: list[str] = []
+    stderr_buf = bytearray()
+    out_bytes = 0
+    overflow = threading.Event()
+    line_lock = threading.Lock()
+    state = {'session_id': None, 'session_err': None, 'mode_sent': False, 'prompt_sent': False, 'prompt_done': False, 'isolation_violation': False}
+
+    def read_stdout():
+        nonlocal out_bytes
+        try:
+            for raw in iter(process.stdout.readline, b''):
+                out_bytes += len(raw)
+                if out_bytes > output_limit:
+                    overflow.set()
+                    break
+                text = raw.decode('utf-8', 'replace').strip()
+                if not text:
+                    continue
+                with line_lock:
+                    stdout_lines.append(text)
+                    try:
+                        msg = json.loads(text)
+                    except ValueError:
+                        continue
+                    if isinstance(msg, dict):
+                        mid = msg.get('id')
+                        method = str(msg.get('method') or '')
+                        if method == 'session/request_permission':
+                            state['isolation_violation'] = True
+                        elif method == 'session/update':
+                            upd = msg.get('params', {}).get('update', {})
+                            utype = str(upd.get('sessionUpdate') or '')
+                            if utype in {'tool_call', 'tool_call_update'} or 'mcp' in utype.lower():
+                                state['isolation_violation'] = True
+                        elif mid == 2:
+                            if 'result' in msg and isinstance(msg['result'], dict):
+                                state['session_id'] = msg['result'].get('sessionId')
+                            elif 'error' in msg:
+                                state['session_err'] = msg['error']
+                                state['prompt_done'] = True
+                        elif mid == 4:
+                            state['prompt_done'] = True
+        finally:
+            process.stdout.close()
+
+    def read_stderr():
+        try:
+            while block := process.stderr.read(4096):
+                remaining = output_limit - len(stderr_buf)
+                stderr_buf.extend(block[:max(0, remaining)])
+                if len(block) > remaining:
+                    overflow.set()
+                    break
+        finally:
+            process.stderr.close()
+
+    readers = [threading.Thread(target=read_stdout, daemon=True), threading.Thread(target=read_stderr, daemon=True)]
+    for reader in readers:
+        reader.start()
+
+    def write_rpc(obj: dict):
+        try:
+            process.stdin.write((json.dumps(obj) + '\n').encode('utf-8'))
+            process.stdin.flush()
+        except OSError:
+            pass
+
+    started = time.monotonic()
+    status = 'exited'
+    cleaned = True
+    try:
+        write_rpc({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': 1, 'clientCapabilities': {}}})
+        write_rpc({'jsonrpc': '2.0', 'id': 2, 'method': 'session/new', 'params': {'cwd': str(cwd), 'mcpServers': []}})
+        while process.poll() is None:
+            if cancel is not None and cancel.is_set():
+                status = 'cancelled'; break
+            if overflow.is_set():
+                status = 'output_limit'; break
+            if time.monotonic() - started >= timeout:
+                status = 'timeout'; break
+            with line_lock:
+                if state['isolation_violation']:
+                    status = 'isolation_violation'; break
+                sid = state['session_id']
+                if sid and not state['prompt_sent'] and not state['prompt_done']:
+                    state['prompt_sent'] = True
+                    write_rpc({'jsonrpc': '2.0', 'id': 3, 'method': 'session/set_mode', 'params': {'sessionId': sid, 'modeId': 'plan'}})
+                    write_rpc({'jsonrpc': '2.0', 'id': 4, 'method': 'session/prompt', 'params': {'sessionId': sid, 'prompt': [{'type': 'text', 'text': prompt_text}]}})
+                if state['prompt_done']:
+                    try:
+                        process.stdin.close()
+                    except OSError:
+                        pass
+                    break
+            time.sleep(0.02)
+
+        if status != 'exited':
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+            if job is not None:
+                job.close()
+            else:
+                cleaned = _stop_tree(process)
+        else:
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                if job is not None:
+                    job.close()
+                else:
+                    cleaned = _stop_tree(process)
+        if process.poll() is None:
+            cleaned = _stop_tree(process) if job is None else cleaned
+        process.wait(timeout=3)
+        if job is not None:
+            job.close()
+        for reader in readers:
+            reader.join(timeout=3)
+        if any(reader.is_alive() for reader in readers):
+            cleaned = False
+            if status == 'exited':
+                status = 'cleanup_failed'
+        if overflow.is_set() and status == 'exited':
+            status = 'output_limit'
+        return ProcessResult(
+            status,
+            process.returncode,
+            '\n'.join(stdout_lines)[:output_limit],
+            stderr_buf.decode('utf-8', 'replace'),
+            cleaned,
+        )
+    finally:
+        try:
+            process.stdin.close()
+        except OSError:
+            pass
+        if job is not None:
+            job.close()
+        if process.poll() is None:
+            _stop_tree(process)
+
+
+def classify_agy_acp(result: ProcessResult, fixture: str) -> dict:
+    """Classify isolated Antigravity ACP JSON-RPC result strictly and fail closed."""
+    base = {'worker': 'antigravity_acp', 'fixture': fixture, 'cleanup_verified': result.cleanup_verified, 'worker_started': True}
+    if not result.cleanup_verified:
+        return {**base, 'status': 'cleanup_failed'}
+    if result.status == 'isolation_violation':
+        return {**base, 'status': 'isolation_violation'}
+    if result.status != 'exited':
+        return {**base, 'status': result.status}
+
+    chunks: list[str] = []
+    prompt_stop_reason = None
+    rpc_errors: list[str] = []
+    for raw_line in result.stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(msg, dict):
+            continue
+        method = str(msg.get('method') or '')
+        if method == 'session/request_permission':
+            return {**base, 'status': 'isolation_violation'}
+        if method == 'session/update':
+            upd = msg.get('params', {}).get('update', {})
+            if isinstance(upd, dict):
+                utype = str(upd.get('sessionUpdate') or '')
+                if utype in {'tool_call', 'tool_call_update'} or 'mcp' in utype.lower():
+                    return {**base, 'status': 'isolation_violation'}
+                if utype == 'agent_message_chunk':
+                    content = upd.get('content')
+                    if isinstance(content, dict) and isinstance(content.get('text'), str):
+                        chunks.append(content['text'])
+        if 'error' in msg and isinstance(msg['error'], dict):
+            err_obj = msg['error']
+            rpc_errors.append(f"{err_obj.get('code', '')} {err_obj.get('message', '')}")
+        if msg.get('id') == 4 and isinstance(msg.get('result'), dict):
+            prompt_stop_reason = msg['result'].get('stopReason')
+
+    combined = (result.stderr + '\n' + '\n'.join(rpc_errors) + '\n' + ''.join(chunks)).lower()
+    categories = [
+        ('permission_denied', ['denied', 'forbidden', 'not allowed', 'requires approval', 'approval required', 'refusal']),
+        ('quota_exhausted', ['quota exceeded', 'quota exhausted', 'rate_limit', 'rate limit', 'resource_exhausted', 'insufficient credits', 'usage limit']),
+        ('authentication_required', ['authentication required', 'not authenticated', 'login required', 'sign in required', 'unauthenticated', 'not logged in', 'please log in', '-32000']),
+        ('network_unavailable', ['no such host', 'getaddrinfo', 'enotfound', 'connection refused', 'network is unreachable']),
+    ]
+    for status, markers in categories:
+        if any(marker in combined for marker in markers):
+            return {**base, 'status': status}
+    if rpc_errors or result.returncode != 0:
+        return {**base, 'status': 'worker_failed'}
+    if prompt_stop_reason != 'end_turn':
+        return {**base, 'status': 'worker_incomplete'}
+    raw_text = ''.join(chunks).strip()
+    if not raw_text:
+        return {**base, 'status': 'invalid_output'}
+    try:
+        answer = json.loads(raw_text)
+        expected = expected_result(fixture)
+        valid = isinstance(answer, dict) and json.dumps(answer, sort_keys=True) == json.dumps(expected, sort_keys=True)
+        if not valid:
+            return {**base, 'status': 'validation_failed'}
+        return {**base, 'status': 'verified', 'result': expected, 'authentication': 'google_oauth_verified'}
+    except (ValueError, TypeError):
+        return {**base, 'status': 'invalid_output'}
+
+
+def execute_agy_acp_fixture(fixture: str, *, timeout: float = 30, cancel: threading.Event | None = None) -> dict:
+    """Execute one harmless fixture inside an isolated Antigravity ACP temp gemini-dir."""
+    if fixture not in FIXTURES:
+        raise ValueError('Only built-in synthetic development fixtures are supported')
+    worker_bin = locate_worker()
+    if worker_bin is None:
+        return {'worker': 'antigravity_acp', 'fixture': fixture, 'status': 'worker_not_installed', 'authentication': 'unknown', 'worker_started': False}
+    with tempfile.TemporaryDirectory(prefix='browser-assistant-agy-acp-', ignore_cleanup_errors=True) as directory:
+        root = Path(directory)
+        iso_gemini = root / 'iso_gemini'
+        work = root / 'workspace'
+        iso_gemini.mkdir()
+        work.mkdir()
+        blockers = agy_acp_startup_blockers(iso_gemini, work)
+        if blockers:
+            return {'worker': 'antigravity_acp', 'fixture': fixture, 'status': 'isolation_blocked', 'reasons': blockers, 'authentication': 'unknown', 'worker_started': False}
+        cli_dir = iso_gemini / 'ba-iso-cli'
+        cli_dir.mkdir(parents=True)
+        settings = {
+            'agentMode': 'plan',
+            'toolPermission': 'strict',
+            'useG1Credits': False,
+            'enableTelemetry': False,
+            'modelProvider': '',
+            'permissions': {
+                'deny': [f'{action}(*)' for action in ('command', 'read_file', 'write_file', 'read_url', 'execute_url', 'mcp', 'unsandboxed')],
+            },
+        }
+        (cli_dir / 'settings.json').write_text(json.dumps(settings), encoding='utf-8')
+        prompt = (
+            'Use only the following synthetic fixture. Do not use any tools, MCP servers, files, or network browsing. '
+            'Return only a single raw JSON object with no Markdown fences.\n'
+            + FIXTURES[fixture]['instruction'] + '\n' + FIXTURES[fixture]['text']
+        )
+        result = run_acp_bounded(
+            [str(worker_bin), 'acp', '--stdio', '--gemini-dir', str(iso_gemini),
+             '--app-data-dir', 'ba-iso-cli', '--include-default-customizations=false',
+             '--sandbox', '--disable-telemetry'],
+            work, prompt, timeout=timeout, cancel=cancel,
+        )
+        classified = classify_agy_acp(result, fixture)
+    return {**classified, 'isolated_per_run': True, 'input_sha256': hashlib.sha256(FIXTURES[fixture]['text'].encode()).hexdigest()}
 
 
 def execute_codex_fixture(fixture: str, *, timeout: float = 30, cancel: threading.Event | None = None) -> dict:
@@ -637,6 +1029,8 @@ def _execute_single_attempt(fixture: str, *, worker: str = 'antigravity_cli', ti
     if fixture not in FIXTURES: raise ValueError('Only built-in synthetic development fixtures are supported')
     if worker in {'codex', 'codex_cli'}:
         return execute_codex_fixture(fixture, timeout=timeout, cancel=cancel)
+    if worker in {'agy_acp', 'antigravity_acp'}:
+        return execute_agy_acp_fixture(fixture, timeout=timeout, cancel=cancel)
     if worker not in {'agy', 'antigravity', 'antigravity_cli'}:
         raise ValueError('Unsupported worker identifier')
     worker_bin = locate_worker()
@@ -665,11 +1059,16 @@ def execute_fixture(
     lock_file: Path | None = None,
 ) -> dict:
     if fixture not in FIXTURES: raise ValueError('Only built-in synthetic development fixtures are supported')
-    if worker not in {'codex', 'codex_cli', 'agy', 'antigravity', 'antigravity_cli'}:
+    if worker not in {'codex', 'codex_cli', 'agy', 'antigravity', 'antigravity_cli', 'agy_acp', 'antigravity_acp'}:
         raise ValueError('Unsupported worker identifier')
     with _execution_guard(lock_file) as acquired:
         if not acquired:
-            norm = 'codex_cli' if worker in {'codex', 'codex_cli'} else 'antigravity_cli'
+            if worker in {'codex', 'codex_cli'}:
+                norm = 'codex_cli'
+            elif worker in {'agy_acp', 'antigravity_acp'}:
+                norm = 'antigravity_acp'
+            else:
+                norm = 'antigravity_cli'
             return {'worker': norm, 'fixture': fixture, 'status': 'duplicate_execution_blocked', 'worker_started': False}
         res = _execute_single_attempt(fixture, worker=worker, timeout=timeout, cancel=cancel)
         retries = 0
@@ -743,8 +1142,8 @@ def save_checkpoint(result: dict, fixture: str, directory: Path) -> Path:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--fixture', choices=FIXTURES, default='documentation')
-    parser.add_argument('--worker', choices=['agy', 'antigravity_cli', 'codex', 'codex_cli'], default='antigravity_cli')
-    parser.add_argument('--allow-alternative-worker', action='store_true', help='Explicitly permit bounded sequential handoff to codex_cli only if the primary worker is unavailable/blocked/exhausted')
+    parser.add_argument('--worker', choices=['agy', 'antigravity_cli', 'agy_acp', 'antigravity_acp', 'codex', 'codex_cli'], default='antigravity_cli')
+    parser.add_argument('--allow-alternative-worker', action='store_true', help='Explicitly permit bounded sequential handoff between antigravity_acp and codex_cli only if the primary worker is unavailable/blocked/exhausted')
     parser.add_argument('--retry-transient', action='store_true', help='Retry at most once on transient network errors without retrying refusals or quota limits')
     parser.add_argument('--execute', action='store_true', help='Explicitly attempt one existing-account worker run')
     parser.add_argument('--checkpoint', action='store_true', help='Save a sanitized local fixture result under the repository cache')
@@ -755,7 +1154,12 @@ def main():
         cancellation = threading.Event()
         try:
             if args.allow_alternative_worker:
-                order = ('antigravity_cli', 'codex_cli') if args.worker in {'agy', 'antigravity_cli'} else ('codex_cli', 'antigravity_cli')
+                if args.worker in {'agy', 'antigravity_cli'}:
+                    order = ('antigravity_cli', 'antigravity_acp', 'codex_cli')
+                elif args.worker in {'agy_acp', 'antigravity_acp'}:
+                    order = ('antigravity_acp', 'codex_cli')
+                else:
+                    order = ('codex_cli', 'antigravity_acp')
                 result = execute_continuity(args.fixture, order, allow_alternative=True, retry_transient=args.retry_transient, timeout=args.timeout, cancel=cancellation)
             else:
                 result = execute_fixture(args.fixture, worker=args.worker, retry_transient=args.retry_transient, timeout=args.timeout, cancel=cancellation)

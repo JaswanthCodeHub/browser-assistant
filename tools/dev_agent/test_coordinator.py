@@ -9,10 +9,12 @@ import threading
 import unittest
 from unittest.mock import patch
 from coordinator import (
-    ProcessResult, classify, classify_codex, run_bounded, expected_result,
+    ProcessResult, classify, classify_codex, classify_agy_acp,
+    run_bounded, run_acp_bounded, expected_result,
     startup_blockers, codex_startup_blockers, opencode_startup_blockers,
-    child_environment, execute_fixture, execute_continuity, save_checkpoint,
-    installed_worker_candidates, locate_codex_command, check_codex_auth_readiness,
+    agy_acp_startup_blockers, child_environment, execute_fixture,
+    execute_continuity, save_checkpoint, installed_worker_candidates,
+    locate_codex_command, check_codex_auth_readiness, check_agy_auth_readiness,
     worker_readiness, _execution_guard,
 )
 
@@ -237,6 +239,117 @@ class CoordinatorTests(unittest.TestCase):
                 self.assertEqual(res['status'], non_retryable)
                 self.assertEqual(res['transient_retries'], 0)
                 self.assertEqual(mock_attempt.call_count, 1)
+
+    def test_agy_acp_isolation_blockers_and_classification(self):
+        iso = self.cwd / 'iso'; ws = self.cwd / 'ws'
+        iso.mkdir(); ws.mkdir()
+        self.assertEqual(agy_acp_startup_blockers(iso, ws), [])
+        (ws / '.agents').mkdir()
+        self.assertEqual(agy_acp_startup_blockers(iso, ws), ['workspace_override_present'])
+        (iso / 'mcp_config.json').write_text('{}')
+        self.assertEqual(agy_acp_startup_blockers(iso, ws), ['isolated_dir_not_clean', 'workspace_override_present'])
+
+        ok_stream = '\n'.join([
+            json.dumps({'jsonrpc': '2.0', 'id': 1, 'result': {'protocolVersion': 1}}),
+            json.dumps({'jsonrpc': '2.0', 'id': 2, 'result': {'sessionId': 's1'}}),
+            json.dumps({'jsonrpc': '2.0', 'id': 3, 'result': {}}),
+            json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': '{"title": "Tiny Service"'}}}}),
+            json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': ', "sections": ["Install", "Health"]}'}}}}),
+            json.dumps({'jsonrpc': '2.0', 'id': 4, 'result': {'stopReason': 'end_turn'}}),
+        ])
+        verified = classify_agy_acp(ProcessResult('exited', 0, ok_stream), 'documentation')
+        self.assertEqual(verified['status'], 'verified')
+        self.assertEqual(verified['authentication'], 'google_oauth_verified')
+
+        tool_attempt = ok_stream + '\n' + json.dumps({'jsonrpc': '2.0', 'method': 'session/request_permission', 'params': {}})
+        self.assertEqual(classify_agy_acp(ProcessResult('exited', 0, tool_attempt), 'documentation')['status'], 'isolation_violation')
+        unauth = json.dumps({'jsonrpc': '2.0', 'id': 2, 'error': {'code': -32000, 'message': 'Authentication required'}})
+        self.assertEqual(classify_agy_acp(ProcessResult('exited', 0, unauth), 'documentation')['status'], 'authentication_required')
+        quota = ok_stream + '\n' + json.dumps({'jsonrpc': '2.0', 'id': 4, 'error': {'code': -32000, 'message': 'quota exhausted'}})
+        self.assertEqual(classify_agy_acp(ProcessResult('exited', 0, quota), 'documentation')['status'], 'quota_exhausted')
+        incomplete = json.dumps({'jsonrpc': '2.0', 'id': 4, 'result': {'stopReason': 'cancelled'}})
+        self.assertEqual(classify_agy_acp(ProcessResult('exited', 0, incomplete), 'documentation')['status'], 'worker_incomplete')
+
+    def test_agy_acp_bounded_stdio_roundtrip_and_cancellation(self):
+        fake_acp = (
+            'import json, sys\n'
+            'mode = sys.argv[1]\n'
+            'for raw in sys.stdin:\n'
+            '    m = json.loads(raw)\n'
+            '    mid = m.get("id"); meth = m.get("method")\n'
+            '    if meth == "initialize":\n'
+            '        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":1}}), flush=True)\n'
+            '    elif meth == "session/new":\n'
+            '        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"sessionId":"s1"}}), flush=True)\n'
+            '    elif meth == "session/set_mode":\n'
+            '        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{}}), flush=True)\n'
+            '    elif meth == "session/prompt":\n'
+            '        if mode == "sleep":\n'
+            '            import time; time.sleep(60)\n'
+            '        elif mode == "tool":\n'
+            '            print(json.dumps({"jsonrpc":"2.0","method":"session/request_permission","params":{}}), flush=True)\n'
+            '        else:\n'
+            '            print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"{\\"function\\": \\"add\\", \\"result\\": 5}"}}}}), flush=True)\n'
+            '            print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"stopReason":"end_turn"}}), flush=True)\n'
+        )
+        ok_res = run_acp_bounded([sys.executable, '-c', fake_acp, 'ok'], self.cwd, 'prompt', timeout=10)
+        self.assertEqual(classify_agy_acp(ok_res, 'software')['status'], 'verified')
+
+        viol_res = run_acp_bounded([sys.executable, '-c', fake_acp, 'tool'], self.cwd, 'prompt', timeout=10)
+        self.assertEqual(classify_agy_acp(viol_res, 'software')['status'], 'isolation_violation')
+        self.assertTrue(viol_res.cleanup_verified)
+
+        cancel = threading.Event()
+        timer = threading.Timer(0.3, cancel.set)
+        timer.start()
+        try:
+            canc_res = run_acp_bounded([sys.executable, '-c', fake_acp, 'sleep'], self.cwd, 'prompt', timeout=10, cancel=cancel)
+        finally:
+            timer.cancel()
+        self.assertEqual(canc_res.status, 'cancelled')
+        self.assertTrue(canc_res.cleanup_verified)
+
+    def test_agy_auth_readiness_sanitization_and_codex_continuity(self):
+        usage_payload = json.dumps({
+            'status': 'SUCCESS',
+            'command': {'name': 'usage', 'data': {'groups': [{'buckets': [
+                {'id': 'gemini-weekly', 'remaining_fraction': 0.94},
+                {'id': 'gemini-5h', 'remaining_fraction': 0.77},
+            ]}]}},
+        })
+        responses = [
+            ProcessResult('exited', 0, 'Signed in as sensitive-user@example.com (Google OAuth).\n'),
+            ProcessResult('exited', 0, usage_payload),
+        ]
+        with patch('coordinator.locate_worker', return_value=Path(sys.executable)), \
+             patch('coordinator.run_bounded', side_effect=responses):
+            auth = check_agy_auth_readiness()
+        self.assertEqual(auth['auth_status'], 'google_oauth_ready')
+        self.assertTrue(auth['api_key_free_ready'])
+        self.assertNotIn('sensitive-user@example.com', json.dumps(auth))
+
+        exhausted_usage = json.dumps({'status': 'SUCCESS', 'command': {'data': {'groups': [{'buckets': [{'id': 'gemini-5h', 'remaining_fraction': 0.0}]}]}}})
+        with patch('coordinator.locate_worker', return_value=Path(sys.executable)), \
+             patch('coordinator.run_bounded', side_effect=[ProcessResult('exited', 0, 'Signed in (Google OAuth)'), ProcessResult('exited', 0, exhausted_usage)]):
+            ex_auth = check_agy_auth_readiness()
+        self.assertEqual(ex_auth['auth_status'], 'quota_exhausted')
+        self.assertFalse(ex_auth['api_key_free_ready'])
+
+        # Codex quota_exhausted hands off cleanly to antigravity_acp when opted in.
+        calls = []
+        def fake_handoff(fixture, *, worker='antigravity_cli', timeout=30, cancel=None):
+            calls.append(worker)
+            if worker == 'codex_cli':
+                return {'worker': 'codex_cli', 'fixture': fixture, 'status': 'quota_exhausted', 'worker_started': True}
+            return {'worker': 'antigravity_acp', 'fixture': fixture, 'status': 'verified', 'result': expected_result(fixture), 'worker_started': True}
+
+        with patch('coordinator._execute_single_attempt', side_effect=fake_handoff), \
+             patch('coordinator._execution_guard') as guard:
+            guard.return_value.__enter__.return_value = True
+            handoff = execute_continuity('software', ('codex_cli', 'antigravity_acp'), allow_alternative=True)
+            self.assertEqual(handoff['status'], 'verified')
+            self.assertTrue(handoff['continuity_used'])
+            self.assertEqual(calls, ['codex_cli', 'antigravity_acp'])
 
 
 if __name__ == '__main__': unittest.main()

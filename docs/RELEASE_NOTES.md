@@ -1,3 +1,10 @@
+# Browser Assistant 3.0.5
+
+- Add per-session isolated Antigravity ACP development-worker support (`antigravity_acp`, `--worker agy_acp`) in `tools/dev_agent/coordinator.py` using `--gemini-dir <temp_dir>`, `--app-data-dir ba-iso-cli`, `--include-default-customizations=false`, `--sandbox`, and `session/set_mode("plan")`, while keeping `agy -p` print mode strictly fail-closed whenever global MCP servers are enabled.
+- Add read-only Google OAuth/quota inspection (`agy login --status`, `agy usage --json`) with account-identifier redaction and verify bounded Codex <-> Antigravity subscription continuity, process-tree containment, cancellation cleanup, and schema verification.
+- Upgrade dev-only transitive dependency `css-what` to `8.1.0` in `package-lock.json`, resolving all reported `npm audit` advisories while leaving runtime dependencies and existing `v3.0.3` / `v3.0.4` release tags untouched.
+- Fix an SPA instructor-lobby transition race in `extension/src/content.ts` (`waitForReadableQuestion` revalidating `WAITING_FOR_INSTRUCTOR` navigation prior to state transition) with regression test coverage in `extension/class-quiz-wait.test.cts`.
+
 # Browser Assistant 3.0.4
 
 - Include all `3.0.3` MCP version/authentication metadata, OmniMind Windows compatibility (`omnimind_windows_bridge.mjs` and `omnimind_atomic_move.py`), non-blocking stdio teardown, Chrome OAuth redirect interception, release packaging sync, and standalone isolated `codex_cli` / `tools/dev_agent` worker coordination improvements.

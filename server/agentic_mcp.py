@@ -54,7 +54,7 @@ MCP_SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = (
 MCP_SESSION_PROTOCOL_VERSIONS = frozenset({"2025-11-25", "2025-06-18", "2025-03-26"})
 MCP_DEFAULT_MAX_PAYLOAD_BYTES = 262_144
 MCP_MAX_SESSIONS = 256
-DEFAULT_BACKEND_VERSION = "3.0.4"
+DEFAULT_BACKEND_VERSION = "3.0.5"
 
 
 def _diagnostic_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
