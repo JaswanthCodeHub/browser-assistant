@@ -10,14 +10,17 @@ import json
 import os
 import re
 import secrets
+import socket
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote_plus, urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from agentic_memory import AgentMemoryStore, AgentMemoryUnavailableError
+from agentic_transport import resolve_safe_endpoint_ips, validate_cloud_endpoint
 from local_security import configured_secrets, env_flag, is_trusted_https_request, sanitize_data
 
 DEFAULT_ALLOWED_REDIRECT_ORIGINS: frozenset[str] = frozenset({
@@ -41,10 +44,69 @@ MCP_OAUTH_READ_ONLY_SCOPES: frozenset[str] = frozenset({
     "offline_access",
 })
 MCP_MAX_REGISTERED_CLIENTS = 256
+_SIGNED_CLIENT_ID_PREFIX = "ba_c1_"
 _PKCE_CHALLENGE_RE = re.compile(r"^[A-Za-z0-9_-]{43,128}$")
 _PKCE_VERIFIER_RE = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
-_CLIENT_ID_RE = re.compile(r"^ba_client_[A-Za-z0-9_-]{16,64}$")
-_OAUTH_READY_CACHE: dict[str, tuple[int, int]] = {}
+_CLIENT_ID_RE = re.compile(
+    r"^(?:ba_client_[A-Za-z0-9_-]{16,64}|ba_c1_[A-Za-z0-9_-]{16,4096}\.[A-Za-z0-9_-]{43})$"
+)
+_OAUTH_READY_CACHE: dict[str, Any] = {}
+_OAUTH_SCHEMA_STATEMENTS: tuple[str, ...] = (
+    """CREATE TABLE IF NOT EXISTS mcp_oauth_clients (
+        client_id TEXT PRIMARY KEY,
+        client_secret_hash TEXT NOT NULL DEFAULT '',
+        client_name TEXT NOT NULL,
+        redirect_uris_json TEXT NOT NULL,
+        token_endpoint_auth_method TEXT NOT NULL,
+        grant_types_json TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS mcp_oauth_auth_requests (
+        csrf_token_hash TEXT PRIMARY KEY,
+        client_id TEXT NOT NULL,
+        redirect_uri TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        state TEXT NOT NULL,
+        code_challenge TEXT NOT NULL,
+        code_challenge_method TEXT NOT NULL,
+        resource TEXT NOT NULL,
+        expires_at REAL NOT NULL,
+        used INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS mcp_oauth_codes (
+        code_hash TEXT PRIMARY KEY,
+        client_id TEXT NOT NULL,
+        redirect_uri TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        code_challenge TEXT NOT NULL,
+        code_challenge_method TEXT NOT NULL,
+        resource TEXT NOT NULL,
+        subject_id TEXT NOT NULL,
+        expires_at REAL NOT NULL,
+        used INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS mcp_oauth_tokens (
+        token_id TEXT PRIMARY KEY,
+        family_id TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        subject_id TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        resource TEXT NOT NULL,
+        access_token_hash TEXT NOT NULL UNIQUE,
+        refresh_token_hash TEXT UNIQUE,
+        access_expires_at REAL NOT NULL,
+        refresh_expires_at REAL NOT NULL,
+        refresh_used INTEGER NOT NULL DEFAULT 0,
+        revoked INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_oauth_tokens_access ON mcp_oauth_tokens(access_token_hash)",
+    "CREATE INDEX IF NOT EXISTS idx_oauth_tokens_refresh ON mcp_oauth_tokens(refresh_token_hash)",
+    "CREATE INDEX IF NOT EXISTS idx_oauth_tokens_family ON mcp_oauth_tokens(family_id)",
+)
 
 
 def is_mcp_oauth_enabled() -> bool:
@@ -87,6 +149,135 @@ def _oauth_refresh_ttl_seconds() -> int:
 
 def _sha256_hex(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _b64u_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64u_decode(raw: str) -> bytes:
+    padding = "=" * (-len(raw) % 4)
+    return base64.urlsafe_b64decode((raw + padding).encode("ascii"))
+
+
+def _oauth_client_signing_key() -> bytes | None:
+    """Derive a domain-separated HMAC key for stateless signed DCR client registrations."""
+    explicit = os.getenv("MCP_OAUTH_CLIENT_SIGNING_KEY", "").strip()
+    if explicit:
+        return hmac.new(
+            explicit.encode("utf-8"),
+            b"browser-assistant:mcp-oauth-client-dcr-v1:explicit",
+            hashlib.sha256,
+        ).digest()
+    admin_pw = _oauth_admin_password()
+    if not admin_pw:
+        return None
+    return hmac.new(
+        admin_pw.encode("utf-8"),
+        b"browser-assistant:mcp-oauth-client-dcr-v1",
+        hashlib.sha256,
+    ).digest()
+
+
+def _derive_confidential_client_secret(signing_key: bytes, client_id: str) -> str:
+    digest = hmac.new(
+        signing_key,
+        f"ba_oauth_client_secret_v1:{client_id}".encode("ascii"),
+        hashlib.sha256,
+    ).digest()
+    return f"ba_sec_{_b64u_encode(digest)}"
+
+
+def _encode_signed_client_id(
+    signing_key: bytes,
+    *,
+    client_name: str,
+    redirect_uris: list[str],
+    token_endpoint_auth_method: str,
+    grant_types: list[str],
+    scopes: list[str],
+) -> tuple[str, str] | None:
+    meta = {
+        "v": 1,
+        "n": client_name,
+        "r": redirect_uris,
+        "a": token_endpoint_auth_method,
+        "g": grant_types,
+        "s": " ".join(scopes),
+        "j": secrets.token_urlsafe(9),
+        "t": int(_now_ts()),
+    }
+    payload_b64 = _b64u_encode(json.dumps(meta, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+    if len(payload_b64) < 16 or len(payload_b64) > 4096:
+        return None
+    body = f"{_SIGNED_CLIENT_ID_PREFIX}{payload_b64}"
+    sig_b64 = _b64u_encode(hmac.new(signing_key, body.encode("ascii"), hashlib.sha256).digest())
+    client_id = f"{body}.{sig_b64}"
+    is_confidential = token_endpoint_auth_method in {"client_secret_post", "client_secret_basic"}
+    client_secret = _derive_confidential_client_secret(signing_key, client_id) if is_confidential else ""
+    return client_id, client_secret
+
+
+def _decode_signed_client_id(client_id: str) -> dict[str, Any] | None:
+    """Verify HMAC signature and re-validate current redirect policy for a signed DCR client_id."""
+    clean_id = str(client_id or "").strip()
+    if not clean_id.startswith(_SIGNED_CLIENT_ID_PREFIX) or not _CLIENT_ID_RE.fullmatch(clean_id):
+        return None
+    signing_key = _oauth_client_signing_key()
+    if not signing_key:
+        return None
+    body, sep, sig_b64 = clean_id.partition(".")
+    if not sep or not body.startswith(_SIGNED_CLIENT_ID_PREFIX):
+        return None
+    expected_sig_b64 = _b64u_encode(hmac.new(signing_key, body.encode("ascii"), hashlib.sha256).digest())
+    if not hmac.compare_digest(sig_b64, expected_sig_b64):
+        return None
+    try:
+        meta = json.loads(_b64u_decode(body[len(_SIGNED_CLIENT_ID_PREFIX):]).decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(meta, dict) or meta.get("v") != 1:
+        return None
+    client_name = str(meta.get("n") or "").strip()
+    if not client_name or len(client_name) > 120:
+        return None
+    auth_method = str(meta.get("a") or "").strip()
+    if auth_method not in {"none", "client_secret_post", "client_secret_basic"}:
+        return None
+    raw_grants = meta.get("g")
+    if not isinstance(raw_grants, list) or not raw_grants or len(raw_grants) > 4:
+        return None
+    grant_types = [str(item) for item in raw_grants]
+    if "authorization_code" not in grant_types or any(g not in {"authorization_code", "refresh_token"} for g in grant_types):
+        return None
+    raw_redirects = meta.get("r")
+    if not isinstance(raw_redirects, list) or not (1 <= len(raw_redirects) <= 8):
+        return None
+    try:
+        clean_redirects = [validate_oauth_redirect_uri(str(uri)) for uri in raw_redirects]
+    except ValueError:
+        return None
+    raw_scopes = [tok.strip() for tok in str(meta.get("s") or "").split() if tok.strip()]
+    if any(tok not in MCP_OAUTH_ALL_SCOPES for tok in raw_scopes):
+        return None
+    allowed_now = set(supported_mcp_oauth_scopes())
+    effective_scopes = [tok for tok in raw_scopes if tok in allowed_now]
+    if not effective_scopes:
+        effective_scopes = ["mcp:read"]
+    secret_hash = (
+        _sha256_hex(_derive_confidential_client_secret(signing_key, clean_id))
+        if auth_method in {"client_secret_post", "client_secret_basic"}
+        else ""
+    )
+    return {
+        "client_id": clean_id,
+        "client_secret_hash": secret_hash,
+        "client_name": client_name,
+        "redirect_uris": clean_redirects,
+        "token_endpoint_auth_method": auth_method,
+        "grant_types": grant_types,
+        "scope": " ".join(effective_scopes),
+    }
 
 
 def _pkce_s256_challenge(verifier: str) -> str:
@@ -221,13 +412,243 @@ class ClientRegistrationRequest(BaseModel):
     scope: str | None = Field(default=None, max_length=300)
 
 
+def _normalize_turso_http_url(raw: str) -> str:
+    """Validate and normalize a configured Turso/libSQL endpoint to public HTTPS base URL."""
+    candidate = str(raw or "").strip().rstrip("/")
+    if not candidate or len(candidate) > 512 or any(ch.isspace() for ch in candidate):
+        raise AgentMemoryUnavailableError("Invalid MCP_OAUTH_TURSO_URL configuration.")
+    if candidate.lower().startswith("libsql://"):
+        candidate = "https://" + candidate[len("libsql://"):]
+    parsed = urlsplit(candidate)
+    if parsed.path.rstrip("/") == "/v2/pipeline":
+        candidate = urlunsplit((parsed.scheme, parsed.netloc, "", "", ""))
+        parsed = urlsplit(candidate)
+    if parsed.path not in {"", "/"} or parsed.query or parsed.fragment or parsed.username or parsed.password:
+        raise AgentMemoryUnavailableError("MCP_OAUTH_TURSO_URL must be a base Turso HTTPS/libSQL origin without path, query, or credentials.")
+    try:
+        return validate_cloud_endpoint(candidate)
+    except ValueError as exc:
+        raise AgentMemoryUnavailableError(f"Rejected unsafe MCP_OAUTH_TURSO_URL: {exc}") from exc
+
+
+def _turso_oauth_settings() -> tuple[str, str] | None:
+    url_raw = os.getenv("MCP_OAUTH_TURSO_URL", "").strip()
+    token_raw = os.getenv("MCP_OAUTH_TURSO_AUTH_TOKEN", "").strip()
+    if not url_raw and not token_raw:
+        return None
+    if not url_raw or not token_raw:
+        raise AgentMemoryUnavailableError(
+            "Partial Turso OAuth configuration: both MCP_OAUTH_TURSO_URL and MCP_OAUTH_TURSO_AUTH_TOKEN must be set."
+        )
+    return _normalize_turso_http_url(url_raw), token_raw
+
+
+def _hrana_arg(value: Any) -> dict[str, Any]:
+    if value is None:
+        return {"type": "null"}
+    if isinstance(value, bool):
+        return {"type": "integer", "value": str(int(value))}
+    if isinstance(value, int):
+        return {"type": "integer", "value": str(value)}
+    if isinstance(value, float):
+        return {"type": "float", "value": value}
+    return {"type": "text", "value": str(value)}
+
+
+def _hrana_cell(cell: dict[str, Any] | None) -> Any:
+    if not isinstance(cell, dict):
+        return None
+    ctype = str(cell.get("type") or "null")
+    if ctype == "null":
+        return None
+    val = cell.get("value")
+    if ctype == "integer":
+        return int(val) if val is not None else 0
+    if ctype == "float":
+        return float(val) if val is not None else 0.0
+    if ctype == "text":
+        return "" if val is None else str(val)
+    return val
+
+
+class _TursoRow:
+    """Minimal sqlite3.Row-compatible mapping supporting column names, integer indices, and dict(row)."""
+
+    __slots__ = ("_cols", "_vals", "_map")
+
+    def __init__(self, cols: list[str], vals: list[Any]):
+        self._cols = tuple(cols)
+        self._vals = tuple(vals)
+        self._map = dict(zip(cols, vals))
+
+    def keys(self) -> tuple[str, ...]:
+        return self._cols
+
+    def __getitem__(self, key: str | int) -> Any:
+        if isinstance(key, int):
+            return self._vals[key]
+        return self._map[key]
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._map
+
+    def __len__(self) -> int:
+        return len(self._cols)
+
+    def __iter__(self):
+        return iter(self._vals)
+
+
+class _TursoCursor:
+    def __init__(self, rows: list[_TursoRow], rowcount: int):
+        self._rows = rows
+        self.rowcount = rowcount
+
+    def fetchone(self) -> _TursoRow | None:
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self) -> list[_TursoRow]:
+        return list(self._rows)
+
+
+class _TursoConnection:
+    def __init__(self, backend: "_TursoOAuthBackend"):
+        self._backend = backend
+        self._client: httpx.Client | None = None
+
+    def __enter__(self) -> "_TursoConnection":
+        self._backend.assert_safe_network_target()
+        self._client = httpx.Client(timeout=8.0, follow_redirects=False)
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if self._client is not None:
+            try:
+                self._client.close()
+            finally:
+                self._client = None
+
+    def execute(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> _TursoCursor:
+        if self._client is None:
+            raise AgentMemoryUnavailableError("Turso connection used outside context manager.")
+        return self._backend.execute_sql(self._client, sql, params)
+
+
+class _TursoOAuthBackend:
+    """Optional durable Turso / libSQL HTTP /v2/pipeline storage backend for OAuth state."""
+
+    def __init__(self, base_url: str, auth_token: str):
+        self.base_url = base_url
+        self.pipeline_url = f"{base_url}/v2/pipeline"
+        self.auth_token = auth_token
+        self.cache_key = f"turso:{base_url}:{_sha256_hex(auth_token)[:16]}"
+
+    def assert_safe_network_target(self) -> None:
+        validate_cloud_endpoint(self.base_url)
+        try:
+            resolve_safe_endpoint_ips(self.pipeline_url, resolver=socket.getaddrinfo)
+        except ValueError as exc:
+            raise AgentMemoryUnavailableError(
+                f"Turso endpoint failed SSRF safety validation: {sanitize_data(str(exc), configured_secrets())}"
+            ) from exc
+
+    def _post_pipeline(self, client: httpx.Client, requests_payload: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        headers = {
+            "Authorization": f"Bearer {self.auth_token}",
+            "Content-Type": "application/json",
+        }
+        body = {"requests": [*requests_payload, {"type": "close"}]}
+        try:
+            response = client.post(self.pipeline_url, headers=headers, json=body)
+        except httpx.HTTPError as exc:
+            raise AgentMemoryUnavailableError(
+                f"Turso OAuth store request failed: {sanitize_data(str(exc), configured_secrets())}"
+            ) from exc
+        if response.status_code >= 400:
+            detail = sanitize_data(response.text[:240], configured_secrets())
+            raise AgentMemoryUnavailableError(
+                f"Turso OAuth store returned HTTP {response.status_code}: {detail}"
+            )
+        try:
+            data = response.json()
+        except Exception as exc:
+            raise AgentMemoryUnavailableError("Turso OAuth store returned invalid JSON response.") from exc
+        results = data.get("results")
+        if not isinstance(results, list) or len(results) < len(requests_payload):
+            raise AgentMemoryUnavailableError("Turso OAuth store returned malformed pipeline results.")
+        return results[: len(requests_payload)]
+
+    def initialize(self) -> None:
+        if _OAUTH_READY_CACHE.get(self.cache_key) == 1:
+            return
+        self.assert_safe_network_target()
+        payload = [{"type": "execute", "stmt": {"sql": stmt, "args": []}} for stmt in _OAUTH_SCHEMA_STATEMENTS]
+        with httpx.Client(timeout=8.0, follow_redirects=False) as client:
+            results = self._post_pipeline(client, payload)
+        for item in results:
+            if item.get("type") != "ok":
+                err = item.get("error") or {}
+                msg = sanitize_data(str(err.get("message") or "Schema init failed"), configured_secrets())
+                raise AgentMemoryUnavailableError(f"Turso OAuth schema error: {msg}")
+        if len(_OAUTH_READY_CACHE) >= 256:
+            _OAUTH_READY_CACHE.clear()
+        _OAUTH_READY_CACHE[self.cache_key] = 1
+
+    def connect(self) -> _TursoConnection:
+        return _TursoConnection(self)
+
+    def execute_sql(
+        self,
+        client: httpx.Client,
+        sql: str,
+        params: tuple[Any, ...] | list[Any] = (),
+        *,
+        _retried_schema: bool = False,
+    ) -> _TursoCursor:
+        stmt = {"sql": sql, "args": [_hrana_arg(v) for v in params]}
+        item = self._post_pipeline(client, [{"type": "execute", "stmt": stmt}])[0]
+        if item.get("type") != "ok":
+            err = item.get("error") or {}
+            raw_msg = str(err.get("message") or "Query failed")
+            if not _retried_schema and "no such table" in raw_msg.lower():
+                _OAUTH_READY_CACHE.pop(self.cache_key, None)
+                self.initialize()
+                return self.execute_sql(client, sql, params, _retried_schema=True)
+            raise AgentMemoryUnavailableError(
+                f"Turso OAuth query failed: {sanitize_data(raw_msg, configured_secrets())}"
+            )
+        exec_res = ((item.get("response") or {}).get("result")) or {}
+        cols = [str(col.get("name") or f"col_{idx}") for idx, col in enumerate(exec_res.get("cols") or [])]
+        raw_rows = exec_res.get("rows") or []
+        parsed_rows = [_TursoRow(cols, [_hrana_cell(cell) for cell in r]) for r in raw_rows]
+        rowcount = int(exec_res.get("affected_row_count") or 0)
+        return _TursoCursor(parsed_rows, rowcount)
+
+
 class McpOAuthStore:
-    """SQLite-backed OAuth 2.1 client, consent CSRF, auth-code, and token store."""
+    """OAuth 2.1 client, consent CSRF, auth-code, and token store (local SQLite or optional Turso)."""
 
     def __init__(self, memory_store: AgentMemoryStore):
         self.memory_store = memory_store
 
+    def _turso_backend(self) -> _TursoOAuthBackend | None:
+        settings = _turso_oauth_settings()
+        if not settings:
+            return None
+        base_url, auth_token = settings
+        return _TursoOAuthBackend(base_url, auth_token)
+
+    def _connect(self, *, immediate: bool = False):
+        backend = self._turso_backend()
+        if backend is not None:
+            return backend.connect()
+        return self.memory_store._connect(immediate=immediate)
+
     def initialize(self) -> None:
+        backend = self._turso_backend()
+        if backend is not None:
+            backend.initialize()
+            return
         self.memory_store.initialize()
         key = self.memory_store._schema_key(self.memory_store.db_path)
         try:
@@ -238,68 +659,8 @@ class McpOAuthStore:
         except OSError:
             _OAUTH_READY_CACHE.pop(key, None)
         with self.memory_store._connect() as conn:
-            conn.execute(
-                """CREATE TABLE IF NOT EXISTS mcp_oauth_clients (
-                    client_id TEXT PRIMARY KEY,
-                    client_secret_hash TEXT NOT NULL DEFAULT '',
-                    client_name TEXT NOT NULL,
-                    redirect_uris_json TEXT NOT NULL,
-                    token_endpoint_auth_method TEXT NOT NULL,
-                    grant_types_json TEXT NOT NULL,
-                    scope TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                )"""
-            )
-            conn.execute(
-                """CREATE TABLE IF NOT EXISTS mcp_oauth_auth_requests (
-                    csrf_token_hash TEXT PRIMARY KEY,
-                    client_id TEXT NOT NULL,
-                    redirect_uri TEXT NOT NULL,
-                    scope TEXT NOT NULL,
-                    state TEXT NOT NULL,
-                    code_challenge TEXT NOT NULL,
-                    code_challenge_method TEXT NOT NULL,
-                    resource TEXT NOT NULL,
-                    expires_at REAL NOT NULL,
-                    used INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL
-                )"""
-            )
-            conn.execute(
-                """CREATE TABLE IF NOT EXISTS mcp_oauth_codes (
-                    code_hash TEXT PRIMARY KEY,
-                    client_id TEXT NOT NULL,
-                    redirect_uri TEXT NOT NULL,
-                    scope TEXT NOT NULL,
-                    code_challenge TEXT NOT NULL,
-                    code_challenge_method TEXT NOT NULL,
-                    resource TEXT NOT NULL,
-                    subject_id TEXT NOT NULL,
-                    expires_at REAL NOT NULL,
-                    used INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL
-                )"""
-            )
-            conn.execute(
-                """CREATE TABLE IF NOT EXISTS mcp_oauth_tokens (
-                    token_id TEXT PRIMARY KEY,
-                    family_id TEXT NOT NULL,
-                    client_id TEXT NOT NULL,
-                    subject_id TEXT NOT NULL,
-                    scope TEXT NOT NULL,
-                    resource TEXT NOT NULL,
-                    access_token_hash TEXT NOT NULL UNIQUE,
-                    refresh_token_hash TEXT UNIQUE,
-                    access_expires_at REAL NOT NULL,
-                    refresh_expires_at REAL NOT NULL,
-                    refresh_used INTEGER NOT NULL DEFAULT 0,
-                    revoked INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL
-                )"""
-            )
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_oauth_tokens_access ON mcp_oauth_tokens(access_token_hash)")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_oauth_tokens_refresh ON mcp_oauth_tokens(refresh_token_hash)")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_oauth_tokens_family ON mcp_oauth_tokens(family_id)")
+            for stmt in _OAUTH_SCHEMA_STATEMENTS:
+                conn.execute(stmt)
         try:
             st = self.memory_store.db_path.stat()
             if len(_OAUTH_READY_CACHE) >= 256:
@@ -318,14 +679,30 @@ class McpOAuthStore:
             raise ValueError("Unsupported response_types; only 'code' is allowed.")
         clean_redirects = [validate_oauth_redirect_uri(uri) for uri in req.redirect_uris]
         scopes = _parse_scopes(req.scope or " ".join(supported_mcp_oauth_scopes()))
-        client_id = f"ba_client_{secrets.token_urlsafe(18)}"
         is_confidential = req.token_endpoint_auth_method in {"client_secret_post", "client_secret_basic"}
-        client_secret = secrets.token_urlsafe(32) if is_confidential else ""
+        signing_key = _oauth_client_signing_key()
+        signed_pair = (
+            _encode_signed_client_id(
+                signing_key,
+                client_name=req.client_name.strip(),
+                redirect_uris=clean_redirects,
+                token_endpoint_auth_method=req.token_endpoint_auth_method,
+                grant_types=list(req.grant_types),
+                scopes=scopes,
+            )
+            if signing_key
+            else None
+        )
+        if signed_pair is not None:
+            client_id, client_secret = signed_pair
+        else:
+            client_id = f"ba_client_{secrets.token_urlsafe(18)}"
+            client_secret = secrets.token_urlsafe(32) if is_confidential else ""
         secret_hash = _sha256_hex(client_secret) if client_secret else ""
         now = _iso_now()
-        with self.memory_store._connect(immediate=True) as conn:
+        with self._connect(immediate=True) as conn:
             total = conn.execute("SELECT COUNT(*) FROM mcp_oauth_clients").fetchone()[0]
-            if total >= MCP_MAX_REGISTERED_CLIENTS:
+            if int(total) >= MCP_MAX_REGISTERED_CLIENTS:
                 raise OverflowError("Maximum registered OAuth clients reached.")
             conn.execute(
                 """INSERT INTO mcp_oauth_clients (
@@ -359,11 +736,45 @@ class McpOAuthStore:
         return payload
 
     def get_client(self, client_id: str) -> dict[str, Any] | None:
-        if not _CLIENT_ID_RE.fullmatch(str(client_id or "").strip()):
+        clean_id = str(client_id or "").strip()
+        if not _CLIENT_ID_RE.fullmatch(clean_id):
             return None
         self.initialize()
-        with self.memory_store._connect() as conn:
-            row = conn.execute("SELECT * FROM mcp_oauth_clients WHERE client_id = ?", (client_id,)).fetchone()
+        if clean_id.startswith(_SIGNED_CLIENT_ID_PREFIX):
+            recovered = _decode_signed_client_id(clean_id)
+            if not recovered:
+                return None
+            if self._turso_backend() is None:
+                try:
+                    with self._connect(immediate=True) as conn:
+                        existing = conn.execute(
+                            "SELECT 1 FROM mcp_oauth_clients WHERE client_id = ?",
+                            (clean_id,),
+                        ).fetchone()
+                        if not existing:
+                            total = conn.execute("SELECT COUNT(*) FROM mcp_oauth_clients").fetchone()[0]
+                            if int(total) < MCP_MAX_REGISTERED_CLIENTS:
+                                conn.execute(
+                                    """INSERT OR IGNORE INTO mcp_oauth_clients (
+                                        client_id, client_secret_hash, client_name, redirect_uris_json,
+                                        token_endpoint_auth_method, grant_types_json, scope, created_at
+                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                                    (
+                                        recovered["client_id"],
+                                        recovered["client_secret_hash"],
+                                        recovered["client_name"],
+                                        json.dumps(recovered["redirect_uris"]),
+                                        recovered["token_endpoint_auth_method"],
+                                        json.dumps(recovered["grant_types"]),
+                                        recovered["scope"],
+                                        _iso_now(),
+                                    ),
+                                )
+                except Exception:
+                    pass
+            return recovered
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM mcp_oauth_clients WHERE client_id = ?", (clean_id,)).fetchone()
         if not row:
             return None
         return {
@@ -399,7 +810,7 @@ class McpOAuthStore:
         self.initialize()
         csrf_token = secrets.token_urlsafe(32)
         now_ts = _now_ts()
-        with self.memory_store._connect(immediate=True) as conn:
+        with self._connect(immediate=True) as conn:
             conn.execute("DELETE FROM mcp_oauth_auth_requests WHERE expires_at < ? OR used = 1", (now_ts - 60,))
             conn.execute(
                 """INSERT INTO mcp_oauth_auth_requests (
@@ -428,7 +839,7 @@ class McpOAuthStore:
         self.initialize()
         now_ts = _now_ts()
         tok_hash = _sha256_hex(raw)
-        with self.memory_store._connect(immediate=True) as conn:
+        with self._connect(immediate=True) as conn:
             row = conn.execute(
                 "SELECT * FROM mcp_oauth_auth_requests WHERE csrf_token_hash = ?",
                 (tok_hash,),
@@ -447,7 +858,7 @@ class McpOAuthStore:
         self.initialize()
         code = f"ba_code_{secrets.token_urlsafe(32)}"
         now_ts = _now_ts()
-        with self.memory_store._connect(immediate=True) as conn:
+        with self._connect(immediate=True) as conn:
             conn.execute("DELETE FROM mcp_oauth_codes WHERE expires_at < ?", (now_ts - 3600,))
             conn.execute(
                 """INSERT INTO mcp_oauth_codes (
@@ -485,7 +896,7 @@ class McpOAuthStore:
         now_ts = _now_ts()
         replay_error: str | None = None
         token_result: dict[str, Any] | None = None
-        with self.memory_store._connect(immediate=True) as conn:
+        with self._connect(immediate=True) as conn:
             row = conn.execute("SELECT * FROM mcp_oauth_codes WHERE code_hash = ?", (code_hash,)).fetchone()
             if not row:
                 raise ValueError("invalid_grant: Unknown or expired authorization code.")
@@ -541,7 +952,7 @@ class McpOAuthStore:
         now_ts = _now_ts()
         replay_error: str | None = None
         token_result: dict[str, Any] | None = None
-        with self.memory_store._connect(immediate=True) as conn:
+        with self._connect(immediate=True) as conn:
             row = conn.execute("SELECT * FROM mcp_oauth_tokens WHERE refresh_token_hash = ?", (ref_hash,)).fetchone()
             if not row:
                 raise ValueError("invalid_grant: Unknown refresh token.")
@@ -589,7 +1000,7 @@ class McpOAuthStore:
             return
         self.initialize()
         tok_hash = _sha256_hex(raw)
-        with self.memory_store._connect(immediate=True) as conn:
+        with self._connect(immediate=True) as conn:
             row = conn.execute(
                 """SELECT family_id FROM mcp_oauth_tokens
                    WHERE client_id = ? AND (access_token_hash = ? OR refresh_token_hash = ?)""",
@@ -608,7 +1019,7 @@ class McpOAuthStore:
         try:
             self.initialize()
             now_ts = _now_ts()
-            with self.memory_store._connect() as conn:
+            with self._connect() as conn:
                 row = conn.execute(
                     """SELECT client_id, subject_id, scope, resource, access_expires_at, revoked
                        FROM mcp_oauth_tokens WHERE access_token_hash = ?""",

@@ -13,7 +13,7 @@ from coordinator import (
     run_bounded, run_acp_bounded, expected_result,
     startup_blockers, codex_startup_blockers, opencode_startup_blockers,
     agy_acp_startup_blockers, child_environment, execute_fixture,
-    execute_continuity, save_checkpoint, installed_worker_candidates,
+    execute_continuity, save_checkpoint, load_checkpoint, installed_worker_candidates,
     locate_codex_command, check_codex_auth_readiness, check_agy_auth_readiness,
     worker_readiness, _execution_guard,
 )
@@ -350,6 +350,71 @@ class CoordinatorTests(unittest.TestCase):
             self.assertEqual(handoff['status'], 'verified')
             self.assertTrue(handoff['continuity_used'])
             self.assertEqual(calls, ['codex_cli', 'antigravity_acp'])
+
+    def test_antigravity_acp_to_codex_continuity_and_both_unavailable(self):
+        # Reverse direction: antigravity_acp quota_exhausted hands off cleanly to codex_cli when permitted.
+        calls = []
+        def fake_reverse(fixture, *, worker='antigravity_cli', timeout=30, cancel=None):
+            calls.append(worker)
+            if worker == 'antigravity_acp':
+                return {'worker': 'antigravity_acp', 'fixture': fixture, 'status': 'quota_exhausted', 'worker_started': True}
+            return {'worker': 'codex_cli', 'fixture': fixture, 'status': 'verified', 'result': expected_result(fixture), 'worker_started': True}
+
+        with patch('coordinator._execute_single_attempt', side_effect=fake_reverse), \
+             patch('coordinator._execution_guard') as guard:
+            guard.return_value.__enter__.return_value = True
+            handoff = execute_continuity('documentation', ('antigravity_acp', 'codex_cli'), allow_alternative=True)
+            self.assertEqual(handoff['status'], 'verified')
+            self.assertEqual(handoff['worker'], 'codex_cli')
+            self.assertTrue(handoff['continuity_used'])
+            self.assertEqual(calls, ['antigravity_acp', 'codex_cli'])
+
+        # Both workers unavailable: antigravity_acp exhausted -> codex_cli network drop retries once -> fails closed.
+        fail_calls = []
+        def fake_both_down(fixture, *, worker='antigravity_cli', timeout=30, cancel=None):
+            fail_calls.append(worker)
+            if worker == 'antigravity_acp':
+                return {'worker': 'antigravity_acp', 'fixture': fixture, 'status': 'quota_exhausted', 'worker_started': True}
+            return {'worker': 'codex_cli', 'fixture': fixture, 'status': 'network_unavailable', 'worker_started': True}
+
+        with patch('coordinator._execute_single_attempt', side_effect=fake_both_down), \
+             patch('coordinator._execution_guard') as guard:
+            guard.return_value.__enter__.return_value = True
+            failed = execute_continuity('software', ('antigravity_acp', 'codex_cli'), allow_alternative=True, retry_transient=True)
+            self.assertEqual(failed['status'], 'network_unavailable')
+            self.assertTrue(failed['continuity_used'])
+            self.assertEqual(failed['transient_retries'], 1)
+            self.assertEqual(fail_calls, ['antigravity_acp', 'codex_cli', 'codex_cli'])
+            self.assertEqual(
+                [(a['worker'], a['status']) for a in failed['attempts']],
+                [('antigravity_acp', 'quota_exhausted'), ('codex_cli', 'network_unavailable')],
+            )
+
+    def test_checkpoint_recovery_rejects_stale_or_unverified(self):
+        # Unverified or mismatched-hash checkpoints must never be recovered as verified.
+        ckpt_dir = self.cwd / 'ckpts'
+        ckpt_dir.mkdir()
+        (ckpt_dir / 'bad_json.json').write_text('{broken', encoding='utf-8')
+        save_checkpoint({'worker': 'codex_cli', 'status': 'quota_exhausted'}, 'documentation', ckpt_dir)
+        stale_path = save_checkpoint({'worker': 'codex_cli', 'status': 'verified', 'result': expected_result('documentation')}, 'documentation', ckpt_dir)
+        stale_data = json.loads(stale_path.read_text(encoding='utf-8'))
+        stale_data['input_sha256'] = '0' * 64
+        stale_path.write_text(json.dumps(stale_data), encoding='utf-8')
+        self.assertIsNone(load_checkpoint(ckpt_dir, 'documentation'))
+
+        tampered_path = ckpt_dir / 'tampered.json'
+        stale_data['input_sha256'] = json.loads(
+            save_checkpoint({'worker': 'antigravity_acp', 'status': 'verified', 'result': expected_result('documentation')}, 'documentation', ckpt_dir).read_text(encoding='utf-8')
+        )['input_sha256']
+        stale_data['result'] = {'title': 'Tampered'}
+        tampered_path.write_text(json.dumps(stale_data), encoding='utf-8')
+
+        # Valid checkpoint exists alongside invalid ones -> recovers only the genuine verified record.
+        recovered = load_checkpoint(ckpt_dir, 'documentation')
+        self.assertIsNotNone(recovered)
+        self.assertEqual(recovered['status'], 'verified')
+        self.assertEqual(recovered['result'], expected_result('documentation'))
+        self.assertFalse(recovered['worker_started'])
 
 
 if __name__ == '__main__': unittest.main()

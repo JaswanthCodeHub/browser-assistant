@@ -1,3 +1,9 @@
+# 3.0.6
+
+- Persist OAuth 2.1 Dynamic Client Registration across ephemeral Render deployments, restarts, and idle spin-downs using stateless HMAC-SHA256 signed `ba_c1_...` client IDs (`MCP_OAUTH_CLIENT_SIGNING_KEY` or domain-separated derivation from `MCP_OAUTH_ADMIN_PASSWORD`) with deterministic key-bound confidential secrets (`ba_sec_...`), strict signature/redirect-origin/scope re-validation, and fail-closed rejection of unknown, tampered, or revoked clients (`server/agentic_oauth.py`).
+- Add disabled-by-default optional Turso/libSQL HTTP `/v2/pipeline` OAuth storage (`MCP_OAUTH_TURSO_URL`, `MCP_OAUTH_TURSO_AUTH_TOKEN`) with `validate_cloud_endpoint()` + `resolve_safe_endpoint_ips()` SSRF validation, `follow_redirects=False`, fail-closed partial-config rejection, and `configured_secrets()` redaction (`server/local_security.py`, `server/.env.example`), plus restart and Turso regression coverage (`server/test_phase7_oauth_persistence.py`).
+- Add read-only verified checkpoint recovery (`load_checkpoint`, `--recover-checkpoint`) and bidirectional `antigravity_acp` <-> `codex_cli` continuity & dual-unavailability regression tests in `tools/dev_agent/coordinator.py` and `tools/dev_agent/test_coordinator.py`.
+
 # 3.0.5
 
 - Add isolated `antigravity_acp` (`--worker agy_acp`) execution to `tools/dev_agent/coordinator.py` using official `agy acp --stdio --gemini-dir <temp_dir> --app-data-dir ba-iso-cli --include-default-customizations=false --sandbox --disable-telemetry`, confining session config and MCP startup strictly to a disposable directory while preserving global `~/.gemini/*/mcp_config.json` and failing closed on any `session/request_permission` or tool/MCP event (`isolation_violation`).

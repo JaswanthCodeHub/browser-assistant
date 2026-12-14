@@ -36,6 +36,8 @@ def configured_secrets(*extra_collections) -> tuple[str, ...]:
         "AGENT_API_TOKEN",
         "MCP_API_TOKEN",
         "MCP_OAUTH_ADMIN_PASSWORD",
+        "MCP_OAUTH_CLIENT_SIGNING_KEY",
+        "MCP_OAUTH_TURSO_AUTH_TOKEN",
         "CLOUD_BROWSER_API_TOKEN",
     ):
         token = os.getenv(env_var, "").strip()

@@ -1,3 +1,9 @@
+# Browser Assistant 3.0.6
+
+- Resolve OAuth 2.1 client registration loss across ephemeral container restarts and Render deployments by issuing HMAC-SHA256 signed Dynamic Client Registration IDs (`ba_c1_...`) and deterministic key-bound confidential secrets (`ba_sec_...`), while preserving PKCE `S256`, exact `redirect_uri` allowlisting, CSRF protection, rotating refresh-token security, read-only MCP enforcement, and fail-closed rejection of unknown `client_id` values (`server/agentic_oauth.py`, `server/test_phase7_oauth_persistence.py`).
+- Provide disabled-by-default optional Turso HTTP `/v2/pipeline` persistence (`MCP_OAUTH_TURSO_URL`, `MCP_OAUTH_TURSO_AUTH_TOKEN`) with strict HTTPS/SSRF protection and secret redaction (`server/local_security.py`, `server/.env.example`). Note: without optional external storage enabled, client registrations (`ba_c1_...`) persist across deploys while issued tokens still require container SQLite or external storage.
+- Strengthen standalone development-worker continuity (`tools/dev_agent`) with verified fixture checkpoint recovery (`load_checkpoint`, `--recover-checkpoint`) and bidirectional `antigravity_acp` <-> `codex_cli` continuity and dual-unavailability tests.
+
 # Browser Assistant 3.0.5
 
 - Add per-session isolated Antigravity ACP development-worker support (`antigravity_acp`, `--worker agy_acp`) in `tools/dev_agent/coordinator.py` using `--gemini-dir <temp_dir>`, `--app-data-dir ba-iso-cli`, `--include-default-customizations=false`, `--sandbox`, and `session/set_mode("plan")`, while keeping `agy -p` print mode strictly fail-closed whenever global MCP servers are enabled.

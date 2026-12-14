@@ -1139,6 +1139,39 @@ def save_checkpoint(result: dict, fixture: str, directory: Path) -> Path:
     return target
 
 
+def load_checkpoint(directory: Path, fixture: str) -> dict | None:
+    """Recover the newest independently verified checkpoint matching current fixture input hash."""
+    if fixture not in FIXTURES or not directory.is_dir():
+        return None
+    expected_hash = hashlib.sha256(FIXTURES[fixture]['text'].encode()).hexdigest()
+    expected = expected_result(fixture)
+    candidates = sorted(directory.glob('*.json'), key=lambda p: p.stat().st_mtime, reverse=True)
+    for path in candidates:
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        if data.get('schema_version') != 1 or data.get('fixture') != fixture:
+            continue
+        if data.get('status') != 'verified' or data.get('input_sha256') != expected_hash:
+            continue
+        if json.dumps(data.get('result'), sort_keys=True) != json.dumps(expected, sort_keys=True):
+            continue
+        return {
+            'schema_version': 1,
+            'fixture': fixture,
+            'worker': str(data.get('worker') or 'unknown'),
+            'status': 'verified',
+            'input_sha256': expected_hash,
+            'result': expected,
+            'worker_started': False,
+            'recovered_from_checkpoint': path.name,
+        }
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--fixture', choices=FIXTURES, default='documentation')
@@ -1147,31 +1180,37 @@ def main():
     parser.add_argument('--retry-transient', action='store_true', help='Retry at most once on transient network errors without retrying refusals or quota limits')
     parser.add_argument('--execute', action='store_true', help='Explicitly attempt one existing-account worker run')
     parser.add_argument('--checkpoint', action='store_true', help='Save a sanitized local fixture result under the repository cache')
+    parser.add_argument('--recover-checkpoint', action='store_true', help='Reuse an independently verified checkpoint matching this fixture before launching any worker')
     parser.add_argument('--timeout', type=float, default=30)
     args = parser.parse_args()
     if args.checkpoint and not args.execute: parser.error('--checkpoint requires explicit --execute')
+    checkpoint_dir = Path(__file__).resolve().parents[2] / '.cache/dev-agent-checkpoints'
     if args.execute:
-        cancellation = threading.Event()
-        try:
-            if args.allow_alternative_worker:
-                if args.worker in {'agy', 'antigravity_cli'}:
-                    order = ('antigravity_cli', 'antigravity_acp', 'codex_cli')
-                elif args.worker in {'agy_acp', 'antigravity_acp'}:
-                    order = ('antigravity_acp', 'codex_cli')
+        recovered = load_checkpoint(checkpoint_dir, args.fixture) if args.recover_checkpoint else None
+        if recovered is not None:
+            result = recovered
+        else:
+            cancellation = threading.Event()
+            try:
+                if args.allow_alternative_worker:
+                    if args.worker in {'agy', 'antigravity_cli'}:
+                        order = ('antigravity_cli', 'antigravity_acp', 'codex_cli')
+                    elif args.worker in {'agy_acp', 'antigravity_acp'}:
+                        order = ('antigravity_acp', 'codex_cli')
+                    else:
+                        order = ('codex_cli', 'antigravity_acp')
+                    result = execute_continuity(args.fixture, order, allow_alternative=True, retry_transient=args.retry_transient, timeout=args.timeout, cancel=cancellation)
                 else:
-                    order = ('codex_cli', 'antigravity_acp')
-                result = execute_continuity(args.fixture, order, allow_alternative=True, retry_transient=args.retry_transient, timeout=args.timeout, cancel=cancellation)
-            else:
-                result = execute_fixture(args.fixture, worker=args.worker, retry_transient=args.retry_transient, timeout=args.timeout, cancel=cancellation)
-        except KeyboardInterrupt:
-            cancellation.set(); result = {'status': 'cancelled'}
+                    result = execute_fixture(args.fixture, worker=args.worker, retry_transient=args.retry_transient, timeout=args.timeout, cancel=cancellation)
+            except KeyboardInterrupt:
+                cancellation.set(); result = {'status': 'cancelled'}
     else:
         result = {'status': 'preflight_only', 'worker_installed': locate_worker() is not None,
                   'blockers': startup_blockers(Path.home()), 'authentication': 'unknown',
                   'workers': worker_readiness(Path.home()),
                   'other_cli_installed': {name: available for name, available in installed_worker_candidates().items() if name != 'agy'}}
-    if args.checkpoint:
-        checkpoint = save_checkpoint(result, args.fixture, Path(__file__).resolve().parents[2] / '.cache/dev-agent-checkpoints')
+    if args.checkpoint and not result.get('recovered_from_checkpoint'):
+        checkpoint = save_checkpoint(result, args.fixture, checkpoint_dir)
         result = {**result, 'checkpoint': checkpoint.name}
     print(json.dumps(result, indent=2))
     return 0 if result['status'] in {'verified', 'preflight_only'} else 2
