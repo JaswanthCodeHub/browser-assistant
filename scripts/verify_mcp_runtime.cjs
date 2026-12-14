@@ -9,6 +9,7 @@ const sdkRequire = createRequire(path.join(sdk, 'package.json'));
 const { Client } = sdkRequire('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = sdkRequire('@modelcontextprotocol/sdk/client/streamableHttp.js');
 const staticToken = 'synthetic-sdk-static-credential';
+const expectedVersion = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'extension', 'manifest.json'), 'utf8')).version;
 async function sdkCheck(token, method) {
   const start = performance.now();
   const transport = new StreamableHTTPClientTransport(new URL(base + '/mcp'), {requestInit:{headers:{Authorization:'Bearer '+token}}});
@@ -25,7 +26,7 @@ async function sdkCheck(token, method) {
       const result=await client.callTool({name:tool.name,arguments:args});
       assert.equal(result.isError ?? false,false,tool.name);
       if (['assistant_get_health','assistant_get_status'].includes(tool.name)) {
-        assert.equal(result.structuredContent.version,'3.0.3');
+        assert.equal(result.structuredContent.version,expectedVersion);
         assert.deepEqual(result.structuredContent.authentication,{authenticated:true,method});
       }
     }

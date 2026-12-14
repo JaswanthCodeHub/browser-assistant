@@ -69,7 +69,7 @@ class CoordinatorTests(unittest.TestCase):
         (folder/'hooks.json').write_text('{}'); (folder/'plugins').mkdir(); (folder/'plugins/plugin').mkdir()
         self.assertEqual(startup_blockers(self.cwd), ['enabled_global_mcp','global_hooks_require_review','global_plugins_require_review'])
         with patch('coordinator.locate_worker', return_value=Path(sys.executable)), patch('coordinator.Path.home', return_value=self.cwd), patch('coordinator.run_bounded') as launch:
-            self.assertEqual(execute_fixture('documentation')['status'], 'isolation_blocked')
+            self.assertEqual(execute_fixture('documentation', lock_file=self.cwd / 'worker.lock')['status'], 'isolation_blocked')
             launch.assert_not_called()
         settings = self.cwd / '.gemini/antigravity-cli/settings.json'
         settings.parent.mkdir(parents=True)
@@ -138,7 +138,8 @@ class CoordinatorTests(unittest.TestCase):
             finally:kernel.CloseHandle(ctypes.c_void_p(handle))
 
     def test_codex_discovery_isolation_blockers_and_jsonl_classification(self):
-        codex_bin = self.cwd / 'AppData/Roaming/npm/node_modules/@openai/codex/vendor/bin/codex.exe'
+        exe_name = 'codex.exe' if os.name == 'nt' else 'codex'
+        codex_bin = self.cwd / 'AppData/Roaming/npm/node_modules/@openai/codex/vendor/bin' / exe_name
         codex_bin.parent.mkdir(parents=True)
         codex_bin.touch()
         self.assertEqual(locate_codex_command(self.cwd), [str(codex_bin.resolve())])

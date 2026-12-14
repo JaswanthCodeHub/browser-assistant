@@ -26,7 +26,8 @@ def serve(port, db):
     from agentic_mcp import create_mcp_router, create_mcp_well_known_router
     from agentic_oauth import create_mcp_oauth_router, verify_oauth_access_token
     from local_security import install_local_guards
-    app = FastAPI(version='3.0.3')
+    expected_version = json.loads((ROOT / 'extension/manifest.json').read_text(encoding='utf-8'))['version']
+    app = FastAPI(version=expected_version)
     store = AgentMemoryStore(Path(db))
     orch = AgenticOrchestrator(store=store)
     install_local_guards(app, scoped_token_prefixes={'/mcp': ('MCP_API_TOKEN', 'MCP_SERVER_ENABLED', 'MCP')},

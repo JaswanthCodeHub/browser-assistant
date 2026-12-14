@@ -1,4 +1,10 @@
-# Browser Assistant 3.0.3 (local release candidate; unpublished)
+# Browser Assistant 3.0.4
+
+- Include all `3.0.3` MCP version/authentication metadata, OmniMind Windows compatibility (`omnimind_windows_bridge.mjs` and `omnimind_atomic_move.py`), non-blocking stdio teardown, Chrome OAuth redirect interception, release packaging sync, and standalone isolated `codex_cli` / `tools/dev_agent` worker coordination improvements.
+- Fix cross-platform POSIX/Linux Codex executable discovery assertion in `tools/dev_agent/test_coordinator.py`, add single-worker OS lock duplicate prevention (`_execution_guard`), add opt-in bounded single transient-network retry (`--retry-transient`), and resolve expected MCP runtime version dynamically from `extension/manifest.json`.
+- Supersedes unpublished tag `v3.0.3` (`676379f`), whose Linux CI/Release run failed on the Windows-only `.exe` test path assertion prior to publication.
+
+# Browser Assistant 3.0.3 (superseded tag; unpublished)
 
 - Return the running backend version and a verified, non-identifying authentication summary in MCP health/status, with matching output schemas and route-level OAuth/static-token coverage.
 - Correct authentication and deployment documentation in SECURITY.md.

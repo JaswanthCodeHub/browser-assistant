@@ -1,4 +1,10 @@
-# 3.0.3 (local release candidate; unpublished)
+# 3.0.4
+
+- Fix cross-platform Linux/POSIX Codex CLI executable test assertion in `tools/dev_agent/test_coordinator.py`, add OS file-lock duplicate-execution prevention (`_execution_guard`), and add bounded opt-in transient network retry (`--retry-transient`) without retrying quota limits or policy refusals.
+- Read expected runtime version dynamically from `extension/manifest.json` in `scripts/verify_mcp_runtime.py` and `scripts/verify_mcp_runtime.cjs`.
+- Supersedes unpublished tag `v3.0.3` (`676379f`), whose Linux Release CI run failed before publishing packages or assets.
+
+# 3.0.3 (superseded tag; unpublished)
 
 - Return the running backend version and a verified, non-identifying authentication summary in MCP health/status, with matching output schemas and route-level OAuth/static-token coverage.
 - Correct authentication and deployment documentation in SECURITY.md.

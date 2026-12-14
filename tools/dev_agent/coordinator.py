@@ -53,8 +53,12 @@ def child_environment() -> dict[str, str]:
 def _execution_guard(lock_file: Path | None = None):
     """Prevent duplicate concurrent dev-worker runs via an OS file lock."""
     target = lock_file or (Path(__file__).resolve().parents[2] / '.cache/dev-agent-checkpoints/active-worker.lock')
-    target.parent.mkdir(parents=True, exist_ok=True)
-    handle = target.open('a+b')
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        handle = target.open('a+b')
+    except OSError:
+        target = Path(tempfile.gettempdir()) / 'browser-assistant-dev-worker.lock'
+        handle = target.open('a+b')
     acquired = False
     try:
         if os.name == 'nt':
