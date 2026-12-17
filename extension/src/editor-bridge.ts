@@ -427,3 +427,42 @@ async function browserAssistantOrderingDrag(prompt: string, optionTexts: string[
         return { ok: false };
     } catch (error) { return { ok: false, error: error.message }; }
 }
+// Executed in the page world with the same sender/frame checks as editor reads.
+// This adapter is deliberately read-only and never traverses cross-origin frames.
+function browserAssistantInspectEditor(selector: string) {
+    try {
+        const nodes = [...document.querySelectorAll(selector)].filter(node => node.getClientRects().length > 0
+            && !node.closest('#assistant-root,#assistant-journal,#assistant-agentic-root'));
+        if (nodes.length !== 1) throw new Error('Select one visible solution editor.');
+        const node: any = nodes[0];
+        let value, language = null, kind, complete = true;
+        if (node.matches('.monaco-editor')) {
+            const editor = window.monaco?.editor?.getEditors?.().find(item => item.getDomNode() === node);
+            const model: any = editor?.getModel();
+            if (!model) throw new Error('Monaco model API unavailable.');
+            value = model.getValue(); language = model.getLanguageId?.(); kind = 'monaco';
+        } else if (node.matches('.ace_editor')) {
+            const editor = node.env?.editor;
+            if (!editor) throw new Error('Ace API unavailable.');
+            value = editor.getValue(); language = editor.session?.getMode?.().$id?.split('/').pop(); kind = 'ace';
+        } else if (node.matches('.CodeMirror')) {
+            const editor = node.CodeMirror;
+            if (!editor) throw new Error('CodeMirror API unavailable.');
+            value = editor.getValue(); const mode = editor.getOption('mode');
+            language = typeof mode === 'string' ? mode : mode?.name; kind = 'codemirror5';
+            language = ({'text/x-c++src':'cpp','text/x-java':'java','text/x-python':'python','text/javascript':'javascript','text/typescript':'typescript','text/x-sql':'sql'})[language] || language;
+        } else if (node.matches('.cm-editor')) {
+            // CM6 exposes findFromDOM when the host makes EditorView available.
+            const host: any = window;
+            const view = host.EditorView?.findFromDOM?.(node) || host.CodeMirror?.EditorView?.findFromDOM?.(node);
+            if (!view?.state?.doc) throw new Error('CodeMirror 6 full-document API unavailable.');
+            value = view.state.doc.toString(); kind = 'codemirror6';
+        } else if (node.matches('textarea')) { value = node.value; kind = 'textarea'; }
+        else if (node.matches('[contenteditable="true"]')) { value = node.innerText || node.textContent; kind = 'contenteditable'; }
+        else if (node.matches('[data-starter-code]')) { value = node.textContent; kind = 'code-block'; }
+        else throw new Error('Unsupported editor API.');
+        if (typeof value !== 'string' || value.length > 60000) throw new Error('Editor source is unavailable or exceeds 60000 characters.');
+        language = language || node.dataset.codeLanguage || node.dataset.language;
+        return {ok:true,value,language,kind,complete};
+    } catch (error) { return {ok:false,error:error.message}; }
+}

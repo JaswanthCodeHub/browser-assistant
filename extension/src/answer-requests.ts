@@ -1,9 +1,17 @@
 // Retry answer generation only. Selection and submission are never retried here.
 (function () {
-    function failure(response) {
+    function failure(response, fallback = 'Answer service did not respond') {
         const detail=response?.data?.detail;
-        let message=typeof detail==='string' ? detail : detail?.message || response?.error || 'Answer service did not respond';
-        if (Array.isArray(detail)) message=detail.map(item=>item.msg || String(item)).join('; ');
+        let message = (typeof detail === 'string' ? detail : detail?.message) || response?.data?.message || response?.error || fallback;
+        if (Array.isArray(detail)) {
+            const fields = detail.flatMap(item => {
+                if (typeof item?.msg !== 'string') return [];
+                const path = Array.isArray(item.loc) ? item.loc.slice(item.loc[0] === 'body' ? 1 : 0).join('.') : '';
+                return [path ? `${path}: ${item.msg}` : item.msg];
+            });
+            if (fields.length) message = fields.join('; ');
+        }
+        if (detail?.code === 'privacy_policy_blocked') message = `Privacy policy blocked this request. ${message}`;
         if (Array.isArray(detail?.errors)) message+=`: ${detail.errors.join(' | ')}`;
         message=String(message).replace(/gsk_[\w]+|sk-[\w-]+/g,'[redacted]').slice(0,900);
         const error=new Error(`${response?.status ? `HTTP ${response.status}: ` : ''}${message}`) as Error & {

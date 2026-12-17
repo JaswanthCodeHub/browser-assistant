@@ -44,3 +44,28 @@ or excessive combined payload returns 422; missing vision configuration returns
 503; the overall deadline returns 504. Errors retain `detail` with credentials
 redacted. Health adds `vision_max_images: 5`, `vision_images_per_request: 3` and
 `vision_batching: true`. History storage failures return a non-sensitive 503.
+# Coding scan context (3.0.9)
+
+`POST /solve` and `POST /solve-vision` accept the optional `coding_context`
+object described in [CODING_ASSISTANCE.md](CODING_ASSISTANCE.md). Its required
+fields are `request_id`, `context_fingerprint`, `page_url`, `problem_text`,
+`language`, `language_label`, `language_source`, `confidence` and `answer_format`.
+It also carries `problem_title`, `starter_code`, `existing_code`,
+`editor_language`, `editor_kind`, `extraction_complete` and `intent`.
+
+Source/problem strings are limited to 60,000 characters each. Language source
+is `explicit`, `selected`, `model` or `syntax`; syntax evidence must be marked
+`inferred`. Answer format is `function`, `class_method`, `full_program`,
+`sql_query`, `component`, `multiple_files` or `unknown`. The page URL, top-level
+language and any separately supplied starter must agree with the context.
+Unknown languages, incomplete source and inconsistent context return HTTP 422.
+
+Successful coding responses echo `request_id` and `context_fingerprint` and
+retain the canonical `language` plus human-readable `language_label` in each
+code item. An explicit language differing from the editor adds `language_notice`.
+Clients should reject stale IDs, changed contexts and mismatched languages.
+
+The previous request shape is still accepted. Coding requests now require an
+explicit language field or readable language intent; missing coding language
+returns `coding_language_required` rather than selecting Python. Quiz requests
+keep their existing behavior. No schema validation or security guard is removed.

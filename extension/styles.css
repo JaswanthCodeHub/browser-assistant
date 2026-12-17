@@ -34,6 +34,7 @@ body.detached-panel,
 /* The surfaces are transparent, so the ink follows the page behind them.
    content.ts sets data-tone on every in-page surface after measuring it. */
 #assistant-root[data-tone="dark"],
+body.detached-panel[data-tone="dark"] #assistant-root,
 #assistant-journal[data-tone="dark"],
 #assistant-journal-countdown-badge[data-tone="dark"],
 #assistant-automation-notice[data-tone="dark"] {
@@ -493,12 +494,23 @@ body.detached-panel,
 
 body.assistant-popup {
     box-sizing: border-box;
-    width: 290px;
+    width: 340px;
     margin: 0;
     padding: 10px;
-    background: transparent;
+    background: #ffffff;
     color: var(--ink);
     font: 13px/1.45 var(--ui-font);
+}
+body.assistant-popup[data-tone="dark"],
+body.detached-panel[data-tone="dark"] {
+    --ink: #f4f6f8;
+    --muted: #b8c0c7;
+    --line: rgb(255 255 255 / 26%);
+    --line-strong: rgb(255 255 255 / 55%);
+    --correct: #5ee08f;
+    background: #111315;
+    color: var(--ink);
+    color-scheme: dark;
 }
 .assistant-popup .popup-shell {
     background: transparent;
@@ -672,3 +684,169 @@ body.detached-panel {
 .detached-panel #assistant-journal select { padding: 5px; color: var(--ink); background: transparent; border: 1px solid var(--line-strong); }
 .detached-panel #assistant-journal button { margin-top: 8px; padding: 10px; }
 .detached-panel #assistant-journal [data-countdown] { margin: 8px 0; font-weight: 650; }
+
+/* Presentation Workspace UI — monochrome responsive extension controls */
+.assistant-popup .pw-card-head,
+.assistant-popup .pw-detect-row,
+.detached-panel .pw-detached-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.assistant-popup .pw-card-head h2 { margin: 0; }
+.assistant-popup .pw-badge,
+.detached-panel .pw-badge {
+    display: inline-block;
+    padding: 1px 6px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .02em;
+    color: var(--ink);
+}
+.assistant-popup .pw-toggle-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+.assistant-popup .pw-detect-row {
+    margin-top: 8px;
+    font-size: 11px;
+    color: var(--muted);
+}
+.assistant-popup #presentation-workspace-card button,
+.detached-panel .pw-detached-actions button {
+    padding: 5px 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+}
+.assistant-popup #presentation-workspace-card button:hover,
+.detached-panel .pw-detached-actions button:hover {
+    border-color: var(--ink);
+}
+.assistant-popup #presentation-workspace-card :is(button, select, input, summary):focus-visible,
+.detached-panel .pw-detached-actions button:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+}
+.assistant-popup .pw-btn-primary {
+    font-weight: 750;
+    border-width: 1.5px;
+}
+.assistant-popup .pw-preview {
+    position: relative;
+    height: 76px;
+    margin-top: 7px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    overflow: hidden;
+    box-sizing: border-box;
+}
+.assistant-popup .pw-preview-box {
+    position: absolute;
+    box-sizing: border-box;
+    padding: 2px 4px;
+    border: 1px solid var(--line-strong);
+    border-radius: 4px;
+    font-size: 9px;
+    line-height: 1.2;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    text-align: center;
+    color: var(--ink);
+}
+.assistant-popup .pw-preview-box[data-role="presentation"] { border-style: solid; font-weight: 700; }
+.assistant-popup .pw-preview-box[data-role="workspace"] { border-style: dashed; border-width: 1.5px; }
+.assistant-popup .pw-preview-box[data-role="both"] { border-style: double; border-width: 2px; }
+.assistant-popup .pw-field-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+}
+.assistant-popup .pw-dims-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 6px;
+}
+.assistant-popup .popup-field select {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 4px;
+    color: var(--ink);
+    background: transparent;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    font: inherit;
+    font-size: 11px;
+}
+body.assistant-popup[data-tone="dark"] select option,
+body.detached-panel[data-tone="dark"] select option {
+    background: #111315;
+    color: #f4f6f8;
+}
+body.assistant-popup[data-tone="dark"] input:not([type="checkbox"]) {
+    background: transparent;
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+}
+.assistant-popup .pw-actions-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+}
+.assistant-popup #pw-notice,
+.assistant-popup #pw-error,
+.detached-panel #pw-detached-notice {
+    margin: 6px 0 0;
+    font-size: 11px;
+    overflow-wrap: anywhere;
+}
+.assistant-popup #pw-error { font-weight: 700; }
+.assistant-popup .pw-guide {
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--line);
+    font-size: 11px;
+}
+.assistant-popup .pw-guide summary {
+    cursor: pointer;
+    font-weight: 700;
+}
+.assistant-popup #pw-share-steps p { margin: 6px 0 4px; }
+.assistant-popup #pw-share-steps ol { margin: 4px 0; padding-left: 16px; }
+.assistant-popup #pw-share-steps li { margin-bottom: 3px; }
+.assistant-popup .pw-muted { color: var(--muted); }
+.detached-panel .pw-detached-bar {
+    flex-wrap: wrap;
+    padding: 6px 8px;
+    margin-bottom: 8px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+}
+.detached-panel .pw-detached-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.detached-panel .pw-detached-actions {
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+}

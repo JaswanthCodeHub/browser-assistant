@@ -11,8 +11,20 @@
         <div id="detached-status" role="status">Connecting to the selected tab…</div>
         <button type="button" id="detached-return">Return to floating panel</button>
     </header>
+    <div id="pw-detached-bar" class="pw-detached-bar" hidden>
+        <div class="pw-detached-meta">
+            <span id="pw-detached-badge" class="pw-badge">Workspace</span>
+            <span id="pw-detached-notice" role="status" hidden></span>
+        </div>
+        <div class="pw-detached-actions">
+            <button type="button" id="pw-detached-theme" title="Toggle Light/Dark theme">Theme</button>
+            <button type="button" id="pw-detached-fit" title="Snap window safely inside active display">Fit display</button>
+            <button type="button" id="pw-detached-stop" title="Stop Presentation Workspace">Stop</button>
+        </div>
+    </div>
     <p id="detached-countdown" role="timer" hidden></p>
     <main id="assistant-root"></main>
+    <script src="presentation-workspace.js"></script>
     <script src="detached-panel.js"></script>
 </body>
 </html>

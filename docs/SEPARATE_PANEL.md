@@ -7,6 +7,10 @@ Extract the extension ZIP into its own folder. In Chrome, open `chrome://extensi
 3. To switch targets, open the toolbar on the new tab and choose the separate panel again. Chrome reuses the existing assistant window. Keep the selected tab active in its own browser window when using Vision Scan.
 4. Choose **Return to floating panel** to restore the in-page controls. Closing the separate window also restores the floating panel and keeps **Resume separate panel for this tab** available from the toolbar after a Chrome restart.
 
+## Multi-Display Presentation Workspace
+
+When enabled in the extension popup, **Presentation Workspace** detects physical displays (read-only `system.display` API with single-monitor window/tab fallback), renders an arrangement preview, lets you pick separate Presentation and Workspace displays, positions the dedicated Assistant window safely within the chosen display's `workArea`, handles monitor connect/disconnect and DPI changes automatically, and provides Light/Dark themes plus setup guides for Microsoft Teams, Google Meet, Zoom, OBS Studio, and Windows Screen Recording. Browser Assistant relies solely on standard browser/OS window placement and never interferes with capture permissions.
+
 Text Scan, Vision Scan, modes, history, code copying, and QA Control use the selected tab's existing assistant session. Alt+A toggles automation, Alt+J invokes the journal shortcut, and backslash invokes Vision Scan. In the separate window, the left bracket toggles compact view, the backtick expands it, and the right bracket returns to the floating panel. The Control + Shift chords (⌃⇧O/X/S/M) act on the floating panel of the tab and stay inert while the panel lives in its separate window.
 
 The same four panel actions are also Chrome commands declared in `manifest.json`. They reach the page from the background script, so they still work when a site cancels keydown events or keeps focus inside an iframe. If a chord collides with another extension or the browser, reassign it at `chrome://extensions/shortcuts`; Chrome allows four suggested shortcuts per extension, which is why only these four are registered there.

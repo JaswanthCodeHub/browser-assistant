@@ -131,6 +131,7 @@ test('manual Vision preserves useful failure reasons and only displays independe
                 const url = 'https://learning.ccbp.in/primitive-coding/practice/synthetic/vision-recovery';
                 await page.goto(url);
                 await page.addScriptTag({path: path.join(root, 'extension/automation-policy.js')});
+                await page.addScriptTag({path: path.join(root, 'extension/answer-requests.js')});
                 await page.evaluate(scenario => {
                     globalThis.chrome = {runtime: {id: 'mock-vision-recovery-browser-test'}};
                     globalThis.automationPolicy = window.BrowserAssistantAutomationPolicy;

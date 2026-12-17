@@ -9,6 +9,7 @@ Browser Assistant supports loopback development and explicitly configured hosted
 - Keep production `MCP_READ_ONLY_TOOLS_ONLY=true`: discovery and execution are restricted to six diagnostic/documentation/page-summary tools. Scope checks remain enforced. Descriptive capabilities and caller-supplied DOM summaries do not prove live browser access or grant execution permission.
 - Diagnostic authentication metadata is an allowlisted summary of verified request authentication. It excludes tokens, principal hashes, identities and session identifiers. Missing/invalid credentials still fail before tool execution.
 - Browser actions require the existing local approval, origin, task/revision and verification checks. Remote MCP connections do not give access to local Chrome cookies or the local OmniMind vault.
+- Presentation Workspace uses read-only `system.display` geometry (`bounds`, `workArea`, DPI, orientation) without widening host or screen-capture permissions, rejects non-extension senders (`sender.id !== chrome.runtime.id`), sanitizes persisted display geometry, clamps windows strictly within active display `workArea` bounds, and never intercepts, blocks, or falsifies OS or browser screen capture.
 
 ## Memory and development workers
 

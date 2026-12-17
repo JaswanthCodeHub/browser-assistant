@@ -111,3 +111,10 @@ test('error formatting retains validation details and redacts credentials',()=>{
     assert.match(helper.failure({status:422,data:{detail:[{msg:'Question too large'}]}}).message,/Question too large/);
     assert.doesNotMatch(helper.failure({data:{detail:'API key gsk_exampleSecret'}}).message,/gsk_exampleSecret/);
 });
+
+test('privacy rejections surface the active policy reason and are not retried',()=>{
+    const helper=setup();
+    const error=helper.failure({status:422,data:{detail:{code:'privacy_policy_blocked',message:'Local-only mode requires a local provider.'}}});
+    assert.match(error.message,/Privacy policy blocked this request\. Local-only mode requires a local provider\./);
+    assert.equal(helper.temporary(error),false);
+});

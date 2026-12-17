@@ -1,0 +1,96 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const {parseHTML} = require('linkedom');
+const crypto = require('node:crypto');
+
+function fixture(body) {
+    const {window,document} = parseHTML(`<html><body>${body}</body></html>`);
+    window.HTMLElement.prototype.getClientRects = function () { return this.hidden ? [] : [1]; };
+    window.getComputedStyle = node => ({visibility:node.hidden ? 'hidden':'visible',display:node.hidden ? 'none':'block'});
+    const context = vm.createContext({window,document,crypto});
+    vm.runInContext(fs.readFileSync(`${__dirname}/coding-context.js`,'utf8'),context);
+    return {document,api:window.BrowserAssistantCodingContext};
+}
+const problem = '<article class="problem-statement"><h1>Aggregate entries</h1><p>Return the number of distinct entries. Preserve the supplied function interface.</p><pre>Example: [1, 1, 2] returns 2</pre></article>';
+
+test('language aliases keep versions and SQL dialect labels', () => {
+    const {api} = fixture('');
+    for (const [label,id] of [['C++17','cpp'],['python3','python'],['Java 21','java'],['Node.js 22','javascript'],['TS','typescript'],['PostgreSQL 16','sql'],['MySQL 8','sql'],['SQLite','sql'],['Ruby 3.3','ruby']]) {
+        assert.equal(api.normalize(label).language,id,label);
+        assert.equal(api.normalize(label).label,label);
+    }
+    assert.equal(api.normalize('unsupported language'),null);
+    assert.throws(() => api.resolve(null,[],null,''),/Choose/);
+    assert.equal(api.resolve('Java 21',[api.normalize('C++17')],'cpp','').source,'explicit');
+    assert.equal(api.resolve(null,[api.normalize('C++17')],'python','').language,'cpp');
+    assert.equal(api.resolve(null,[],'java','').source,'model');
+    assert.equal(api.resolve(null,[],null,'def count(items):\n    pass').confidence,'inferred');
+    assert.throws(() => api.resolve(null,[api.normalize('Java 17'),api.normalize('Java 21')],null,''),/disagree/);
+});
+
+test('full editor source, clean statement, immutable fingerprint, and current request identity', async () => {
+    const {api,document} = fixture(problem + '<section><button data-code-language="C++17">C++17</button><textarea name="code"></textarea><button>Run</button></section><div id="assistant-root"><p>Previous Python answer</p><select><option>Python</option></select></div>');
+    let value = 'class Counter { public: int distinct(int n) {} };';
+    const send = async message => { assert.equal(message.operation,'inspect'); return {ok:true,value,language:'cpp',kind:'monaco',complete:true}; };
+    const first = await api.capture(document,send,{url:'https://fixture.test/one'});
+    assert.equal(first.language,'cpp'); assert.equal(first.language_label,'C++17');
+    assert.equal(first.starter_code,value); assert.equal(first.answer_format,'class_method');
+    assert.doesNotMatch(first.problem_text,/Previous Python/);
+    const again = await api.capture(document,send,{url:'https://fixture.test/one'});
+    assert.equal(again.context_fingerprint,first.context_fingerprint);
+    assert.notEqual(again.request_id,first.request_id);
+    value = 'class Counter { public: int distinct(long n) {} };';
+    assert.notEqual((await api.capture(document,send,{url:'https://fixture.test/one'})).context_fingerprint,first.context_fingerprint);
+    document.querySelector('[data-code-language]').dataset.codeLanguage = 'Java 21';
+    document.querySelector('[data-code-language]').textContent = 'Java 21';
+    assert.equal((await api.capture(document,send,{url:'https://fixture.test/one'})).language,'java');
+    assert.notEqual((await api.capture(document,send,{url:'https://fixture.test/two'})).context_fingerprint,first.context_fingerprint);
+    const override = await api.capture(document,send,{url:'https://fixture.test/one',explicitLanguage:'Python 3.12'});
+    assert.equal(override.language,'python'); assert.equal(override.editor_language,'java');
+});
+
+test('multiple editors select the focused or uniquely actionable area and exclude hidden editors', () => {
+    const {api,document} = fixture('<textarea name="code" id="other"></textarea><section><textarea name="source" id="solution"></textarea><button>Run code</button></section><textarea name="code" hidden></textarea>');
+    assert.equal(api.choose(document).id,'solution');
+    Object.defineProperty(document,'activeElement',{value:document.getElementById('other'),configurable:true});
+    assert.equal(api.choose(document).id,'other');
+    Object.defineProperty(document,'activeElement',{value:null});
+    document.querySelector('button').remove();
+    assert.throws(() => api.choose(document),/Several/);
+});
+
+test('incomplete API extraction refuses virtualized DOM fragments', async () => {
+    const {api,document} = fixture(problem+'<div class="monaco-editor"><div>only one visible line</div></div>');
+    await assert.rejects(api.capture(document,async () => ({ok:false}),{force:true}),/complete editor/);
+    const sample=document.createElement('article'); sample.innerHTML='<p>Sample Output</p><pre>* * </pre><p hidden>Old solution</p>';
+    assert.match(api.clean(sample),/\* \* $/);
+    assert.doesNotMatch(api.clean(sample),/Old solution/);
+});
+
+test('response identity and language gates reject old or mislabeled responses', () => {
+    const {api} = fixture('');
+    const context = {request_id:'new',context_fingerprint:'one',language:'cpp'};
+    const data = {request_id:'new',context_fingerprint:'one'};
+    api.assertResponse(data,context,[{type:'code',language:'cpp',code:'int f() { return 1; }'}]);
+    assert.throws(() => api.assertResponse({...data,request_id:'old'},context,[]),/different scan/);
+    assert.throws(() => api.assertResponse(data,context,[{type:'code',language:'python',code:'print(1)'}]),/language/);
+    assert.throws(() => api.assertResponse(data,null,[{type:'code',language:'python',code:'print(1)'}]),/Choose/);
+});
+
+test('read-only adapters use full editor APIs for Monaco, Ace, CM5, CM6 and DOM editors', () => {
+    const src = fs.readFileSync(`${__dirname}/editor-bridge.js`,'utf8');
+    for (const kind of ['monaco','ace','cm5','cm6','textarea','contenteditable','code-block']) {
+        const selectors = {monaco:'.monaco-editor',ace:'.ace_editor',cm5:'.CodeMirror',cm6:'.cm-editor',textarea:'textarea',contenteditable:'[contenteditable="true"]','code-block':'[data-starter-code]'};
+        const node = {getClientRects:()=>[1],closest:()=>null,matches:selector=>selector===selectors[kind],dataset:{language:'typescript'},value:'full source',innerText:'full source',textContent:'full source'};
+        node.env = {editor:{getValue:()=> 'full source',session:{getMode:()=>({$id:'ace/mode/typescript'})}}};
+        node.CodeMirror = {getValue:()=> 'full source',getOption:()=> 'text/typescript'};
+        const window = {monaco:{editor:{getEditors:()=>[{getDomNode:()=>node,getModel:()=>({getValue:()=> 'full source',getLanguageId:()=> 'typescript'})}]}},EditorView:{findFromDOM:()=>({state:{doc:{toString:()=> 'full source'}}})}};
+        const context = vm.createContext({window,document:{querySelectorAll:()=>[node]}});
+        vm.runInContext(src,context);
+        const result = context.browserAssistantInspectEditor('editor');
+        assert.equal(result.ok,true,kind); assert.equal(result.value,'full source',kind);
+        assert.equal(result.language,'typescript',kind); assert.equal(result.complete,true);
+    }
+});

@@ -7,6 +7,17 @@ import main
 
 
 class CodingPayloadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_whitespace_text_requests_vision_without_calling_text_providers(self):
+        with patch.object(main, 'try_groq', AsyncMock()) as cloud, patch.object(main, 'try_ollama', AsyncMock()) as local:
+            with self.assertRaises(HTTPException) as error:
+                await main.solve_questions(main.PageContent(
+                    text=' \n\t', url='https://example.test', practice_type='code', language='python'))
+        self.assertEqual(error.exception.status_code, 422)
+        self.assertEqual(error.exception.detail['code'], 'no_readable_question')
+        self.assertEqual(error.exception.detail['language'], 'python')
+        cloud.assert_not_awaited()
+        local.assert_not_awaited()
+
     async def test_pseudocode_loop_pattern_cannot_skip_verifying_additional_work(self):
         text = ('What is the time complexity of the below pseudo code where size of linked list a and b are m and n respectively?\n'
                 'Complete code snippets:\nf(Node a, Node b)\n'

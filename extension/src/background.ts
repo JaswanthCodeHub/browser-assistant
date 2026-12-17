@@ -1,5 +1,6 @@
 // Background script for Browser Assistant
-importScripts('editor-bridge.js', 'detached-panel-background.js');
+importScripts('editor-bridge.js', 'detached-panel-background.js', 'presentation-workspace.js');
+if (typeof initPresentationWorkspaceBackground === 'function') initPresentationWorkspaceBackground();
 // A local build writes its release marker after all the scripts are ready.
 // Read the files from Chrome's own extension folder, independently of FastAPI.
 let updateCheckRunning = false;
@@ -255,6 +256,15 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         if (request.action === 'panel:snapshot' && sender.id === chrome.runtime.id) void checkWorkspaceUpdate();
         return browserAssistantDetachedMessage(request, sender, sendResponse);
     }
+    if (typeof request.action === 'string' && request.action.startsWith('presentation:')) {
+        if (sender.id !== chrome.runtime.id) {
+            sendResponse({ok: false, error: 'Blocked untrusted presentation workspace request.'});
+            return false;
+        }
+        if (typeof handlePresentationWorkspaceMessage === 'function') {
+            return handlePresentationWorkspaceMessage(request, sendResponse);
+        }
+    }
     if (request.action === 'journalCountdowns' && sender.id === chrome.runtime.id) {
         chrome.storage.local.get<AssistantJournalTimerData>().then(data => sendResponse(activeJournalTimers(data)))
             .catch(() => sendResponse([]));
@@ -377,10 +387,17 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         let protocol = '';
         try { protocol = new URL(sender.url).protocol; } catch { /* Invalid senders are rejected below. */ }
         if (!sender.tab || sender.id !== chrome.runtime.id || !['https:', 'http:'].includes(protocol)
-            || !['read', 'write', 'readProject', 'writeProject'].includes(request.operation)
+            || !['read', 'write', 'readProject', 'writeProject', 'inspect'].includes(request.operation)
             || (request.operation.endsWith('Project') && new URL(sender.url).origin !== 'https://learning.ccbp.in')) {
             sendResponse({ ok: false, error: 'Editor access is not authorized.' });
             return false;
+        }
+        if (request.operation === 'inspect') {
+            chrome.scripting.executeScript({target:{tabId:sender.tab.id,frameIds:[sender.frameId || 0]},world:'MAIN',
+                func:browserAssistantInspectEditor,args:[request.selector]})
+                .then(results => sendResponse(results[0]?.result || {ok:false,error:'Editor unavailable.'}))
+                .catch(error => sendResponse({ok:false,error:error.message}));
+            return true;
         }
         chrome.scripting.executeScript({
             target: { tabId: sender.tab.id, frameIds: [sender.frameId || 0] }, world: 'MAIN',

@@ -1,3 +1,21 @@
+# Browser Assistant 3.0.9
+
+- Bind Text and Vision coding scans to one validated, fresh editor/problem context; preserve selected language versions, SQL dialects, starter interfaces, and provider fallback requirements.
+- Add read-only Monaco, Ace, CodeMirror 5/6 (when its public API is exposed), textarea, contenteditable and marked starter-code adapters. Prefer focused or uniquely actionable editors; request a language explicitly when evidence is missing/conflicting.
+- Reject mismatched language metadata, supplied interface changes, incomplete editor reads, stale code/problem/language contexts and response IDs. Offer one-scan language overrides and copy individual named files.
+- Keep existing security controls and configuration; add no permissions, credentials, dependencies or automatic insertion/submission behavior.
+
+# Browser Assistant 3.0.8
+
+- Empty page text goes straight to the existing Vision fallback. If the page or question changes during the handoff, the scan stops.
+- Text Scan, Vision Scan and coding requests show the backend's verification or field validation message. The task monitor identifies privacy policy rejections and shows the reason.
+
+# Browser Assistant 3.0.7
+
+- Add opt-in Multi-Display **Presentation Workspace** (`extension/src/presentation-workspace.ts`) for dual-monitor setups and single-display presentations using standard Chrome `system.display` (read-only display geometry) and `chrome.windows` placement APIs.
+- Support explicit selection of **Presentation Display** and **Workspace Display**, scaled spatial arrangement preview, strict `workArea`-clamped bounds across differing resolutions/orientations/DPI scaling, automatic fallback on monitor disconnect or single-display laptops, light/dark themes, adjustable dimensions, Start/Stop/Restore Default Layout controls, and native sharing guides for Microsoft Teams, Google Meet, Zoom, OBS Studio, and Windows Screen Recording.
+- Preserve all `3.0.6` features and security controls unchanged (`server/agentic_oauth.py` signed DCR, read-only MCP, `tools/dev_agent` checkpoint recovery, Groq/Ollama pipelines, QA Control, journal prompts, and six subject syllabi). Note: automated browser/unit display tests use mocked multi-monitor topologies on a single-screen Windows host; physical two-monitor hardware validation requires attaching a second monitor.
+
 # Browser Assistant 3.0.6
 
 - Resolve OAuth 2.1 client registration loss across ephemeral container restarts and Render deployments by issuing HMAC-SHA256 signed Dynamic Client Registration IDs (`ba_c1_...`) and deterministic key-bound confidential secrets (`ba_sec_...`), while preserving PKCE `S256`, exact `redirect_uri` allowlisting, CSRF protection, rotating refresh-token security, read-only MCP enforcement, and fail-closed rejection of unknown `client_id` values (`server/agentic_oauth.py`, `server/test_phase7_oauth_persistence.py`).

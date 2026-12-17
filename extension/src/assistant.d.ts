@@ -34,6 +34,9 @@ interface AssistantMessage {
 }
 
 interface AssistantMessageResponse {
+    language?: string;
+    kind?: string;
+    complete?: boolean;
     ok?: boolean;
     status?: number;
     error?: string;
@@ -53,6 +56,8 @@ interface AssistantMessageResponse {
     targetFile?: string;
     source?: string;
     data?: {
+        request_id?: string;
+        context_fingerprint?: string;
         results?: string;
         provider?: string;
         language?: string;
@@ -65,7 +70,8 @@ interface AssistantMessageResponse {
         groq_configured?: boolean;
         vision_question_context?: boolean;
         vision_batching?: boolean;
-        detail?: string | { message?: string; errors?: string[] };
+        detail?: string | { code?: string; language?: string; message?: string; errors?: string[] }
+            | { loc?: (string | number)[]; msg?: string }[];
         message?: string;
     };
 }
@@ -168,7 +174,7 @@ interface AssistantEditorElement extends HTMLTextAreaElement {
 }
 interface Window {
     BrowserAssistantAnswerRequests: {
-        failure(response: AssistantMessageResponse): Error;
+        failure(response: AssistantMessageResponse, fallback?: string): Error & { status?: number; code?: string };
         temporary(error: Error): boolean;
         run(options): Promise<AssistantMessageResponse>;
     };
@@ -188,6 +194,17 @@ interface Window {
         getFailureFeedback(doc: Document): string;
         getDescriptionTab(doc: Document): HTMLElement;
         getDetectionError(): string;
+    };
+    BrowserAssistantCodingContext?: {
+        capture(doc: Document, send: any, options?: any): Promise<any>;
+        normalize(label: string): any;
+        resolve(explicit: string, selected: any[], model: string, source: string): any;
+        choose(doc: Document, allowPlain?: boolean): any;
+        clean(node: Element): string;
+        fingerprint(value: any): string;
+        answerFormat(source: string, language: string, problem: string): string;
+        assertResponse(data: any, context: any, results: any): void;
+        editors: string;
     };
     BrowserAssistantCodingBatch: {
         rows(doc: Document): any[];

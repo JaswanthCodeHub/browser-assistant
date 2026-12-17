@@ -280,6 +280,7 @@ function mountJournalCountdown(signal: AbortSignal) {
     let serverOnline = null; // null = unknown, true/false = checked
     let backendVersion = '';
     let isScanning = false;
+    let codingScanRevision = 0;
     let extensionAlive = true; // false after extension reload invalidates context
     let historyItems = [];
     let isHistoryOpen = false;
@@ -976,12 +977,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                 repair_attempt: repairAttempt,
             });
             if (!(await waitWhilePaused(runId))) return;
-            if (!response.ok) {
-                const detail = response.data?.detail;
-                const message = typeof detail === 'string' ? detail : detail?.message || 'Code generation failed';
-                const errors = Array.isArray((detail as { errors?: string[] })?.errors) ? (detail as { errors: string[] }).errors.join(' | ') : '';
-                throw new Error(`${message} (HTTP ${response.status || 'error'})${errors ? ': ' + errors.slice(0, 1200) : ''}`);
-            }
+            if (!response.ok) throw window.BrowserAssistantAnswerRequests.failure(response, 'Code generation failed');
             if (!webProject && response.data.code_reviewed !== true) {
                 throw new Error('The running server has not enabled code review before submission. Restart the updated Browser Assistant server. No code was submitted.');
             }
@@ -2465,8 +2461,10 @@ function mountJournalCountdown(signal: AbortSignal) {
     }, {capture:true,signal:lifecycle.signal});
 
     // ── Vision scan ───────────────────────────────────────────────────────────
-    async function visionScan(continueExistingScan = false, requestedLanguage = null, practiceType = selectedMode) {
-        if (isScanning && !continueExistingScan) return;
+    async function visionScan(requestedLanguage = null, practiceType = selectedMode,
+        fallbackContext?: Awaited<ReturnType<typeof prepareVisionQuestionContext>>) {
+        if (isScanning && !fallbackContext) return;
+        requestedLanguage = requestedLanguage || (typeof document === 'undefined' ? null : (document.getElementById?.('assistant-code-language') as HTMLInputElement)?.value?.trim()) || null;
         const scanWasAlreadyRunning = isScanning;
         isScanning = true;
         isCollapsed = false;
@@ -2486,7 +2484,8 @@ function mountJournalCountdown(signal: AbortSignal) {
             root.style.visibility = 'hidden';
             if (journalCountdownBadge) journalCountdownBadge.style.visibility = 'hidden';
             hiddenOverlays.forEach(item => { item.el.style.visibility = 'hidden'; });
-            const context = await prepareVisionQuestionContext();
+            const context = fallbackContext ?? await prepareVisionQuestionContext(requestedLanguage);
+            if (fallbackContext) await assertVisionQuestionCurrent(context);
             const visuals = window.BrowserAssistantQuestionVisuals;
             let images;
             if (context.question && visuals?.nodes(context.question).length) {
@@ -2496,6 +2495,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                 context.visualSnapshot = snapshot.fingerprint;
             } else {
                 if (!panelToken) await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                if (fallbackContext) await assertVisionQuestionCurrent(context);
                 const response = await safeSendMessage({ action: "captureVisibleTab", url: context.url });
                 if (!response?.dataUrl || response.error) throw new Error(response?.error || 'Screenshot capture failed');
                 images = [response.dataUrl];
@@ -2509,18 +2509,15 @@ function mountJournalCountdown(signal: AbortSignal) {
             const res = await apiRequest('/solve-vision', 'POST', {
                 image: images[0], images: images.slice(1), text: context.text,
                 url: context.url,
-                practice_type: context.question ? 'mcq' : practiceType,
-                language: context.question ? undefined : requestedLanguage,
+                practice_type: context.codingContext ? 'code' : context.question ? 'mcq' : practiceType,
+                language: context.codingContext?.language || (context.question ? undefined : requestedLanguage),
+                coding_context: context.codingContext || undefined,
                 verify_answer: true,
                 require_answer_agreement: context.question?.selectionType === 'single' || context.question?.selectionType === 'multiple' || context.question?.type === 'short-answer',
                 allow_overview: !context.question && practiceType === 'auto' && !requestedLanguage,
             });
 
-            if (!res.ok) {
-                const err = res.data || {};
-                const msg = typeof err.detail === 'string' ? err.detail : (err.detail?.message || err.message || 'Vision server error');
-                throw new Error(msg);
-            }
+            if (!res.ok) throw window.BrowserAssistantAnswerRequests.failure(res, 'Vision server error');
 
             const data = res.data;
             await assertVisionQuestionCurrent(context);
@@ -2531,8 +2528,9 @@ function mountJournalCountdown(signal: AbortSignal) {
                 throw new Error('Vision returned an invalid answer format. Please scan a clear, complete question again.');
             }
             if (!Array.isArray(parsed) || !parsed.length) throw new Error('The complete question could not be read. No guessed answer was returned.');
+            window.BrowserAssistantCodingContext?.assertResponse(data,context.codingContext,parsed);
             assertVerifiedScanAnswers(parsed, data.answer_verified, context.question, data.selection_set_verified, data.answer_agreement);
-            if (parsed.some(item => item?.type === 'code') && data.code_reviewed !== true) {
+            if (parsed.some(item => item?.type === 'code') && context.codingContext?.language !== 'web' && data.code_reviewed !== true) {
                 throw new Error('The code has not passed review against the screenshot.');
             }
             displayResults(parsed, data.provider);
@@ -2542,7 +2540,8 @@ function mountJournalCountdown(signal: AbortSignal) {
             const msg = error.name === 'AbortError'
                 ? "Request timed out — server may be busy, please try again"
                 : error.message;
-            showError(`Vision Error: ${msg}`);
+            if (error.code === 'coding_language_required') showCodingLanguageChoice(msg,'vision');
+            else showError(`Vision Error: ${msg}`);
         } finally {
             root.style.visibility = panelVisibility;
             if (journalCountdownBadge) journalCountdownBadge.style.visibility = countdownVisibility;
@@ -2588,7 +2587,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         return message + ` Arrange the current rows in the order ${positions.join(' → ')}.`;
     }
 
-    async function prepareVisionQuestionContext() {
+    async function prepareVisionQuestionContext(explicitLanguage = null) {
         const context: {
             url: string;
             text: string;
@@ -2596,10 +2595,22 @@ function mountJournalCountdown(signal: AbortSignal) {
             codingQuestion?: ReturnType<typeof getAuthorizedQuestion>;
             visualSnapshot?: string;
             codeSnapshot?: string;
+            codingContext?: any;
+            explicitLanguage?: string;
+            scanRevision?: number;
         } = {url: location.href, text: '', question: getAuthorizedQuestion()};
         if (!context.question || context.question.type === 'code') {
             context.codingQuestion = context.question;
             context.question = null;
+            const coding = window.BrowserAssistantCodingContext;
+            if (coding) {
+                context.explicitLanguage = explicitLanguage;
+                context.scanRevision = ++codingScanRevision;
+                context.codingContext = await coding.capture(document,safeSendMessage,{
+                    question:context.codingQuestion,explicitLanguage,url:context.url,force:selectedMode === 'code' || Boolean(explicitLanguage),
+                });
+                if (context.codingContext) context.text = context.codingContext.problem_text;
+            }
             return context;
         }
         let sources = [];
@@ -2626,6 +2637,18 @@ function mountJournalCountdown(signal: AbortSignal) {
 
     async function assertVisionQuestionCurrent(context) {
         if (context.url !== location.href) throw new Error('Page changed while scanning. Please scan the current question again.');
+        if (context.codingContext) {
+            if (context.scanRevision !== codingScanRevision) throw new Error('A newer scan replaced this request. Scan again.');
+            const fresh = await window.BrowserAssistantCodingContext.capture(document,safeSendMessage,{
+                question:getAuthorizedQuestion()?.type === 'code' ? getAuthorizedQuestion() : null,
+                explicitLanguage:context.explicitLanguage,url:location.href,force:true,
+            });
+            if (fresh?.context_fingerprint !== context.codingContext.context_fingerprint)
+                throw new Error('Problem, editor code, or selected language changed while scanning. Scan again.');
+        }
+        if (context.codingQuestion && getAuthorizedQuestion()?.signature !== context.codingQuestion.signature) {
+            throw new Error('The coding question changed while scanning. Scan the current problem again.');
+        }
         if (!context.question) return;
         const fresh = getAuthorizedQuestion();
         if (!hasSameQuestionOptions(context.question, fresh)
@@ -2641,8 +2664,9 @@ function mountJournalCountdown(signal: AbortSignal) {
     }
 
     // ── Page text scan ────────────────────────────────────────────────────────
-    async function scanPage() {
+    async function scanPage(requestedLanguage = null) {
         if (isScanning) return;
+        requestedLanguage = requestedLanguage || (typeof document === 'undefined' ? null : (document.getElementById?.('assistant-code-language') as HTMLInputElement)?.value?.trim()) || null;
         isScanning = true;
 
         isCollapsed = false;
@@ -2654,12 +2678,19 @@ function mountJournalCountdown(signal: AbortSignal) {
 
         let timeoutId;
         try {
-            const context = await prepareVisionQuestionContext();
+            const context = await prepareVisionQuestionContext(requestedLanguage);
             const question = context.question;
             const codingQuestion = context.codingQuestion;
             const visuals = window.BrowserAssistantQuestionVisuals;
             let res;
-            if (codingQuestion) {
+            let usedVision = false;
+            if (context.codingContext) {
+                const coding = context.codingContext;
+                res = await apiRequest('/solve','POST',{
+                    text:coding.problem_text,url:context.url,practice_type:'code',language:coding.language,
+                    coding_context:coding,review_before_submit:coding.language !== 'web',
+                });
+            } else if (codingQuestion) {
                 const webProject = codingQuestion.language === 'web';
                 const editor = await safeSendMessage({action:'codingEditor', operation:webProject ? 'readProject' : 'read',
                     selector:codingQuestion.editorSelector});
@@ -2670,6 +2701,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                     starter_code:webProject ? null : editor.value,
                 });
             } else if (question && visuals?.nodes(question).length) {
+                usedVision = true;
                 setLoading('Reading complete question illustrations…');
                 await visuals.requireBackend(apiRequest, visuals.nodes(question).length);
                 const snapshot = await visuals.capture(question, safeSendMessage);
@@ -2691,23 +2723,21 @@ function mountJournalCountdown(signal: AbortSignal) {
             }
 
             if (!res.ok) {
-                const err = res.data || {};
-                if (res.status === 422 && err.detail?.code === 'no_readable_question') {
+                const error = window.BrowserAssistantAnswerRequests.failure(res, 'Backend error');
+                if (!usedVision && error.status === 422 && error.code === 'no_readable_question') {
                     console.info('No usable page text; automatically falling back to Vision scan.');
                     setLoading("Text isn't readable — analyzing the visible screen…");
-                    await visionScan(true, practiceType === 'code' ? err.detail?.language : null, practiceType);
+                    const detail = res.data?.detail;
+                    const language = typeof detail === 'object' && !Array.isArray(detail) ? detail?.language : null;
+                    await visionScan(practiceType === 'code' ? language : null, practiceType, context);
                     return;
                 }
-                const msg = typeof err.detail === 'string' ? err.detail : (err.detail?.message || err.message || 'Backend error');
-                throw new Error(msg);
+                throw error;
             }
 
             const data = res.data;
             await assertVisionQuestionCurrent(context);
-            if (codingQuestion && getAuthorizedQuestion()?.signature !== codingQuestion.signature) {
-                throw new Error('The coding question changed while scanning. Scan the current problem again.');
-            }
-            if (codingQuestion && codingQuestion.language !== 'web' && data.code_reviewed !== true) {
+            if ((context.codingContext || codingQuestion) && (context.codingContext?.language || codingQuestion?.language) !== 'web' && data.code_reviewed !== true) {
                 throw new Error('The coding solution could not be verified against the problem description.');
             }
             let parsed;
@@ -2724,12 +2754,15 @@ function mountJournalCountdown(signal: AbortSignal) {
                 }
             }
             assertVerifiedScanAnswers(parsed, data.answer_verified, question, data.selection_set_verified, data.answer_agreement);
+            window.BrowserAssistantCodingContext?.assertResponse(data,context.codingContext,parsed);
             displayResults(parsed, data.provider);
         } catch (error) {
             if (timeoutId) clearTimeout(timeoutId);
             console.error("Scan error:", error);
             if (error.name === 'AbortError') {
                 showError("Request timed out — server may be busy, please try again");
+            } else if (error.code === 'coding_language_required') {
+                showCodingLanguageChoice(error.message,'text');
             } else {
                 showError(`Error: ${error.message}`);
             }
@@ -2740,6 +2773,25 @@ function mountJournalCountdown(signal: AbortSignal) {
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
+    function showCodingLanguageChoice(message, mode) {
+        const container = document.getElementById('assistant-results');
+        if (!container) return;
+        container.replaceChildren();
+        const label = document.createElement('label');
+        label.textContent = message + ' Language for this scan: ';
+        const input = document.createElement('input');
+        input.type = 'text'; input.placeholder = 'e.g. C++17, Java 21, PostgreSQL'; input.maxLength = 80;
+        const button = document.createElement('button');
+        button.className = 'assistant-btn'; button.textContent = 'Scan in this language';
+        label.appendChild(input); container.append(label,button);
+        button.onclick = event => {
+            if (!isTrustedPanelGesture(event) || !input.value.trim()) return;
+            if (mode === 'vision') void visionScan(input.value.trim(),'code');
+            else void scanPage(input.value.trim());
+        };
+        input.focus();
+    }
+
     function setLoading(msg) {
         const c = document.getElementById('assistant-results');
         if (c) {
@@ -2916,6 +2968,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                     <button class="assistant-btn" id="assistant-scan-btn">⚡ Scan (Text)</button>
                     <button class="assistant-btn secondary" id="assistant-vision-btn">⌁ Scan (Vision)</button>
                 </div>
+                ${['auto','code'].includes(selectedMode) ? '<label class="assistant-code-approach">Language override for this scan (optional)<input id="assistant-code-language" type="text" maxlength="80" placeholder="e.g. C++17, Java 21, PostgreSQL"></label>' : ''}
                 <div class="assistant-body" id="assistant-results">
                     <div class="assistant-placeholder">No results yet.<br><small>Press <kbd>\`</kbd> to open or <kbd>]</kbd> to close.</small></div>
                 </div>
@@ -3112,6 +3165,11 @@ function mountJournalCountdown(signal: AbortSignal) {
     }
 
     function renderFullResults(container, results, provider) {
+        // Use the existing copy control independently for each named source file.
+        results = results.flatMap(result => result.type === 'code' && result.files && typeof result.files === 'object'
+            ? Object.entries(result.files).map(([name,code]) => ({...result,files:undefined,code,
+                title:name,language_label:undefined,language:window.BrowserAssistantCodingContext?.normalize(name.replace(/^.*\./,''))?.language || result.language}))
+            : [result]);
         // Show provider with verified badge if applicable
         provider = provider || "unknown";
         const isVerified = provider.includes('[verified]');
@@ -3131,6 +3189,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                 const approach = res.approach
                     ? `<div class="assistant-code-approach">${escapeHtml(res.approach)}</div>`
                     : '';
+                const notice = res.language_notice ? `<div class="assistant-code-approach">${escapeHtml(res.language_notice)}</div>` : '';
                 const complexity = [res.time_complexity, res.space_complexity]
                     .filter(Boolean)
                     .map(escapeHtml)
@@ -3140,10 +3199,10 @@ function mountJournalCountdown(signal: AbortSignal) {
                     : '';
                 codeBox.innerHTML = `
                     <div class="assistant-code-header">
-                        <span>${escapeHtml(res.title || 'Solution')} — Language: ${escapeHtml(formatLanguageName(res.language))}</span>
+                        <span>${escapeHtml(res.title || 'Solution')} — Language: ${escapeHtml(res.language_label || formatLanguageName(res.language))}</span>
                         <button class="assistant-copy-btn" id="copy-btn-${index}">Copy</button>
                     </div>
-                    ${approach}${complexityHtml}
+                    ${notice}${approach}${complexityHtml}
                     <pre class="assistant-code-block"><code class="language-${language}">${escapeHtml(codeContent)}</code></pre>
                 `;
                 container.appendChild(codeBox);

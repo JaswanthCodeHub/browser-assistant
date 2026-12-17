@@ -24,6 +24,9 @@
     }
 
     function formatAgentError(res: AssistantMessageResponse, fallback: string): string {
+        if (res?.status === 422 && window.BrowserAssistantAnswerRequests) {
+            return window.BrowserAssistantAnswerRequests.failure(res, fallback).message;
+        }
         const detailMsg = (res?.data as {detail?: {message?: string} | string})?.detail;
         if (typeof detailMsg === 'string' && detailMsg.trim()) return detailMsg;
         if (detailMsg && typeof detailMsg === 'object' && typeof detailMsg.message === 'string' && detailMsg.message.trim()) {

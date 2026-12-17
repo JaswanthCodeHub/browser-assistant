@@ -55,7 +55,16 @@ async function openDetachedPanel(tabId: number, restore?: chrome.windows.CreateD
     const session = previous?.targetTabId === tabId ? previous : {windowId, targetTabId: tabId, token: crypto.randomUUID()};
     await chrome.storage.session.set({[DETACHED_PANEL_KEY]: session});
     await chrome.storage.local.set({[DETACHED_PANEL_MODE]: 'separate'});
-    if (previous && !restore) await chrome.windows.update(windowId, {focused: true, state: 'normal'});
+    if (previous) {
+        const updateData: chrome.windows.UpdateInfo = {focused: true, state: 'normal'};
+        if (restore) {
+            if (typeof restore.left === 'number') updateData.left = Math.round(restore.left);
+            if (typeof restore.top === 'number') updateData.top = Math.round(restore.top);
+            if (typeof restore.width === 'number') updateData.width = Math.round(restore.width);
+            if (typeof restore.height === 'number') updateData.height = Math.round(restore.height);
+        }
+        await chrome.windows.update(windowId, updateData);
+    }
     return {ok: true};
 }
 

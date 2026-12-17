@@ -4,6 +4,12 @@
     const status = document.getElementById('detached-status');
     const countdown = document.getElementById('detached-countdown');
     const returnButton = document.getElementById('detached-return');
+    const pwBar = document.getElementById('pw-detached-bar');
+    const pwBadge = document.getElementById('pw-detached-badge');
+    const pwNotice = document.getElementById('pw-detached-notice');
+    const pwThemeBtn = document.querySelector<HTMLButtonElement>('#pw-detached-theme');
+    const pwFitBtn = document.querySelector<HTMLButtonElement>('#pw-detached-fit');
+    const pwStopBtn = document.querySelector<HTMLButtonElement>('#pw-detached-stop');
     const tags = new Set(['DIV','SPAN','P','SMALL','STRONG','DL','DT','DD','H3','H4','SECTION','BUTTON','SVG','PATH',
         'PRE','CODE','DETAILS','SUMMARY','KBD','TEXTAREA','LABEL','SELECT','OPTION','BR']);
     const attributes = new Set(['id','class','type','role','title','tabindex','disabled','hidden','open','selected',
@@ -155,4 +161,85 @@
 
     void refresh();
     setInterval(refresh, 650);
+
+    // ── Presentation Workspace bar sync & theme support ───────────────────────────
+    let activeTheme: PresentationTheme = 'light';
+    function resolveDetachedTheme(theme: PresentationTheme): 'light' | 'dark' {
+        if (theme === 'dark') return 'dark';
+        if (theme === 'auto' && typeof window.matchMedia === 'function') {
+            return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        }
+        return 'light';
+    }
+
+    function applyDetachedPresentation(payload: any) {
+        const settings = payload?.settings;
+        const state = payload?.state;
+        const plan = payload?.plan;
+        if (!settings) return;
+        activeTheme = settings.theme || 'light';
+        const resolvedTone = resolveDetachedTheme(activeTheme);
+        document.body.dataset.tone = resolvedTone;
+        if (shell) shell.dataset.tone = resolvedTone;
+        if (pwThemeBtn) pwThemeBtn.textContent = resolvedTone === 'dark' ? 'Theme: Dark' : 'Theme: Light';
+        if (!pwBar) return;
+        const showBar = Boolean(settings.enabled || (state && state.status !== 'inactive'));
+        pwBar.hidden = !showBar;
+        if (!showBar) return;
+        if (pwBadge) {
+            const disp = plan?.workspaceDisplay;
+            pwBadge.textContent = plan?.singleDisplayMode
+                ? `Single Display (${disp?.bounds?.width || window.screen.width}×${disp?.bounds?.height || window.screen.height})`
+                : `Workspace · ${disp?.name || 'Secondary Display'}`;
+        }
+        if (pwNotice) {
+            const note = state?.recoveryNotice || plan?.recoveryNotice || '';
+            pwNotice.textContent = note;
+            pwNotice.hidden = !note;
+        }
+    }
+
+    async function syncDetachedPresentationState() {
+        if (typeof PresentationWorkspace === 'undefined') return;
+        try {
+            const res = await chrome.runtime.sendMessage({ action: 'presentation:getState' });
+            if (res?.ok) applyDetachedPresentation(res);
+        } catch {
+            // Optional bar stays hidden when worker is temporarily resetting.
+        }
+    }
+
+    pwThemeBtn?.addEventListener('click', async () => {
+        const nextTheme: PresentationTheme = resolveDetachedTheme(activeTheme) === 'dark' ? 'light' : 'dark';
+        try {
+            const res = await chrome.runtime.sendMessage({
+                action: 'presentation:updateSettings',
+                settings: { theme: nextTheme },
+            });
+            if (res?.ok) applyDetachedPresentation(res);
+        } catch { /* Handled on next sync. */ }
+    });
+
+    pwFitBtn?.addEventListener('click', async () => {
+        try {
+            const res = await chrome.runtime.sendMessage({ action: 'presentation:syncDisplays' });
+            if (res?.ok) applyDetachedPresentation(res);
+        } catch { /* Handled cleanly. */ }
+    });
+
+    pwStopBtn?.addEventListener('click', async () => {
+        try {
+            await chrome.runtime.sendMessage({ action: 'presentation:stop' });
+        } catch { /* Window closing handled cleanly. */ }
+    });
+
+    chrome.storage?.onChanged?.addListener(changes => {
+        if (
+            changes?.assistantPresentationWorkspaceSettings
+            || changes?.assistantPresentationWorkspaceState
+        ) {
+            void syncDetachedPresentationState();
+        }
+    });
+    void syncDetachedPresentationState();
 })();

@@ -1,3 +1,21 @@
+# 3.0.9
+
+- Bind Text and Vision coding scans to one validated, fresh editor/problem context; preserve selected language versions, SQL dialects, starter interfaces, and provider fallback requirements.
+- Add read-only Monaco, Ace, CodeMirror 5/6 (when its public API is exposed), textarea, contenteditable and marked starter-code adapters. Prefer focused or uniquely actionable editors; request a language explicitly when evidence is missing/conflicting.
+- Reject mismatched language metadata, supplied interface changes, incomplete editor reads, stale code/problem/language contexts and response IDs. Offer one-scan language overrides and copy individual named files.
+- Keep existing security controls and configuration; add no permissions, credentials, dependencies or automatic insertion/submission behavior.
+
+# 3.0.8
+
+- Send empty Text Scan requests directly to the existing Vision fallback, bound the handoff to the original question, and surface validation, verification and privacy errors in the panel.
+
+# 3.0.7
+
+- Add opt-in Multi-Display **Presentation Workspace** (`extension/src/presentation-workspace.ts`) using supported Chrome MV3 APIs (read-only `system.display` geometry and `chrome.windows`) to detect physical displays, primary/secondary roles, extended layouts, bounds/workArea, Windows DPI scaling, and orientation (`0°`/`90°`/`180°`/`270°`), with safe automatic single-display window/tab sharing fallback when only one display or mirrored displays are active.
+- Reconcile dedicated workspace window placement via `openDetachedPanel` (`extension/src/detached-panel-background.ts`, `extension/src/background.ts`) with strict `workArea`-clamped integer geometry (`computeClampedWindowBounds`), monitor disconnect/resolution/DPI-change recovery (`onDisplayChanged`), duplicate-window serialization mutex, bounded resize retries, and stale-state reconciliation across restarts.
+- Add monochrome responsive **Presentation Workspace** controls in `popup.html` / `popup.ts` and `detached-panel.html` / `detached-panel.ts` (enable/disable toggle, Detect Displays button, visual arrangement preview, Presentation/Workspace display selectors, Start/Stop/Restore Default Layout buttons, adjustable Light/Dark/Auto themes, adjustable panel width/height, keyboard accessibility, and native screen-sharing instructions for Microsoft Teams, Google Meet, Zoom, OBS Studio, and Windows Screen Recording without intercepting or concealing OS capture).
+- Enforce extension-sender checks (`sender.id === chrome.runtime.id`) and corrupted-settings sanitization (`sanitizeSettings`), keeping Presentation Workspace disabled by default while preserving all `v3.0.6` OAuth signed DCR, MCP, QA Control, syllabus, journal, and development-worker safeguards.
+
 # 3.0.6
 
 - Persist OAuth 2.1 Dynamic Client Registration across ephemeral Render deployments, restarts, and idle spin-downs using stateless HMAC-SHA256 signed `ba_c1_...` client IDs (`MCP_OAUTH_CLIENT_SIGNING_KEY` or domain-separated derivation from `MCP_OAUTH_ADMIN_PASSWORD`) with deterministic key-bound confidential secrets (`ba_sec_...`), strict signature/redirect-origin/scope re-validation, and fail-closed rejection of unknown, tampered, or revoked clients (`server/agentic_oauth.py`).

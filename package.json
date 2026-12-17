@@ -1,6 +1,6 @@
 {
   "name": "browser-assistant",
-  "version": "3.0.6",
+  "version": "3.0.9",
   "description": "Chrome extension and local Python backend for exploring webpage questions and coding exercises",
   "license": "MIT",
   "repository": {
@@ -24,6 +24,7 @@
     "extension/answer-requests.js",
     "extension/coding-automation.js",
     "extension/coding-batch.js",
+    "extension/coding-context.js",
     "extension/content.js",
     "extension/journal-automation.js",
     "extension/agentic-bootstrap.js",
@@ -33,6 +34,7 @@
     "extension/agentic-monitor.js",
     "extension/popup.html",
     "extension/popup.js",
+    "extension/presentation-workspace.js",
     "extension/styles.css",
     "server/.env.example",
     "server/agentic_mcp.py",
@@ -43,6 +45,7 @@
     "server/agentic_router.py",
     "server/agentic_transport.py",
     "server/agentic_verifier.py",
+    "server/coding_context.py",
     "server/code_contract.py",
     "server/journal.py",
     "server/journal_prompt.md",

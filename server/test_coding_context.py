@@ -1,0 +1,145 @@
+import base64
+import json
+import unittest
+from io import BytesIO
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+from PIL import Image
+from pydantic import ValidationError
+from fastapi.testclient import TestClient
+import main
+from coding_context import CodingContext, normalize_language, apply_context
+
+
+def context(**changes):
+    values = dict(request_id='scan-one',context_fingerprint='fingerprint-one',page_url='https://fixture.test/problem',
+                  problem_title='Independent fixture',problem_text='Return the square of n using the supplied interface.',
+                  language='java',language_label='Java 21',language_source='selected',confidence='certain',
+                  editor_language='java',starter_code='class MathBox { public int square(int n) { return 0; } }',
+                  existing_code='class MathBox { public int square(int n) { return 0; } }',
+                  answer_format='class_method',editor_kind='monaco',extraction_complete=True)
+    return CodingContext(**(values | changes))
+
+
+def answer(language='java',code='class MathBox { public int square(int n) { return n * n; } }'):
+    return json.dumps([dict(type='code',language=language,code=code,approach='Multiply.',time_complexity='O(1)',space_complexity='O(1)')])
+
+
+class ContextTests(unittest.TestCase):
+    def test_http_schema_and_roundtrip_keep_the_same_contract(self):
+        ctx=context()
+        result={'results':answer(),'language':'java','provider':'fixture','code_reviewed':True}
+        with patch.object(main,'_solve_questions_impl',AsyncMock(return_value=result)) as solve:
+            client=TestClient(main.app,base_url='http://127.0.0.1')
+            payload={'text':ctx.problem_text,'url':ctx.page_url,'coding_context':ctx.model_dump()}
+            response=client.post('/solve',json=payload)
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertEqual(response.json()['request_id'],ctx.request_id)
+            self.assertEqual(solve.await_args.args[0].starter_code,ctx.starter_code)
+            response=client.post('/solve',json=payload | {'coding_context':ctx.model_dump() | {'language':'unsupported'}})
+            self.assertEqual(response.status_code,422)
+            response=client.post('/solve-vision',json={'image':'fixture',**payload,'coding_context':ctx.model_dump() | {'existing_code':'x'*60001}})
+            self.assertEqual(response.status_code,422)
+
+    def test_aliases_versions_dialects_and_validation(self):
+        for label,expected in [('C++17','cpp'),('Java 21','java'),('python3','python'),('TypeScript 5','typescript'),('PostgreSQL 16','sql'),('MySQL 8','sql'),('T-SQL','sql')]:
+            self.assertEqual(normalize_language(label),expected)
+        for changes in [dict(language='unknown'),dict(language_label='Python 3'),dict(extraction_complete=False),dict(confidence='inferred',language_source='selected',editor_language='cpp')]:
+            with self.assertRaises(ValidationError): context(**changes)
+        with self.assertRaises(ValidationError): context(existing_code='x'*60001)
+
+    def test_page_language_and_source_must_agree(self):
+        for changes in [dict(url='https://other.test'),dict(language='cpp'),dict(starter_code='different')]:
+            content = main.PageContent(text='problem',url='https://fixture.test/problem',coding_context=context())
+            for key,value in changes.items(): setattr(content,key,value)
+            with self.assertRaises(ValueError): apply_context(content)
+
+    def test_signature_and_metadata_mismatch_are_not_relabelled(self):
+        ctx = context()
+        for generated in [answer('python','print(1)'),answer(code='class MathBox { public int square(long n) { return 0; } }')]:
+            with self.assertRaises(ValueError):
+                main.validate_code_results(generated,'java',True,ctx.starter_code,coding_context=ctx)
+        cpp = context(language='cpp',language_label='C++17',editor_language='cpp',starter_code='int count(int n) {}',existing_code='int count(int n) {}',answer_format='function')
+        with self.assertRaises(ValueError):
+            main.validate_code_results(answer('cpp','int count(int other) { return other; }'),'cpp',True,cpp.starter_code,coding_context=cpp)
+
+    def test_explicit_translation_keeps_source_but_not_wrong_language_ast(self):
+        ctx=context(language='python',language_label='Python 3.12',language_source='explicit')
+        content=main.PageContent(text=ctx.problem_text,url=ctx.page_url,coding_context=ctx)
+        apply_context(content)
+        self.assertIsNone(content.starter_code)
+        self.assertIn('class MathBox',main.context_instructions(ctx))
+
+    def test_decorators_typescript_and_go_interfaces_and_no_python_driver(self):
+        from code_contract import validate_starter_interface
+        starter='class Box:\n    @staticmethod\n    def square(n: int) -> int:\n        pass\n'
+        with self.assertRaises(ValueError):
+            validate_starter_interface(starter.replace('    @staticmethod\n',''),starter,'python')
+        for language,source,changed in [
+            ('typescript','function score(n: number): number { return n; }','function score(n: string): number { return 0; }'),
+            ('go','package fixture\nfunc Score(n int) int { return n }','package fixture\nfunc Score(n string) int { return 0 }'),
+            ('rust','fn score(n: i32) -> i32 { n }','fn score(n: i64) -> i32 { 0 }')]:
+            validate_starter_interface(source,source,language)
+            with self.assertRaises(ValueError): validate_starter_interface(changed,source,language)
+        ctx=context(language='python',language_label='Python 3.12',editor_language='python',starter_code=starter,existing_code=starter)
+        with self.assertRaises(ValueError):
+            main.validate_code_results(answer('python',starter.replace('pass','return n*n')+'\nprint(Box.square(int(input())))'),'python',True,starter,coding_context=ctx)
+
+
+class PipelineTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cloud_failure_local_fallback_preserves_contract_and_provenance(self):
+        ctx=context()
+        local=AsyncMock(return_value=answer())
+        with patch.object(main,'TEXT_MODELS',['unavailable']),patch.object(main,'try_groq',AsyncMock(side_effect=RuntimeError('offline'))),patch.object(main,'try_ollama',local),patch.object(main,'FAST_CODE_MODE',True),patch.object(main,'STRICT_REPAIR_REVIEW',False):
+            result=await main.solve_questions(main.PageContent(text=ctx.problem_text,url=ctx.page_url,coding_context=ctx))
+        self.assertEqual(result['request_id'],ctx.request_id)
+        self.assertEqual(result['context_fingerprint'],ctx.context_fingerprint)
+        self.assertEqual(json.loads(result['results'])[0]['language_label'],'Java 21')
+        prompt=json.dumps(local.await_args.args[0])
+        for required in ['Java 21','MathBox','square(int n)','class_method','scan-one']:
+            self.assertIn(required,prompt)
+
+    async def test_single_bounded_correction_uses_original_context(self):
+        ctx=context()
+        generator=AsyncMock(side_effect=[answer('python','print(1)'),answer()])
+        messages=[dict(role='system',content=main.context_instructions(ctx))]
+        result=await main.generate_validated_result(generator,messages,'java',True,review_code=False,starter_code=ctx.starter_code,coding_context=ctx)
+        self.assertEqual(generator.await_count,2)
+        self.assertEqual(json.loads(result)[0]['language'],'java')
+        generator=AsyncMock(return_value=answer('python','print(1)'))
+        with self.assertRaises(ValueError):
+            await main.generate_validated_result(generator,messages,'java',True,review_code=False,starter_code=ctx.starter_code,coding_context=ctx)
+        self.assertEqual(generator.await_count,2)
+
+    async def test_no_language_does_not_call_provider_or_default_to_python(self):
+        provider=AsyncMock()
+        with patch.object(main,'try_groq',provider):
+            with self.assertRaises(main.HTTPException) as caught:
+                await main.solve_questions(main.PageContent(text='Return the square of n.',url='https://fixture.test',practice_type='code'))
+        self.assertEqual(caught.exception.detail['code'],'coding_language_required')
+        provider.assert_not_awaited()
+
+    async def test_auto_response_cannot_display_code_in_a_default_language(self):
+        with patch.object(main,'_solve_questions_impl',AsyncMock(return_value={'results':answer('python','print(1)')})):
+            with self.assertRaises(main.HTTPException) as caught:
+                await main.solve_questions(main.PageContent(text='Given n, compute its square.',url='https://fixture.test'))
+        self.assertEqual(caught.exception.detail['code'],'coding_language_required')
+
+    async def test_vision_uses_editor_language_and_interface_without_ocr_default(self):
+        ctx=context()
+        captured=[]
+        def complete(**kwargs):
+            captured.append(kwargs['messages'])
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer()))])
+        client=SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=complete)))
+        buffer=BytesIO(); Image.new('RGB',(2,2)).save(buffer,format='PNG')
+        encoded='data:image/png;base64,'+base64.b64encode(buffer.getvalue()).decode()
+        with patch.object(main,'VISION_MODELS',['fixture-vision']),patch.object(main,'get_groq_client',return_value=client),patch.object(main,'_groq_clients',[client]),patch.object(main,'try_independent_code_review',AsyncMock(return_value='{"verdict":"pass","issues":[],"corrected_code":""}')):
+            result=await main.solve_vision(main.VisionContent(image=encoded,text=ctx.problem_text,url=ctx.page_url,coding_context=ctx))
+        self.assertEqual(result['language'],'java')
+        self.assertEqual(result['request_id'],'scan-one')
+        self.assertIn('Java 21',json.dumps(captured[0]))
+        self.assertIn('square(int n)',captured[0][0]['content'])
+
+
+if __name__ == '__main__': unittest.main()
