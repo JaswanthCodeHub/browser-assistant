@@ -1,7 +1,6 @@
 name: Release
 on:
   push:
-    branches: ['main']
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -13,10 +12,7 @@ permissions:
   contents: read
 jobs:
   package:
-    if: >-
-      startsWith(github.ref, 'refs/tags/v') ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'release: publish v3.0.9 [skip render]')
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.pack.outputs.tag }}
@@ -44,7 +40,7 @@ jobs:
       - name: Package matching version
         id: pack
         env:
-          RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || 'v3.0.9' }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           set -euo pipefail
           python scripts/package_release.py --tag "$RELEASE_TAG"
@@ -57,16 +53,6 @@ jobs:
           tar -tzf "$archive" | grep -Fx 'package/LICENSE' >/dev/null
           tar -xOf "$archive" package/LICENSE | cmp - LICENSE
           echo "Verified original MIT LICENSE in $archive"
-          # One-off publication authorized for v3.0.9; never overwrite a tag.
-          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
-            test "$RELEASE_TAG" = v3.0.9
-            if git show-ref --verify --quiet "refs/tags/v3.0.9"; then
-              test "$(git rev-parse "refs/tags/v3.0.9^{commit}")" = "$GITHUB_SHA"
-            else
-              git tag v3.0.9 "$GITHUB_SHA"
-              git push origin refs/tags/v3.0.9
-            fi
-          fi
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
