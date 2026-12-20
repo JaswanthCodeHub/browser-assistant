@@ -1,3 +1,8 @@
+# Browser Assistant 3.0.10
+
+- Correct Groq HTTP error classification: rate-limit token counts such as `4030` no longer trigger a global permission cooldown. Keep genuine access denials protected and allow alternate permitted models after explicit model restrictions.
+- Add regression tests using SDK responses for rate limits and access denials. No provider credentials or security settings changed.
+
 # Browser Assistant 3.0.9
 
 - Bind Text and Vision coding scans to one validated, fresh editor/problem context; preserve selected language versions, SQL dialects, starter interfaces, and provider fallback requirements.

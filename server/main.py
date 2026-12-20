@@ -256,7 +256,7 @@ def _verify_main_mcp_oauth_token(token: str):
     return verify_oauth_access_token(token, get_agentic_orchestrator().store)
 
 
-app = FastAPI(title="Browser Assistant API", version="3.0.9", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="3.0.10", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,
@@ -568,13 +568,29 @@ async def try_groq(messages: list, model: str = None, temperature: float = 0.0, 
                 raise Exception(f"{use_model} returned empty response")
             return content
         except Exception as e:
-            err_str = str(e)
-            if "403" in err_str or "access denied" in err_str.lower() or "forbidden" in err_str.lower():
+            # SDK errors include token counts, request IDs and retry times in
+            # their message. For example a real 429 can say 'Requested 4030'.
+            # Never infer a permission failure from an arbitrary substring.
+            provider_status = getattr(e, "status_code", None)
+            if provider_status is None:
+                match = re.match(r"^(?:HTTP(?: error)?\s+|Error code:\s*)(\d{3})\b", str(e), re.I)
+                provider_status = int(match.group(1)) if match else None
+            error_body = getattr(e, "body", None)
+            if isinstance(error_body, dict):
+                error_body = error_body.get("error", error_body)
+            error_code = error_body.get("code") if isinstance(error_body, dict) else None
+            if provider_status == 403:
+                if error_code in {"model_permission_blocked_org", "model_permission_blocked_project"}:
+                    # Respect the model restriction. The next allowed model may
+                    # still work; do not retry this restricted model on other keys.
+                    logger.warning("Groq model %s is restricted; trying another model.", use_model)
+                    raise
                 _groq_disabled_until = time.monotonic() + GROQ_FAILURE_COOLDOWN_SECONDS
                 logger.warning("Groq access was denied; using local Ollama fallback until the cooldown expires.")
                 raise
-            # Check for rate limit (429) error
-            if "429" in err_str or "rate_limit" in err_str.lower() or "401" in err_str or "invalid_api_key" in err_str.lower():
+            # Preserve the configured backup-key rotation for actual rate-limit
+            # and authentication failures, not numbers embedded in other errors.
+            if provider_status in {429, 401} or (provider_status is None and error_code in {"rate_limit_exceeded", "invalid_api_key"}):
                 if attempt + 1 < attempts:
                     if _groq_key_index % attempts == key_index:
                         _groq_key_index += 1

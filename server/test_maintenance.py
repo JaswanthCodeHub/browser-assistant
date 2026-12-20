@@ -140,6 +140,47 @@ class VisionBatchTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rate_limit_token_count_is_not_a_global_permission_failure(self):
+        import httpx
+        from groq import RateLimitError
+        response = httpx.Response(429, request=httpx.Request('POST', 'https://api.groq.com/openai/v1/chat/completions'))
+        body = {'error': {'code': 'rate_limit_exceeded', 'message': 'Limit 8000, Used 4437, Requested 4030. Please try again in 3.5025s.'}}
+        first = Mock(side_effect=RateLimitError('Error code: 429 - ' + str(body), response=response, body=body))
+        second = Mock(return_value=SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=ANSWER))]))
+        clients = [SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))) for create in (first, second)]
+        with patch.object(main, '_groq_clients', clients), patch.object(main, '_groq_key_index', 0), patch.object(main, '_groq_disabled_until', 0):
+            self.assertEqual(await main.try_groq([], model='test'), ANSWER)
+            self.assertEqual(main._groq_disabled_until, 0)
+        first.assert_called_once()
+        second.assert_called_once()
+
+    async def test_real_model_restriction_does_not_disable_other_models(self):
+        import httpx
+        from groq import PermissionDeniedError
+        response = httpx.Response(403, request=httpx.Request('POST', 'https://api.groq.com/openai/v1/chat/completions'))
+        for code in ('model_permission_blocked_org', 'model_permission_blocked_project'):
+            body = {'code': code, 'message': 'Model blocked'}
+            create = Mock(side_effect=PermissionDeniedError('Model blocked', response=response, body=body))
+            client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+            with patch.object(main, '_groq_clients', [client]), patch.object(main, '_groq_key_index', 0), patch.object(main, '_groq_disabled_until', 0):
+                with self.assertRaises(PermissionDeniedError):
+                    await main.try_groq([], model='restricted')
+                self.assertEqual(main._groq_disabled_until, 0)
+            create.assert_called_once()
+
+    async def test_real_provider_access_denial_retains_cooldown(self):
+        import httpx
+        from groq import PermissionDeniedError
+        response = httpx.Response(403, request=httpx.Request('POST', 'https://api.groq.com/openai/v1/chat/completions'))
+        create = Mock(side_effect=PermissionDeniedError('Access denied', response=response, body={'code': 'access_denied'}))
+        backup = Mock()
+        clients = [SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=c))) for c in (create, backup)]
+        with patch.object(main, '_groq_clients', clients), patch.object(main, '_groq_key_index', 0), patch.object(main, '_groq_disabled_until', 0):
+            with self.assertRaises(PermissionDeniedError):
+                await main.try_groq([], model='test')
+            self.assertGreater(main._groq_disabled_until, main.time.monotonic())
+        backup.assert_not_called()
+
     async def test_unavailable_text_model_falls_back_without_changing_the_primary_setting(self):
         provider=AsyncMock(side_effect=[RuntimeError('404 model_not_found'),ANSWER])
         with patch.object(main,'TEXT_MODELS',['custom-primary','openai/gpt-oss-20b']), \
