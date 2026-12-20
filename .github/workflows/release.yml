@@ -13,7 +13,7 @@ permissions:
   contents: read
 jobs:
   package:
-    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'release: publish v3.0.10 [skip render]')
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'release publish v3.0.10 [skip render]')
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.pack.outputs.tag }}
