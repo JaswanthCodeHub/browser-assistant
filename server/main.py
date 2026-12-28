@@ -256,7 +256,7 @@ def _verify_main_mcp_oauth_token(token: str):
     return verify_oauth_access_token(token, get_agentic_orchestrator().store)
 
 
-app = FastAPI(title="Browser Assistant API", version="3.0.15", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="3.0.16", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,
@@ -989,18 +989,20 @@ def _multiple_files_prompt(language: str) -> str:
     backend_notes = (
         '\nFor Node.js/Express/SQLite/Mongoose/MVC tasks: use CommonJS (require/module.exports) unless `package.json` '
         'sets `"type":"module"`; match export style to existing route imports (e.g. `module.exports = app;`, '
-        '`module.exports = router;`, `module.exports = authorizeRoles`, or named `{ handler }` objects); align relative '
-        'paths with `project_files`/`workspace_files` when supplied (mapping `app/` overview trees to root paths like '
-        '`server.js`, `models/...`, `controllers/...`, `middlewares/...`, `routes/...` unless `app/` exists in workspace '
-        'files); for SQLite use `bcrypt` + `sqlite` ({ open }) + `sqlite3` + `path.join(__dirname, ...)` with parameterized '
-        'queries and camelCase JSON keys; for MongoDB/Mongoose use `bcryptjs` + `mongoose` + `dotenv` with '
-        '`process.env.MONGODB_URL` + explicit `dbName` (`mongoose.connection.readyState === 0` and `require.main === module` '
-        'guards when editing `server.js`), check whether `:id`/`:movieId` lookups target MongoDB `_id` (`findById`/ '
-        '`findByIdAndUpdate(..., { new: true })`/`findByIdAndDelete`) or custom domain keys (`bookId`/`movieId` via '
-        '`findOne`/`findOneAndUpdate`), support both `filter=field:value&sort=price,-releaseYear` and '
-        '`minPrice`/`maxPrice`/`sortBy`/`order` with `Number(...)` and `$regex`/`$options:"i"`, attach `req.user` in JWT '
-        'middleware (`TokenExpiredError` vs `Invalid Token`), preserve exact trailing slashes, HTTP status codes '
-        '(200/201/400/401/403/404), response JSON/text/`console.log` strings; and omit pre-provided unmodified files.'
+        '`module.exports = router;`, `module.exports = authorizeRoles` or `authenticateToken`, or named `{ handler }` '
+        'controller objects); align relative paths with `project_files`/`workspace_files` when supplied (mapping `app/` '
+        'overview trees to root paths like `server.js`, `models/...`, `controllers/...`, `middlewares/...`, `routes/...` '
+        'even when `package.json` `"main"` says `app.js`, unless `app/` exists in workspace files); for SQLite use '
+        '`bcrypt` + `sqlite` ({ open }) + `sqlite3` + `path.join(__dirname, ...)` with parameterized queries and '
+        'camelCase JSON keys; for MongoDB/Mongoose use `bcryptjs` + `mongoose` + `dotenv` with `process.env.MONGODB_URL` '
+        '+ explicit `dbName` (`mongoose.connection.readyState === 0` and `require.main === module` guards when editing '
+        '`server.js`; match Mongoose 5 vs 7 options to `package.json`), check whether `:id`/`:movieId` lookups target '
+        'MongoDB `_id` (`findById`/`findByIdAndUpdate(..., { new: true })`/`findByIdAndDelete`), custom domain keys '
+        '(`bookId`/`movieId` via `findOne`/`findOneAndUpdate`), or `$or` fallback when valid ObjectId, support both '
+        '`filter=field:value&sort=price,-releaseYear` and `minPrice`/`maxPrice`/`sortBy`/`order` with `Number(...)` and '
+        '`$regex`/`$options:"i"`, attach `req.user` in JWT middleware (`TokenExpiredError` vs `Invalid Token`), preserve '
+        'exact trailing slashes, HTTP status codes (200/201/400/401/403/404), response JSON/text/`console.log` strings; '
+        'and omit pre-provided unmodified files.'
         if language == 'javascript' else ''
     )
     return f'''You are solving a multi-file {language_name} software project.
@@ -1173,12 +1175,15 @@ Return ONLY one JSON array item with this structure (no Markdown):
             "Otherwise, for Node.js backend, Express, SQLite, Mongoose, fs, or stream tasks, "
             "use CommonJS (require/module.exports) unless `package.json` sets \"type\":\"module\"; export the Express "
             "instance (module.exports = app;) when default export syntax is required (with require.main === module around "
-            "app.listen if needed), whereas standalone fs/stream scripts (such as `index.js`, even when `package.json` "
-            "\"main\" says `app.js`) run directly without module.exports; for SQLite use `bcrypt` + `sqlite` ({ open }) "
-            "+ `sqlite3` + `path.join(__dirname, ...)` (`db.all`/`db.get`/`db.run`, camelCase JSON keys, attaching "
-            "`request.<field>` in auth middleware); for fs/streams use utf8 encoding/toString() and stream.Transform "
-            "(_transform/_flush) with pipeline/error handlers; and preserve exact trailing slashes, HTTP status codes, "
-            "JSON keys, and console.log/error strings instead of adding stdin wrappers."
+            "app.listen if needed), whereas standalone fs/stream scripts (in `index.js`, even when `package.json` "
+            "\"main\" says `app.js` or `server.js`) run directly without module.exports; for Express/date-fns respect "
+            "specified padding (`date-fns` `dd/MM/yyyy` vs unpadded `D-M-YYYY` if shown); for SQLite use `bcrypt` + "
+            "`sqlite` ({ open }) + `sqlite3` + `path.join(__dirname, ...)` (`db.all`/`db.get`/`db.run`, camelCase JSON keys, "
+            "`SELECT DISTINCT` joins and `|| 0` null aggregate defaults, attaching `request.<field>` in auth middleware); "
+            "for fs/streams use utf8/toString(), `fs.stat` (`isDirectory()`/`isFile()`), word-boundary regex (`\\bWord\\b`) "
+            "when counting whole words, and stream.Transform (_transform/_flush) with pipeline/error handlers; and preserve "
+            "exact trailing slashes, HTTP status codes, JSON keys, and plain-text/console.log/error strings instead of "
+            "adding stdin wrappers."
         )
 
     if practice_type == "mcq":

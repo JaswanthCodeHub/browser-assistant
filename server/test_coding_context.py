@@ -263,6 +263,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('bcryptjs', prompt_text)
         self.assertIn('MONGODB_URL', prompt_text)
         self.assertIn('require.main === module', prompt_text)
+        self.assertIn('Mongoose 5 vs 7', prompt_text)
         self.assertIn('findByIdAndUpdate', prompt_text)
         self.assertIn('omit pre-provided unmodified files', prompt_text)
         self.assertEqual(json.loads(res['results'])[0]['files'], mvc_files)
@@ -288,6 +289,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
         self.assertIn('index.js', single_fs_prompt)
+        self.assertIn('fs.stat', single_fs_prompt)
         self.assertIn('stream.Transform', single_fs_prompt)
         self.assertIn('without module.exports', single_fs_prompt)
 

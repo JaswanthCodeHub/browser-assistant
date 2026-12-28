@@ -1,3 +1,8 @@
+# 3.0.16
+
+- Complete coverage across all 31 CCBP Backend Development coding exercises and 10 modules' Reading Materials inside `server/main.py` prompts (`build_system_prompt`, `_multiple_files_prompt`): note Mongoose `5.x` vs `7.x` connection options (`useNewUrlParser`/`useUnifiedTopology` per `package.json`), direct `authenticateToken` exports, `$or` `_id`/custom-ID fallback queries, `fs.stat` (`isDirectory()`/`isFile()`), word-boundary `\bWord\b` regex stream counts, SQLite `SELECT DISTINCT` joins + `|| 0` null aggregate defaults, date padding (`dd/MM/yyyy` vs unpadded), and `index.js` entry files even when `package.json` `"main"` states `app.js` or `server.js`.
+- Update regression assertions (`server/test_coding_context.py`) and `docs/CODING_ASSISTANCE.md`.
+
 # 3.0.15
 
 - Include `.html`, `.css`, and `.txt` workspace files in same-origin Monaco `Open IDE` file discovery (`extension/src/editor-bridge.ts`) and match plain `<div>ccbp submit NJS...</div>` containers in `extension/src/coding-context.ts`.

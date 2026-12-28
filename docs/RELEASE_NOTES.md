@@ -1,3 +1,8 @@
+# Browser Assistant 3.0.16
+
+- Finalize CCBP Backend Development prompt guidance across all 31 Coding Practice workspaces (Modules 1–10): Mongoose `5.x` vs `7.x` handling, direct vs destructured middleware exports, `_id`/custom-ID `$or` lookups, `fs.stat`, `\bWord\b` word-boundary stream counts, SQLite `SELECT DISTINCT` / `|| 0` aggregates, and `index.js` / `server.js` entry-point mismatches against `package.json` `"main"`.
+- Update Backend regression tests (`server/test_coding_context.py`) and documentation (`docs/CODING_ASSISTANCE.md`).
+
 # Browser Assistant 3.0.15
 
 - Expand same-origin IDE Explorer discovery to include `.html`, `.css`, and `.txt` workspace files alongside code/JSON files, and broaden `ccbp submit NJS...` DOM container matching for Backend Coding Practice pages.
