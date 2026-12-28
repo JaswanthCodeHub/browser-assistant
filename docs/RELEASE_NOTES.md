@@ -1,3 +1,9 @@
+# Browser Assistant 3.0.13
+
+- Add full read-only scan support for CCBP Backend Development `Open IDE` coding pages (`#codingQuestionInfoContainer` and `ccbp submit NJS...`), preserving `.ace_editor` markdown example snippets, detecting single-file `fs`/Streams/Express/SQLite tasks as well as multi-file Mongoose MVC (`models/`, `controllers/`, `routes/`, `middlewares/`) tasks.
+- Add concise Backend Development conventions to Node.js coding prompts (CommonJS exports, SQLite camelCase response mapping, exact route slashes/status codes/`console.log` outputs, and omitting pre-provided scaffold files) and align `backend` syllabus metadata in `server/journal_syllabus.json`.
+- Add regression coverage for CCBP `Open IDE` Node.js `fs` and MVC multi-file authorization scans.
+
 # Browser Assistant 3.0.12
 
 - Support React `.tsx` syntax and JSX spread attributes (`{...props}`) inside multi-file TypeScript project validation, skip stdout-only sample matching for `multiple_files` projects, infer the primary JS/TS code language when markup/style tabs are active in Sandpack workspaces, and read `value.sandpack.files` from Sandpack React context when available.

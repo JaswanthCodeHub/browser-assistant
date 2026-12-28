@@ -256,7 +256,7 @@ def _verify_main_mcp_oauth_token(token: str):
     return verify_oauth_access_token(token, get_agentic_orchestrator().store)
 
 
-app = FastAPI(title="Browser Assistant API", version="3.0.12", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="3.0.13", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,
@@ -986,10 +986,18 @@ def _project_file_language(filename: str, fallback: str) -> str | None:
 
 def _multiple_files_prompt(language: str) -> str:
     language_name = LANGUAGE_NAMES[language]
+    backend_notes = (
+        '\nFor Node.js/Express/SQLite/Mongoose/MVC tasks: use CommonJS (require/module.exports) unless ESM is '
+        'specified; export the Express instance (`module.exports = app;`) or exact router/model/middleware exports; '
+        'map snake_case SQLite columns to exact camelCase JSON keys when shown; preserve exact route trailing slashes, '
+        'HTTP status codes (200/201/400/401/403/404), response JSON/text/console.log strings, and bcrypt/jsonwebtoken '
+        'auth conventions. Omit pre-provided unmodified files (such as server.js, .env, or pre-filled models).'
+        if language == 'javascript' else ''
+    )
     return f'''You are solving a multi-file {language_name} software project.
 Read the problem requirements, Readme/schema instructions, package.json dependencies, and existing workspace files carefully before solving.
 Leave existing unmodified scaffold files (such as server.js, db.js, or package.json when instructed) unchanged and omit them from your output.
-Preserve exact file paths, module exports, database schemas/tables, route paths, HTTP status codes, JSON payload keys, and required console messages.
+Preserve exact file paths, module exports, database schemas/tables, route paths, HTTP status codes, JSON payload keys, and required console messages.{backend_notes}
 Return ONLY one JSON array item with all created or edited files (no Markdown fences):
 [{{"type":"code","title":"Solution","language":"{language}","files":{{"relative/path":"complete file source"}},"approach":"brief description","time_complexity":"N/A","space_complexity":"N/A"}}]'''
 
@@ -1153,9 +1161,12 @@ Return ONLY one JSON array item with this structure (no Markdown):
             "Do not add another stdin handler, fs input reader, main call or duplicate "
             "input-variable declaration. Return the complete preserved scaffold plus "
             "the inserted solution, because the editor receives the full file. "
-            "Otherwise, for Node.js backend, Express, SQLite, Mongoose, or stream tasks, "
-            "implement the exact required exports, routes, schemas, status codes, JSON keys, "
-            "and console messages instead of adding stdin wrappers."
+            "Otherwise, for Node.js backend, Express, SQLite, Mongoose, fs, or stream tasks, "
+            "use CommonJS (require/module.exports) unless ESM is requested; export the Express instance "
+            "(module.exports = app;) when default export syntax is required; map snake_case SQLite columns "
+            "to exact camelCase JSON keys when shown; use fs/stream Transform subclasses cleanly when requested; "
+            "and preserve exact trailing slashes, HTTP status codes, JSON keys, and console.log/error strings "
+            "instead of adding stdin wrappers."
         )
 
     if practice_type == "mcq":

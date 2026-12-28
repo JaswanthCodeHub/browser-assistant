@@ -64,6 +64,11 @@ contract continues to supply three files.
 - Manifest, npm metadata, Docker/release allowlists, changelog and release notes:
   version 3.0.9 and inclusion of the new runtime modules.
 
+## Sandpack and Backend Development projects
+
+- Split-pane Sandpack workspaces (`.sp-wrapper`, `.sp-file-explorer`, `.sp-code-editor`) and CCBP `Open IDE` Node.js practice pages (`#codingQuestionInfoContainer` with `ccbp submit NJS...`) preserve read-only `.ace_editor` example blocks inside descriptions (stripping line-number gutters) and collect workspace file metadata when available.
+- Multi-file Node.js, Express, SQLite, File System/Streams, and Mongoose MVC (`models/`, `controllers/`, `routes/`, `middlewares/`) questions use `answer_format: "multiple_files"` or `"full_program"`, validate per-file syntax (including `.tsx` and JS/TS spread/rest syntax), preserve CommonJS `module.exports` and pre-provided scaffold boundaries, and render independent per-file copy cards in the panel.
+
 ## Verification and limits
 
 Observed results and release status are recorded in

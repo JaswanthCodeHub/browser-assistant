@@ -1,5 +1,8 @@
 {
   "backend": {
+    "name": "Backend Development Fundamentals",
+    "aliases": ["Backend Development Fundamentals", "Backend Development", "Back End Development"],
+    "codes": ["CS210"],
     "source": "Backend_Development_Fundamentals.docx.pdf",
     "modules": {
       "1": "Node.js and Express.js Fundamentals Introduction to Backend Development, JavaScript Concepts for Backend Development, Node.js Basics and Development Environment Setup, NPM and Package Management, HTTP Server Setup, HTTP Methods and Status Codes, Handling HTTP Requests and Responses, Express.js Introduction, Routing and Modular Routing, Request and Response Objects, Basic Error Handling.",

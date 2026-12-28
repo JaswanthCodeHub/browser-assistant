@@ -181,3 +181,41 @@ test('CM6 cmView fallback and Sandpack static reader work without global EditorV
     assert.equal(tsxRes.ok, true);
     assert.equal(tsxRes.language, 'typescript');
 });
+
+test('CCBP Backend Open IDE pages detect Node.js, preserve Ace snippets without readonly, and detect MVC controllers/middlewares', async () => {
+    const fsDom = `
+        <div id="codingQuestionInfoContainer">
+            <div id="mark-down">
+                <h2>Check File Access Permission</h2>
+                <p>Write a Node.js script using the fs module on ./data/info.txt and log "File is accessible".</p>
+                <div data-testid="markdown-codeblock">
+                    <div class="ace_editor ace-dracula">
+                        <div class="ace_gutter">1</div>
+                        <div class="ace_text-layer"><div class="ace_line">File is accessible</div></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div><code>ccbp submit NJSCP0U6I0</code><button>Open IDE</button></div>
+    `;
+    const {api, document} = fixture(fsDom);
+    const fsCtx = await api.capture(document, async () => ({ok: false}), {url: 'https://learning.ccbp.in/question/96f90e02-792b-42bf-b63a-09f472a0cb82'});
+    assert.equal(fsCtx.language, 'javascript');
+    assert.equal(fsCtx.language_label, 'Node.js');
+    assert.equal(fsCtx.answer_format, 'full_program');
+    assert.match(fsCtx.problem_text, /File is accessible/);
+
+    const mvcDom = `
+        <div id="codingQuestionInfoContainer">
+            <div id="mark-down">
+                <h2>News Portal Authorization System</h2>
+                <p>Leave server.js and models/User.js unmodified. Implement authorizeRoles in middlewares/roleAuthorization.js and routes in routes/articleRoutes.js.</p>
+            </div>
+        </div>
+        <div><code>ccbp submit NJSCPHFBDM</code></div>
+    `;
+    const mvc = fixture(mvcDom);
+    const mvcCtx = await mvc.api.capture(mvc.document, async () => ({ok: false}), {url: 'https://learning.ccbp.in/question/82952cc9-1a5c-4c1d-89f9-c63d0fb593d3'});
+    assert.equal(mvcCtx.language, 'javascript');
+    assert.equal(mvcCtx.answer_format, 'multiple_files');
+});

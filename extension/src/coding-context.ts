@@ -27,9 +27,10 @@
         && node.ownerDocument.defaultView?.getComputedStyle(node).visibility !== 'hidden';
     const isReadOnlyEditor = node => node.matches('[readonly],[disabled],[aria-readonly="true"],.ace_read-only,.cm-readonly')
         || Boolean(node.querySelector('textarea[readonly],textarea[disabled],[contenteditable="false"][role="textbox"]'));
+    const snippetContainer = '#codingQuestionInfoContainer,#mark-down,[data-testid="markdown-codeblock"],.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="CodingQuestion" i]';
     function choose(doc, allowPlain = false) {
         const candidates = [...doc.querySelectorAll(editors + (allowPlain ? ',textarea,[contenteditable="true"]' : ''))].filter(node => !node.parentElement?.closest(editors) && visible(node)
-            && !isReadOnlyEditor(node));
+            && !isReadOnlyEditor(node) && !node.closest(snippetContainer));
         const active = candidates.filter(node => node === doc.activeElement || node.contains(doc.activeElement));
         if (active.length === 1) return active[0];
         if (candidates.length === 1) return candidates[0];
@@ -85,7 +86,7 @@
         // Preserve read-only Ace / starter example blocks inside descriptions (stripping gutters).
         for (const item of [...copy.querySelectorAll(editors)]) {
             if (!copy.contains(item)) continue;
-            if (item.matches('.ace_editor') && isReadOnlyEditor(item)) {
+            if (item.matches('.ace_editor') && (isReadOnlyEditor(item) || !activeEditor || !node.contains(activeEditor))) {
                 const lines = [...item.querySelectorAll('.ace_text-layer .ace_line,.ace_line')];
                 if (lines.length) {
                     const pre = copy.ownerDocument.createElement('pre');
@@ -110,7 +111,7 @@
         for (let i=0;i<source.length;i++) hash = Math.imul(hash ^ source.charCodeAt(i),16777619);
         return (hash >>> 0).toString(16) + '-' + source.length;
     }
-    function resolve(explicit, selected, model, source, problem = '') {
+    function resolve(explicit, selected, model, source, problem = '', hasNodeSubmit = false) {
         if (explicit) {
             const result = normalize(explicit);
             if (!result) throw languageError('Enter a supported programming language, including its version or SQL dialect when needed.');
@@ -127,7 +128,8 @@
         if (metadata) return {...metadata,source:'model',confidence:'certain'};
         const inferred = syntax(source);
         if (inferred) return {...inferred,source:'syntax',confidence:'inferred'};
-        if (problem && /\bnode\.?js\b/i.test(problem) && /\b(?:express|mongoose|sqlite|fs\.createReadStream)\b/i.test(problem)) {
+        if (hasNodeSubmit || (problem && ((/\bnode(?:\.?js)?\b/i.test(problem) && /\b(?:express|mongoose|sqlite|fs\b|file\s+system|readable\s+stream|writable\s+stream|transform\s+stream|commonjs|bcrypt|jsonwebtoken)\b/i.test(problem))
+            || (/\bexpress(?:\s*js)?\b/i.test(problem) && /\b(?:app\.js|module\.exports|default\s+export\s+syntax|sendFile|mongoose|sqlite|controllers\/|routes\/|middlewares?\/)\b/i.test(problem))))) {
             return {...normalize('Node.js'), source:'syntax', confidence:'inferred'};
         }
         throw languageError('The editor language could not be read. Choose the language for this scan.');
@@ -142,8 +144,8 @@
             .map(name => name.toLowerCase())
             .filter(name => !/^(?:node\.js|express\.js|react\.js|vue\.js|next\.js)$/.test(name)));
         if (fileRefs.size >= 2) return true;
-        return /\b(?:package\.json|models\/|routes\/|server\.js|db\.js)\b/i.test(problem)
-            && /\b(?:express|mongoose|sqlite|router|endpoint|api|schema)\b/i.test(problem);
+        return /\b(?:package\.json|models\/|routes\/|controllers\/|middlewares?\/|server\.js|db\.js)\b/i.test(problem)
+            && /\b(?:express|mongoose|sqlite|router|endpoint|api|schema|middleware|controller)\b/i.test(problem);
     }
     function answerFormat(source, language, problem, workspace = null) {
         if (language === 'web') return 'multiple_files';
@@ -153,7 +155,7 @@
         if (/\bclass\s+\w+/.test(source)) return 'class_method';
         if (/^\s*(?:export\s+)?(?:async\s+)?(?:def|function|fn|func)\s+\w+\s*\(|\b\w+\s+\w+\s*\([^;]*\)\s*\{/m.test(source)) return 'function';
         if (/\b(?:react|frontend component|jsx|tsx)\b/i.test(problem)) return 'component';
-        if (/\b(?:input format|standard input|stdin|write a program|express|mongoose|sqlite|createReadStream|createWriteStream|module\.exports|app\.(?:get|post|put|delete))\b/i.test(problem)) return 'full_program';
+        if (/\b(?:input format|standard input|stdin|write a (?:program|node\.?js script)|express|mongoose|sqlite|fs\.|fs\s+module|readFile|writeFile|appendFile|mkdir|readdir|readFileSync|createReadStream|createWriteStream|readable\s+stream|writable\s+stream|transform\s+stream|module\.exports|default\s+export\s+syntax|commonjs|sendFile|bcrypt|jsonwebtoken|app\.(?:get|post|put|delete))\b/i.test(problem)) return 'full_program';
         return 'unknown';
     }
     function findRegion(doc, editor) {
@@ -192,7 +194,7 @@
             || Boolean(doc.querySelector('[data-coding-question],.problem-statement,.problem-description')));
         if (!editor) editor = chooseWorkspace(doc);
         const explicitCodingRegion = !doc.querySelector('input[type="radio"],input[type="checkbox"]')
-            && Boolean(doc.querySelector('[data-coding-question],[class*="CodingQuestion" i]'));
+            && Boolean(doc.querySelector('#codingQuestionInfoContainer,[data-coding-question],[class*="CodingQuestion" i]'));
         if (!editor && !question && !settings.force && !explicitCodingRegion) return null;
         let snapshot = null;
         if (editor) {
@@ -226,7 +228,9 @@
         const problem = region ? clean(region,editor) : question?.text;
         if (!problem || problem.length < 20) throw new Error('Show the complete problem statement before scanning. Embedded or inaccessible frames may need to be opened directly.');
         if (problem.length > 60000 || snapshot?.value?.length > 60000) throw new Error('Problem or editor exceeds the 60000-character limit. Scan one complete problem at a time.');
-        const resolved = resolve(settings.explicitLanguage,selected.filter(Boolean),snapshot?.language,snapshot?.value || '',problem);
+        const hasNodeSubmit = [...doc.querySelectorAll('code,span,p,input')].some(node => visible(node) && !node.closest('#assistant-root')
+            && /\bccbp\s+submit\s+NJS[A-Z0-9]+\b/i.test((node as HTMLInputElement).value || node.textContent || ''));
+        const resolved = resolve(settings.explicitLanguage,selected.filter(Boolean),snapshot?.language,snapshot?.value || '',problem,hasNodeSubmit);
         const source = snapshot?.value || '';
         const titleNode = region ? [...region.querySelectorAll('h1,h2,h3')].find(node => !/^(?:description|submissions|hints?)$/i.test(node.textContent?.trim() || '')) : null;
         const context = {page_url:settings.url || doc.location?.href || '',problem_title:question?.title || titleNode?.textContent?.trim() || '',

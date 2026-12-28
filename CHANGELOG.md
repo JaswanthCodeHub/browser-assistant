@@ -1,3 +1,9 @@
+# 3.0.13
+
+- Support CCBP Backend Development `Open IDE` coding pages (`#codingQuestionInfoContainer`, `ccbp submit NJS...`) in read-only Text/Vision scans (`extension/src/coding-context.ts`): preserve `[data-testid="markdown-codeblock"]` `.ace_editor` snippets without requiring `textarea[readonly]`, infer Node.js across Express/SQLite/`fs`/Streams/Mongoose MVC prompts, and recognize `controllers/` and `middlewares/` paths for multi-file answers.
+- Update Node.js single-file and multi-file system prompts (`server/main.py`) with Backend Development conventions (CommonJS `module.exports = app`/router/model/middleware, snake_case-to-camelCase SQLite mapping, exact route trailing slashes, status codes, `fs`/stream `Transform` `console.log` strings, and omitting pre-provided scaffold files) and add Backend metadata aliases in `server/journal_syllabus.json`.
+- Add regression tests in `extension/coding-context.test.cts` and `server/test_coding_context.py`, and document Sandpack/Backend project support in `docs/CODING_ASSISTANCE.md`.
+
 # 3.0.12
 
 - Handle `.tsx` React syntax and spread attributes (`{...props}`) cleanly in multi-file project validation (`server/main.py`) via the `tsx` tree-sitter parser, skip stdout sample matching on `multiple_files` API/component tasks, infer the primary JS/TS code language when an `.html`/`.css` tab is active inside a Sandpack workspace (`extension/src/editor-bridge.ts`, `extension/src/coding-context.ts`), and inspect `value.sandpack.files` on Sandpack context providers.

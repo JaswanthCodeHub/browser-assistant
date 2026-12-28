@@ -233,5 +233,35 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(validated[0]['files'], files)
         self.assertEqual(validated[0]['language'], 'typescript')
 
+    async def test_ccbp_backend_mvc_and_fs_prompts_preserve_target_files_and_exports(self):
+        mvc_ctx = context(
+            problem_title='News Portal Authorization System',
+            problem_text='Leave server.js and models/User.js unmodified. Implement middlewares/roleAuthorization.js and routes/articleRoutes.js.',
+            language='javascript',
+            language_label='Node.js',
+            language_source='syntax',
+            confidence='inferred',
+            editor_language=None,
+            starter_code='',
+            existing_code='',
+            answer_format='multiple_files',
+            editor_kind='none',
+            extraction_complete=False,
+        )
+        mvc_files = {
+            'middlewares/roleAuthorization.js': "const authorizeRoles = (...roles) => (req, res, next) => {\n  if (!req.user) return res.status(401).json({ message: 'Unauthorized: No user information found' });\n  if (!roles.includes(req.user.role)) return res.status(403).json({ message: 'Forbidden: You do not have permission to perform this action' });\n  next();\n};\nmodule.exports = { authorizeRoles };\n",
+            'routes/articleRoutes.js': "const express = require('express');\nconst router = express.Router();\nmodule.exports = router;\n",
+        }
+        generator = AsyncMock(return_value=json.dumps([{'type': 'code', 'language': 'javascript', 'files': mvc_files, 'approach': 'Role middleware and router.'}]))
+        reviewer = AsyncMock(return_value='{"verdict":"pass","issues":[]}')
+        with patch.object(main, 'TEXT_MODELS', ['fixture-model']), patch.object(main, 'try_groq', generator), patch.object(main, 'try_independent_code_review', reviewer):
+            res = await main.solve_questions(main.PageContent(
+                text=mvc_ctx.problem_text, url=mvc_ctx.page_url, practice_type='code', coding_context=mvc_ctx, review_before_submit=True,
+            ))
+        prompt_text = generator.await_args.args[0][0]['content']
+        self.assertIn('module.exports', prompt_text)
+        self.assertIn('Omit pre-provided unmodified files', prompt_text)
+        self.assertEqual(json.loads(res['results'])[0]['files'], mvc_files)
+
 
 if __name__ == '__main__': unittest.main()
