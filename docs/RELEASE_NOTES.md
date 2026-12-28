@@ -1,3 +1,9 @@
+# Browser Assistant 3.0.14
+
+- Add read-only support for same-origin IDE `<iframe>` workspaces (including CCBP `Open IDE` Monaco editors and Explorer metadata) while keeping cross-origin frames isolated.
+- Incorporate verified CCBP Backend Development Reading Material and `Open IDE` conventions into Node.js single-file and multi-file prompts (`bcrypt` + `sqlite` vs `bcryptjs` + `mongoose`, `{ new: true }`, numeric/regex filters, `stream.Transform` + `pipeline`, and matching workspace `module.exports`).
+- Add regression tests for same-origin IDE iframe inspection and Backend Reading Material prompt rules.
+
 # Browser Assistant 3.0.13
 
 - Add full read-only scan support for CCBP Backend Development `Open IDE` coding pages (`#codingQuestionInfoContainer` and `ccbp submit NJS...`), preserving `.ace_editor` markdown example snippets, detecting single-file `fs`/Streams/Express/SQLite tasks as well as multi-file Mongoose MVC (`models/`, `controllers/`, `routes/`, `middlewares/`) tasks.

@@ -66,7 +66,7 @@ contract continues to supply three files.
 
 ## Sandpack and Backend Development projects
 
-- Split-pane Sandpack workspaces (`.sp-wrapper`, `.sp-file-explorer`, `.sp-code-editor`) and CCBP `Open IDE` Node.js practice pages (`#codingQuestionInfoContainer` with `ccbp submit NJS...`) preserve read-only `.ace_editor` example blocks inside descriptions (stripping line-number gutters) and collect workspace file metadata when available.
+- Split-pane Sandpack workspaces (`.sp-wrapper`, `.sp-file-explorer`, `.sp-code-editor`) and CCBP `Open IDE` Node.js practice pages (`#codingQuestionInfoContainer` with `ccbp submit NJS...` or same-origin `.monaco-editor` IDE iframes) preserve read-only `.ace_editor` example blocks inside descriptions (stripping line-number gutters) and collect workspace file metadata when available.
 - Multi-file Node.js, Express, SQLite, File System/Streams, and Mongoose MVC (`models/`, `controllers/`, `routes/`, `middlewares/`) questions use `answer_format: "multiple_files"` or `"full_program"`, validate per-file syntax (including `.tsx` and JS/TS spread/rest syntax), preserve CommonJS `module.exports` and pre-provided scaffold boundaries, and render independent per-file copy cards in the panel.
 
 ## Verification and limits

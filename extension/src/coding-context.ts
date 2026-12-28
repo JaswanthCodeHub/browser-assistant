@@ -29,21 +29,33 @@
         || Boolean(node.querySelector('textarea[readonly],textarea[disabled],[contenteditable="false"][role="textbox"]'));
     const snippetContainer = '#codingQuestionInfoContainer,#mark-down,[data-testid="markdown-codeblock"],.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="CodingQuestion" i]';
     function choose(doc, allowPlain = false) {
-        const candidates = [...doc.querySelectorAll(editors + (allowPlain ? ',textarea,[contenteditable="true"]' : ''))].filter(node => !node.parentElement?.closest(editors) && visible(node)
-            && !isReadOnlyEditor(node) && !node.closest(snippetContainer));
-        const active = candidates.filter(node => node === doc.activeElement || node.contains(doc.activeElement));
-        if (active.length === 1) return active[0];
-        if (candidates.length === 1) return candidates[0];
-        const withActions = candidates.filter(node => {
-            for (let scope = node.parentElement; scope && scope !== doc.body; scope = scope.parentElement) {
-                if (candidates.filter(item => scope.contains(item)).length > 1) break;
-                if ([...scope.querySelectorAll('button,[role="button"]')].some(button => visible(button)
-                    && /^(?:run|submit)(?: code| solution)?$/i.test(button.textContent.trim()))) return true;
-            }
-            return false;
-        });
-        if (withActions.length === 1) return withActions[0];
-        if (candidates.length) throw new Error('Select the solution editor, then scan again. Several editable code areas are visible.');
+        const pickIn = rootDoc => {
+            const candidates = [...rootDoc.querySelectorAll(editors + (allowPlain ? ',textarea,[contenteditable="true"]' : ''))].filter(node => !node.parentElement?.closest(editors) && visible(node)
+                && !isReadOnlyEditor(node) && !node.closest(snippetContainer));
+            const active = candidates.filter(node => node === rootDoc.activeElement || node.contains(rootDoc.activeElement));
+            if (active.length === 1) return active[0];
+            if (candidates.length === 1) return candidates[0];
+            const withActions = candidates.filter(node => {
+                for (let scope = node.parentElement; scope && scope !== rootDoc.body; scope = scope.parentElement) {
+                    if (candidates.filter(item => scope.contains(item)).length > 1) break;
+                    if ([...scope.querySelectorAll('button,[role="button"]')].some(button => visible(button)
+                        && /^(?:run|submit)(?: code| solution)?$/i.test(button.textContent.trim()))) return true;
+                }
+                return false;
+            });
+            if (withActions.length === 1) return withActions[0];
+            if (candidates.length) throw new Error('Select the solution editor, then scan again. Several editable code areas are visible.');
+            return null;
+        };
+        const direct = pickIn(doc);
+        if (direct) return direct;
+        for (const frame of doc.querySelectorAll('iframe')) {
+            try {
+                if (!frame.contentDocument || !visible(frame)) continue;
+                const inner = pickIn(frame.contentDocument);
+                if (inner) return inner;
+            } catch { /* Cross-origin frames remain isolated. */ }
+        }
         return null;
     }
     function chooseWorkspace(doc) {
@@ -224,12 +236,13 @@
                 return Boolean(label?.trim()) && !normalize(label) && !normalize(control.dataset.codeLanguage);
             })) throw languageError('The selected language is unsupported or unreadable. Choose a supported language explicitly.');
         if (!selected.length && question?.language) selected.push(normalize(question.language));
-        const region = findRegion(doc,editor);
+        const targetDoc = editor?.ownerDocument || doc;
+        const region = findRegion(doc,editor) || (targetDoc !== doc ? findRegion(targetDoc,editor) : null);
         const problem = region ? clean(region,editor) : question?.text;
         if (!problem || problem.length < 20) throw new Error('Show the complete problem statement before scanning. Embedded or inaccessible frames may need to be opened directly.');
         if (problem.length > 60000 || snapshot?.value?.length > 60000) throw new Error('Problem or editor exceeds the 60000-character limit. Scan one complete problem at a time.');
-        const hasNodeSubmit = [...doc.querySelectorAll('code,span,p,input')].some(node => visible(node) && !node.closest('#assistant-root')
-            && /\bccbp\s+submit\s+NJS[A-Z0-9]+\b/i.test((node as HTMLInputElement).value || node.textContent || ''));
+        const hasNodeSubmit = [...new Set([doc, targetDoc])].some(rootDoc => [...rootDoc.querySelectorAll('code,span,p,input')].some(node => visible(node) && !node.closest('#assistant-root')
+            && /\bccbp\s+submit\s+NJS[A-Z0-9]+\b/i.test((node as HTMLInputElement).value || node.textContent || '')));
         const resolved = resolve(settings.explicitLanguage,selected.filter(Boolean),snapshot?.language,snapshot?.value || '',problem,hasNodeSubmit);
         const source = snapshot?.value || '';
         const titleNode = region ? [...region.querySelectorAll('h1,h2,h3')].find(node => !/^(?:description|submissions|hints?)$/i.test(node.textContent?.trim() || '')) : null;

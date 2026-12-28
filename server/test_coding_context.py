@@ -260,7 +260,9 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             ))
         prompt_text = generator.await_args.args[0][0]['content']
         self.assertIn('module.exports', prompt_text)
-        self.assertIn('Omit pre-provided unmodified files', prompt_text)
+        self.assertIn('bcryptjs', prompt_text)
+        self.assertIn('findByIdAndUpdate', prompt_text)
+        self.assertIn('omit pre-provided unmodified files', prompt_text)
         self.assertEqual(json.loads(res['results'])[0]['files'], mvc_files)
 
 

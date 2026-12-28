@@ -219,3 +219,41 @@ test('CCBP Backend Open IDE pages detect Node.js, preserve Ace snippets without 
     assert.equal(mvcCtx.language, 'javascript');
     assert.equal(mvcCtx.answer_format, 'multiple_files');
 });
+
+test('same-origin IDE iframe inspection reads Monaco models and Explorer files while cross-origin frames remain isolated', () => {
+    const src = fs.readFileSync(`${__dirname}/editor-bridge.js`, 'utf8');
+    const monacoNode = {
+        getClientRects: () => [1], closest: () => null,
+        matches: s => s === '.monaco-editor',
+        getAttribute: () => 'file:///workspace/app.js',
+        dataset: {},
+    };
+    const explorerItem = {getClientRects: () => [1], getAttribute: () => 'package.json'};
+    const frameDoc = {
+        querySelectorAll: selector => selector === '.monaco-editor' ? [monacoNode] : selector === 'div[title]' ? [explorerItem] : [],
+    };
+    const frameWin = {
+        monaco: {
+            editor: {
+                getEditors: () => [{
+                    getDomNode: () => monacoNode,
+                    getModel: () => ({getValue: () => 'module.exports = app;', getLanguageId: () => 'javascript', uri: {path: '/workspace/app.js'}}),
+                }],
+            },
+        },
+    };
+    const sameOriginFrame = {getClientRects: () => [1], contentDocument: frameDoc, contentWindow: frameWin};
+    const crossOriginFrame = {getClientRects: () => [1], get contentDocument() { throw new Error('cross-origin'); }};
+    const context = vm.createContext({
+        window: {},
+        document: {querySelectorAll: selector => selector === 'iframe' ? [crossOriginFrame, sameOriginFrame] : []},
+    });
+    vm.runInContext(src, context);
+    const res = context.browserAssistantInspectEditor('.monaco-editor');
+    assert.equal(res.ok, true);
+    assert.equal(res.kind, 'monaco');
+    assert.equal(res.language, 'javascript');
+    assert.equal(res.value, 'module.exports = app;');
+    assert.equal(res.activeFile, 'app.js');
+    assert.deepEqual([...res.projectFiles], ['package.json']);
+});

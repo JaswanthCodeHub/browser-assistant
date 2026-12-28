@@ -256,7 +256,7 @@ def _verify_main_mcp_oauth_token(token: str):
     return verify_oauth_access_token(token, get_agentic_orchestrator().store)
 
 
-app = FastAPI(title="Browser Assistant API", version="3.0.13", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="3.0.14", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,
@@ -988,10 +988,13 @@ def _multiple_files_prompt(language: str) -> str:
     language_name = LANGUAGE_NAMES[language]
     backend_notes = (
         '\nFor Node.js/Express/SQLite/Mongoose/MVC tasks: use CommonJS (require/module.exports) unless ESM is '
-        'specified; export the Express instance (`module.exports = app;`) or exact router/model/middleware exports; '
-        'map snake_case SQLite columns to exact camelCase JSON keys when shown; preserve exact route trailing slashes, '
-        'HTTP status codes (200/201/400/401/403/404), response JSON/text/console.log strings, and bcrypt/jsonwebtoken '
-        'auth conventions. Omit pre-provided unmodified files (such as server.js, .env, or pre-filled models).'
+        'specified; match export style to existing route imports (e.g. `module.exports = app;`, `module.exports = router;`, '
+        '`module.exports = authorizeRoles`, or named handler objects); for SQLite use `bcrypt` + `sqlite` ({ open }) + '
+        '`sqlite3` + `path.join(__dirname, ...)` with parameterized queries and map snake_case columns to exact '
+        'camelCase JSON keys; for MongoDB/Mongoose use `bcryptjs` + `mongoose` + `dotenv`, `{ new: true }` on '
+        'findByIdAndUpdate, Number(...) numeric filters, $regex/$options:"i", and `req.user` payload on JWT middleware; '
+        'preserve exact route trailing slashes, HTTP status codes (200/201/400/401/403/404), response JSON/text/'
+        'console.log strings; and omit pre-provided unmodified files (such as server.js, .env, or pre-filled models).'
         if language == 'javascript' else ''
     )
     return f'''You are solving a multi-file {language_name} software project.
@@ -1163,9 +1166,10 @@ Return ONLY one JSON array item with this structure (no Markdown):
             "the inserted solution, because the editor receives the full file. "
             "Otherwise, for Node.js backend, Express, SQLite, Mongoose, fs, or stream tasks, "
             "use CommonJS (require/module.exports) unless ESM is requested; export the Express instance "
-            "(module.exports = app;) when default export syntax is required; map snake_case SQLite columns "
-            "to exact camelCase JSON keys when shown; use fs/stream Transform subclasses cleanly when requested; "
-            "and preserve exact trailing slashes, HTTP status codes, JSON keys, and console.log/error strings "
+            "(module.exports = app;) when default export syntax is required; for SQLite use `bcrypt` + `sqlite` "
+            "({ open }) + `sqlite3` + `path.join(__dirname, ...)` and map snake_case columns to camelCase JSON keys; "
+            "for fs/streams use utf8 encoding/toString() and stream.Transform (_transform/_flush) with pipeline/error "
+            "handlers; and preserve exact trailing slashes, HTTP status codes, JSON keys, and console.log/error strings "
             "instead of adding stdin wrappers."
         )
 

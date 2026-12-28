@@ -431,8 +431,26 @@ async function browserAssistantOrderingDrag(prompt: string, optionTexts: string[
 // This adapter is deliberately read-only and never traverses cross-origin frames.
 function browserAssistantInspectEditor(selector: string) {
     try {
-        const nodes = [...document.querySelectorAll(selector)].filter(node => node.getClientRects().length > 0
+        let hostDoc: Document = document;
+        let hostWin: any = window;
+        let nodes = [...document.querySelectorAll(selector)].filter(node => node.getClientRects().length > 0
             && !node.closest('#assistant-root,#assistant-journal,#assistant-agentic-root'));
+        if (!nodes.length) {
+            for (const frame of document.querySelectorAll('iframe')) {
+                try {
+                    const frameDoc = frame.contentDocument;
+                    const frameWin = frame.contentWindow as any;
+                    if (!frameDoc || !frameWin || frame.getClientRects().length === 0) continue;
+                    const inner = [...frameDoc.querySelectorAll(selector)].filter(node => node.getClientRects().length > 0);
+                    if (inner.length) {
+                        nodes = inner;
+                        hostDoc = frameDoc;
+                        hostWin = frameWin;
+                        break;
+                    }
+                } catch { /* Cross-origin frames remain isolated. */ }
+            }
+        }
         if (nodes.length !== 1) throw new Error('Select one visible solution editor.');
         const node: any = nodes[0];
         const cleanPath = (raw: unknown) => typeof raw === 'string' ? raw.trim().replace(/^\/+/, '') : '';
@@ -493,20 +511,22 @@ function browserAssistantInspectEditor(selector: string) {
             };
         };
         const cm6View = (target: any) => {
-            const host: any = window;
             const cmContent: any = target.querySelector?.('.cm-content');
-            return host.EditorView?.findFromDOM?.(target)
-                || host.CodeMirror?.EditorView?.findFromDOM?.(target)
+            return hostWin.EditorView?.findFromDOM?.(target)
+                || hostWin.CodeMirror?.EditorView?.findFromDOM?.(target)
                 || cmContent?.cmView?.view
                 || cmContent?.cmView?.rootView?.view
                 || target.cmView?.view;
         };
-        let value, language = null, kind, complete = true;
+        let value, language = null, kind, complete = true, monacoActiveFile: string | null = null;
         if (node.matches('.monaco-editor')) {
-            const editor = window.monaco?.editor?.getEditors?.().find(item => item.getDomNode() === node);
+            const editor = hostWin.monaco?.editor?.getEditors?.().find(item => item.getDomNode() === node);
             const model: any = editor?.getModel();
             if (!model) throw new Error('Monaco model API unavailable.');
             value = model.getValue(); language = model.getLanguageId?.(); kind = 'monaco';
+            const uri = model.uri?.path || model.uri?.toString?.() || node.getAttribute?.('data-uri') || '';
+            const fileName = typeof uri === 'string' ? uri.split('/').pop()?.trim() || null : null;
+            if (fileName && /\.[a-z0-9]+$/i.test(fileName)) monacoActiveFile = fileName;
         } else if (node.matches('.ace_editor')) {
             const editor = node.env?.editor;
             if (!editor) throw new Error('Ace API unavailable.');
@@ -554,11 +574,16 @@ function browserAssistantInspectEditor(selector: string) {
                 if (codeLanguages.length === 1) language = codeLanguages[0];
             }
         }
+        const ideProjectFiles = !workspace && kind === 'monaco'
+            ? [...new Set([...(hostDoc.querySelectorAll?.('div[title]') || [])].filter(el => el.getClientRects?.().length > 0)
+                .map(el => cleanPath(el.getAttribute?.('title')))
+                .filter(name => /\.(?:js|cjs|mjs|ts|tsx|jsx|json|md|http|py|java|cpp|c|sql)$/i.test(name) && !name.includes('..')))]
+            : [];
         language = language || node.dataset.codeLanguage || node.dataset.language;
         return {
             ok: true, value, language, kind, complete,
-            ...(workspace?.activeFile ? { activeFile: workspace.activeFile } : {}),
-            ...(workspace?.projectFiles?.length ? { projectFiles: workspace.projectFiles } : {}),
+            ...(workspace?.activeFile ? { activeFile: workspace.activeFile } : monacoActiveFile ? { activeFile: monacoActiveFile } : {}),
+            ...(workspace?.projectFiles?.length ? { projectFiles: workspace.projectFiles } : ideProjectFiles.length ? { projectFiles: ideProjectFiles } : {}),
             ...(workspace?.workspaceFiles ? { workspaceFiles: workspace.workspaceFiles } : {}),
         };
     } catch (error) { return {ok:false,error:error.message}; }

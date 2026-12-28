@@ -1,3 +1,9 @@
+# 3.0.14
+
+- Support same-origin IDE `<iframe>` inspection (`extension/src/coding-context.ts`, `extension/src/editor-bridge.ts`) so embedded Monaco editors (such as CCBP `Open IDE` `/ide/...`) and Explorer file metadata (`activeFile`, `projectFiles`) are read cleanly without touching cross-origin frames.
+- Refine Backend Development prompt instructions (`server/main.py`) using verified CCBP `Open IDE` and Reading Material conventions (`bcrypt` + `sqlite` `{ open }` vs `bcryptjs` + `mongoose`, `findByIdAndUpdate(..., { new: true })`, numeric/regex filters, `stream.Transform` `_transform`/`_flush` + `pipeline`, and matching workspace `module.exports` patterns).
+- Add same-origin IDE iframe and Reading Material prompt regression tests in `extension/coding-context.test.cts` and `server/test_coding_context.py`.
+
 # 3.0.13
 
 - Support CCBP Backend Development `Open IDE` coding pages (`#codingQuestionInfoContainer`, `ccbp submit NJS...`) in read-only Text/Vision scans (`extension/src/coding-context.ts`): preserve `[data-testid="markdown-codeblock"]` `.ace_editor` snippets without requiring `textarea[readonly]`, infer Node.js across Express/SQLite/`fs`/Streams/Mongoose MVC prompts, and recognize `controllers/` and `middlewares/` paths for multi-file answers.
