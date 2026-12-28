@@ -1,3 +1,11 @@
+# Browser Assistant 3.0.21
+
+- Fix direct coding editor discovery, Sandpack nested-folder **Paste**, Vision rate-limit recovery, and tough Backend Node.js/Express/SQLite/MongoDB code generation:
+  - Scope snippet exclusion to `#mark-down` / `[class*="CodingQuestionTabs" i]` / description containers (only excluding `#codingQuestionInfoContainer` when no nearby `Run`/`Submit` controls exist), traverse open Shadow DOM (`queryAllDeep`) and cross-origin iframes (`inspectAny`), expand Monaco (`getModels()`, React fibers, `.native-edit-context`), CodeMirror 6 (`cmTile`, React fibers), and Ace fallbacks, and automatically expand collapsed folders in Sandpack `.sp-file-explorer` before pasting into nested MVC paths such as `models/game.js` and `routes/gameRoutes.js` (`extension/src/coding-context.ts`, `extension/src/editor-bridge.ts`, `extension/src/background.ts`, `extension/src/content.ts`).
+  - Tighten Node.js and code-review instructions (`server/main.py`) to enforce valid SQL clause order (`WHERE` -> `GROUP BY` -> `HAVING` -> `ORDER BY` -> `LIMIT`), whitespace-safe chunk boundary buffering in custom Node `Transform` streams, `mongodb-memory-server` / custom numeric ID routes, MongoDB aggregation + `$elemMatch` + `.populate()` + pagination, rate-limit `429`, TTL caching, and secure cookie patterns.
+  - Improve `Scan (Vision)` resilience (`server/main.py`, `extension/src/answer-requests.ts`) by removing duplicate system prompt repetition inside `repair_messages` (preventing TPM `413` errors on multi-file repairs), parsing compound `Retry-After` cooldowns, falling back to text-model repair when vision repair hits rate limits or scrolled viewport checks, and avoiding double-period error punctuation.
+- Add unit and Chromium browser regression coverage across `extension/coding-context.test.cts`, `extension/answer-requests.test.cts`, `extension/external-ide-routing.test.cts`, `scripts/test_coding_context_browser.cjs`, `scripts/test_vision_recovery_browser.cjs`, `server/test_coding_context.py`, and `server/test_vision_recovery.py`.
+
 # Browser Assistant 3.0.20
 
 - Fix `Scan (Vision)` coding review rejections (`HTTP 422: The code could not be confirmed against the screenshot`) on LeetCode and scrolled split-pane coding workspaces:

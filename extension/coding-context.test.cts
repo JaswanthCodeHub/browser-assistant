@@ -451,6 +451,64 @@ test('browserAssistantPasteEditor pastes into Web Project, Sandpack, Monaco IDE,
     assert.equal(iframeRes.ok, true);
     assert.equal(iframeSource, 'console.log("ok");');
 
+    // 5. Sandpack (.sp-wrapper + .cm-editor) expands collapsed folders before matching nested target files
+    let spFolderOpen = false;
+    let spActiveFile = 'server.js';
+    let cmDocText = '// starter';
+    const makeBtn = (title, label, isFolder = false) => ({
+        closest: () => null,
+        getClientRects: () => [1],
+        textContent: label,
+        getAttribute: attr => attr === 'title' ? title : attr === 'data-active' ? String(title?.replace(/^\//, '') === spActiveFile) : null,
+        click() {
+            if (isFolder) spFolderOpen = true;
+            else spActiveFile = title.replace(/^\//, '');
+        },
+    });
+    const spServerBtn = makeBtn('/server.js', 'server.js');
+    const spModelsFolderBtn = makeBtn('/models', 'models', true);
+    const spGameBtn = makeBtn('/models/game.js', 'game.js');
+    const cmContentNode = {
+        cmView: {
+            view: {
+                state: {doc: {get length() { return cmDocText.length; }, toString: () => cmDocText}},
+                dispatch(tr) { cmDocText = tr.changes.insert; },
+            },
+        },
+    };
+    const cmEditorNode = {
+        closest: () => null,
+        getClientRects: () => [1],
+        matches: () => false,
+        querySelector: sel => sel === '.cm-content' ? cmContentNode : null,
+    };
+    const spWrapperNode = {
+        closest: () => null,
+        getClientRects: () => [1],
+        querySelectorAll: sel => {
+            if (sel === '.sp-file-explorer button[title], .sp-tab-button[title]') {
+                return spFolderOpen ? [spServerBtn, spGameBtn] : [spServerBtn];
+            }
+            if (sel === '.sp-file-explorer button') return [spServerBtn, spModelsFolderBtn];
+            if (sel === '.cm-editor') return [cmEditorNode];
+            return [];
+        },
+    };
+    const spFolderCtx = vm.createContext({
+        window: {},
+        document: {
+            querySelector: () => null,
+            querySelectorAll: sel => sel === '.sp-wrapper' ? [spWrapperNode] : [],
+        },
+        setTimeout,
+    });
+    vm.runInContext(src, spFolderCtx);
+    const spPasteRes = await spFolderCtx.browserAssistantPasteEditor('module.exports = mongoose.model("Game", gameSchema);', 'models/game.js', 'javascript');
+    assert.equal(spPasteRes.ok, true);
+    assert.equal(spFolderOpen, true);
+    assert.equal(spActiveFile, 'models/game.js');
+    assert.equal(cmDocText, 'module.exports = mongoose.model("Game", gameSchema);');
+
     // Reject traversal path
     assert.equal((await iframeCtx.browserAssistantPasteEditor('x', '../secret.js')).ok, false);
 });
@@ -507,4 +565,127 @@ test('LeetCode description_content, Monaco model fallback, and rich-editor prece
     assert.equal(inspected.ok, true);
     assert.equal(inspected.language, 'python');
     assert.equal(inspected.value, 'class Solution: pass');
+});
+
+test('CCBP CodingQuestion split layout extracts C++ class starter code and pastes directly via Monaco models, CM6 cmTile, or Shadow DOM', async () => {
+    const starterCpp = '#include <bits/stdc++.h>\nusing namespace std;\n\nclass Solution {\npublic:\n    int kthLargestElement(vector<int>& arr, int k) {\n        // Write Your Code Here...\n    }\n};';
+    const ccbpSplitDom = `
+        <div class="CodingQuestionPage___StyledContainer">
+            <div class="CodingQuestionTabsComponent___StyledTabContainer">
+                <button>Description</button><button>Editorial</button><button>Submissions</button>
+                <h2>Kth Largest Element</h2>
+                <p>Given an array of integers arr and an integer k, return the kth largest element in the array.</p>
+                <div class="ace_editor ace-tm">
+                    <div class="ace_gutter">1</div>
+                    <div class="ace_text-layer"><div class="ace_line">arr = [3, 2, 1, 5, 6, 4]</div></div>
+                </div>
+            </div>
+            <div class="editor-panel">
+                <button>C++</button>
+                <div class="monaco-editor"></div>
+                <textarea aria-label="Custom code testcase">6 2</textarea>
+                <button>Run</button><button>Submit</button>
+            </div>
+        </div>
+    `;
+    const {api, document} = fixture(ccbpSplitDom);
+    const chosen = api.choose(document, false);
+    assert.equal(chosen.className, 'monaco-editor');
+
+    const captured = await api.capture(document, async req => {
+        assert.equal(req.operation, 'inspect');
+        return {ok: true, value: starterCpp, language: 'cpp', kind: 'monaco', complete: true};
+    }, {url: 'https://learning.ccbp.in/question/c5d04967-7430-4986-854d-6e04c2ed3810'});
+    assert.equal(captured.language, 'cpp');
+    assert.equal(captured.language_label, 'C++');
+    assert.equal(captured.answer_format, 'class_method');
+    assert.equal(captured.starter_code, starterCpp);
+    assert.doesNotMatch(captured.problem_text, /class Solution/);
+
+    // Paste succeeds into Monaco via getModels() single-model fallback even when getEditors() is empty
+    const bridgeSrc = fs.readFileSync(`${__dirname}/editor-bridge.js`, 'utf8');
+    let modelValue = starterCpp;
+    const pasteMonacoNode = {
+        getClientRects: () => [1],
+        closest: sel => sel.includes('CodingQuestion') && !sel.includes('Tabs') ? {} : null,
+        matches: s => s.includes('.monaco-editor'),
+        getAttribute: () => null,
+        contains: () => false,
+        querySelector: () => null,
+        dataset: {},
+    };
+    const fakeTestcase = {
+        getClientRects: () => [1],
+        closest: () => null,
+        matches: s => s.includes('textarea'),
+        contains: () => false,
+        querySelector: () => null,
+    };
+    const pasteCtx = vm.createContext({
+        window: {
+            monaco: {
+                editor: {
+                    getEditors: () => [],
+                    getModels: () => [{
+                        getValue: () => modelValue,
+                        setValue: v => { modelValue = v; },
+                        getFullModelRange: () => ({}),
+                    }],
+                },
+            },
+        },
+        document: {
+            querySelector: sel => sel === '[data-browser-assistant-paste-target="1"]' ? fakeTestcase : null,
+            querySelectorAll: sel => sel.includes('.monaco-editor')
+                ? [pasteMonacoNode]
+                : sel.includes('textarea')
+                    ? [fakeTestcase]
+                    : [],
+        },
+        setTimeout,
+    });
+    vm.runInContext(bridgeSrc, pasteCtx);
+    const updatedCpp = starterCpp.replace('// Write Your Code Here...', 'sort(arr.rbegin(), arr.rend()); return arr[k - 1];');
+    const pasteRes = await pasteCtx.browserAssistantPasteEditor(updatedCpp, undefined, 'cpp');
+    assert.equal(pasteRes.ok, true);
+    assert.equal(pasteRes.editor, 'monaco');
+    assert.equal(modelValue, updatedCpp);
+
+    // CM6 cmTile fallback reads and pastes directly
+    let cmDoc = starterCpp;
+    const cmContent = {
+        cmTile: {
+            root: {
+                view: {
+                    state: {doc: {get length() { return cmDoc.length; }, toString: () => cmDoc}},
+                    dispatch: tr => { cmDoc = tr.changes.insert; },
+                },
+            },
+        },
+    };
+    const cmNode = {
+        getClientRects: () => [1],
+        closest: () => null,
+        matches: s => s.includes('.cm-editor'),
+        contains: () => false,
+        querySelector: s => s === '.cm-content' ? cmContent : null,
+        dataset: {},
+    };
+    const cmCtx = vm.createContext({
+        window: {},
+        document: {
+            querySelector: () => null,
+            querySelectorAll: sel => sel.includes('.cm-editor') ? [cmNode] : [],
+        },
+        setTimeout,
+    });
+    vm.runInContext(bridgeSrc, cmCtx);
+    const cmInspected = cmCtx.browserAssistantInspectEditor('.cm-editor');
+    assert.equal(cmInspected.ok, true);
+    assert.equal(cmInspected.kind, 'codemirror6');
+    assert.equal(cmInspected.value, starterCpp);
+    const cmPasteRes = await cmCtx.browserAssistantPasteEditor(updatedCpp, undefined, 'cpp');
+    assert.equal(cmPasteRes.ok, true);
+    assert.equal(cmPasteRes.editor, 'codemirror6');
+    assert.equal(cmDoc, updatedCpp);
 });

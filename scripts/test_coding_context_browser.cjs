@@ -215,8 +215,169 @@ test('Chromium: text/vision language contract, stale edits, selection prompt, na
             assert.equal(await sandpackPage.locator('.assistant-code-approach').count(), 1);
             await sandpackPage.locator('.assistant-copy-btn').nth(0).click();
             assert.deepEqual(await sandpackPage.evaluate(() => qa.copied), ['const mongoose = require("mongoose");']);
+
+            // Verify collapsed Sandpack folders expand automatically before pasting nested target files.
+            const nestedResult = await sandpackPage.evaluate(async () => {
+                const wrapper = document.querySelector('.sp-wrapper');
+                const explorer = wrapper.querySelector('.sp-file-explorer');
+                const folder = document.createElement('button');
+                folder.type = 'button';
+                folder.textContent = 'models';
+                folder.addEventListener('click', () => {
+                    if (explorer.querySelector('[title="/models/game.js"]')) return;
+                    const fileBtn = document.createElement('button');
+                    fileBtn.type = 'button';
+                    fileBtn.setAttribute('title', '/models/game.js');
+                    fileBtn.textContent = 'game.js';
+                    fileBtn.addEventListener('click', () => {
+                        explorer.querySelectorAll('button').forEach(b => b.setAttribute('data-active', 'false'));
+                        fileBtn.setAttribute('data-active', 'true');
+                    });
+                    explorer.append(fileBtn);
+                });
+                explorer.append(folder);
+                const codeBox = wrapper.querySelector('.sp-code-editor');
+                let cmText = '';
+                codeBox.innerHTML = '<div class="cm-editor"><div class="cm-content" contenteditable="true"></div></div>';
+                const cmContent = codeBox.querySelector('.cm-content');
+                cmContent.cmView = {view: {state: {doc: {get length() { return cmText.length; }, toString: () => cmText}}, dispatch(tr) { cmText = tr.changes.insert; cmContent.textContent = cmText; }}};
+                const res = await browserAssistantPasteEditor('const mongoose = require("mongoose");', 'models/game.js', 'javascript');
+                return {res, cmText, activeTitle: explorer.querySelector('[data-active="true"]')?.getAttribute('title')};
+            });
+            assert.equal(nestedResult.res.ok, true);
+            assert.equal(nestedResult.activeTitle, '/models/game.js');
+            assert.equal(nestedResult.cmText, 'const mongoose = require("mongoose");');
         } finally {
             await sandpackPage.close();
+        }
+
+        // Verify CCBP split-pane CodingQuestion layout + Shadow DOM / CM6 direct scan & Paste flow
+        const ccbpPage = await browser.newPage();
+        try {
+            const starterCpp = '#include <bits/stdc++.h>\nusing namespace std;\n\nclass Solution {\npublic:\n    int kthLargestElement(vector<int>& arr, int k) {\n        // Write Your Code Here...\n    }\n};';
+            const solutionCpp = '#include <bits/stdc++.h>\nusing namespace std;\n\nclass Solution {\npublic:\n    int kthLargestElement(vector<int>& arr, int k) {\n        sort(arr.rbegin(), arr.rend());\n        return arr[k - 1];\n    }\n};';
+            await ccbpPage.route('**/*', route => route.fulfill({
+                contentType: 'text/html',
+                body: `<html><body>
+                    <div class="CodingQuestionPage___StyledContainer" style="display:flex">
+                        <div class="CodingQuestionTabsComponent___StyledTabContainer">
+                            <button type="button">Description</button>
+                            <button type="button">Editorial</button>
+                            <button type="button">Submissions</button>
+                            <h2>Kth Largest Element</h2>
+                            <p>Given an array of integers arr and an integer k, return the kth largest element in the array.</p>
+                            <p>Example 1: arr = [3, 2, 1, 5, 6, 4], k = 2 -> 5</p>
+                        </div>
+                        <div class="editor-shell">
+                            <button type="button">C++</button>
+                            <div id="shadow-editor-host"></div>
+                            <textarea aria-label="Custom testcase code">6 2</textarea>
+                            <button type="button">Run</button>
+                            <button type="button">Submit</button>
+                        </div>
+                    </div>
+                </body></html>`,
+            }));
+            await ccbpPage.goto('https://learning.ccbp.in/question/c5d04967-7430-4986-854d-6e04c2ed3810');
+            await ccbpPage.evaluate(starter => {
+                const host = document.getElementById('shadow-editor-host');
+                const shadow = host.attachShadow({mode: 'open'});
+                shadow.innerHTML = '<div class="cm-editor"><div class="cm-content" contenteditable="plaintext-only"></div></div>';
+                const cmContent = shadow.querySelector('.cm-content');
+                globalThis.__cmDoc = starter;
+                cmContent.cmTile = {
+                    root: {
+                        view: {
+                            state: {doc: {get length() { return globalThis.__cmDoc.length; }, toString: () => globalThis.__cmDoc}},
+                            dispatch(tr) { globalThis.__cmDoc = tr.changes.insert; cmContent.textContent = globalThis.__cmDoc; },
+                        },
+                    },
+                };
+            }, starterCpp);
+            await ccbpPage.addScriptTag({path: path.join(root, 'extension/editor-bridge.js')});
+            await ccbpPage.addScriptTag({path: path.join(root, 'extension/coding-context.js')});
+            await ccbpPage.addScriptTag({path: path.join(root, 'extension/answer-requests.js')});
+            await ccbpPage.evaluate(expectedSolution => {
+                globalThis.qa = {requests: [], errors: [], pastedBtns: []};
+                globalThis.root = document.createElement('div');
+                root.id = 'assistant-root';
+                document.body.append(root);
+                root.innerHTML = '<div id="assistant-results"></div>';
+                globalThis.selectedMode = 'auto';
+                globalThis.isScanning = false;
+                globalThis.isCollapsed = false;
+                globalThis.codingScanRevision = 0;
+                globalThis.journalCountdownBadge = null;
+                globalThis.panelToken = 'fixture';
+                globalThis.getAuthorizedQuestion = () => null;
+                globalThis.render = () => {};
+                globalThis.setLoading = () => {};
+                globalThis.updateScanControls = () => {};
+                globalThis.detectPracticeType = () => 'auto';
+                globalThis.escapeHtml = value => { const node = document.createElement('div'); node.textContent = value; return node.innerHTML; };
+                globalThis.copyToClipboard = () => {};
+                globalThis.pasteIntoEditor = async (value, btnId, file, lang) => {
+                    const res = await safeSendMessage({action: 'pasteEditorCode', code: value, targetFile: file, language: lang});
+                    const btn = document.getElementById(btnId);
+                    if (btn && res?.ok) {
+                        btn.innerText = 'Pasted ✓';
+                        qa.pastedBtns.push(res);
+                    } else if (btn) {
+                        btn.innerText = 'Paste failed';
+                        qa.errors.push(res?.error || 'Paste failed');
+                    }
+                };
+                globalThis.displayResults = (results, provider) => renderFullResults(document.getElementById('assistant-results'), results, provider);
+                globalThis.showError = message => qa.errors.push(message);
+                globalThis.showCodingLanguageChoice = message => qa.errors.push(message);
+                globalThis.safeSendMessage = async request => request.action === 'codingEditor'
+                    ? browserAssistantInspectEditor(request.selector)
+                    : request.action === 'pasteEditorCode'
+                        ? browserAssistantPasteEditor(request.code, request.targetFile, request.language)
+                        : {dataUrl: 'data:image/png;base64,fixture'};
+                globalThis.apiRequest = async (endpoint, _method, body) => {
+                    qa.requests.push({endpoint, body});
+                    return {
+                        ok: true,
+                        data: {
+                            request_id: body.coding_context.request_id,
+                            context_fingerprint: body.coding_context.context_fingerprint,
+                            code_reviewed: true,
+                            provider: 'fixture',
+                            results: JSON.stringify([{
+                                type: 'code',
+                                language: body.language,
+                                code: expectedSolution,
+                                approach: 'Sort descending and return k-th.',
+                                time_complexity: 'O(n log n)',
+                                space_complexity: 'O(1)',
+                            }]),
+                        },
+                    };
+                };
+            }, solutionCpp);
+            await ccbpPage.addScriptTag({
+                content: section('    async function visionScan(', '    function showCodingLanguageChoice(')
+                    + section('    function renderFullResults(', '    function escapeHtml(')
+                    + section('    function formatLanguageName(', '    async function copyToClipboard('),
+            });
+            const ccbpScan = await ccbpPage.evaluate(async () => {
+                await scanPage();
+                return qa;
+            });
+            assert.equal(ccbpScan.errors.length, 0, ccbpScan.errors.join(';'));
+            assert.equal(ccbpScan.requests.length, 1);
+            const ccbpCtx = ccbpScan.requests[0].body.coding_context;
+            assert.equal(ccbpCtx.language, 'cpp');
+            assert.equal(ccbpCtx.language_label, 'C++');
+            assert.equal(ccbpCtx.answer_format, 'class_method');
+            assert.equal(ccbpCtx.starter_code, starterCpp);
+            await ccbpPage.locator('#paste-btn-0').click();
+            await ccbpPage.waitForFunction(() => document.getElementById('paste-btn-0')?.innerText === 'Pasted ✓');
+            assert.equal(await ccbpPage.evaluate(() => globalThis.__cmDoc), solutionCpp);
+            assert.equal(await ccbpPage.evaluate(() => document.querySelector('textarea').value), '6 2');
+        } finally {
+            await ccbpPage.close();
         }
     } finally {await browser.close();}
 });

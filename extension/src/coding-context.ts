@@ -1,7 +1,9 @@
 // Read-only scan context. Never writes, runs, or submits a solution.
 (function () {
     const excluded = '#assistant-root,#assistant-journal,#assistant-agentic-root,#assistant-automation-notice';
-    const editors = '.monaco-editor,.ace_editor,.CodeMirror,.cm-editor,textarea[data-code-editor],textarea[name="code"],textarea[id="code"],textarea[name="source"],textarea[aria-label*="code" i],[contenteditable="true"][role="textbox"],[data-starter-code]';
+    const richEditors = '.monaco-editor,.ace_editor,.CodeMirror,.cm-editor';
+    const explicitCodeEditors = 'textarea[data-code-editor],textarea[name="code"],textarea[id="code"],textarea[name="source"],textarea[aria-label*="code" i],[contenteditable="true"][role="textbox"],[data-starter-code]';
+    const editors = `${richEditors},${explicitCodeEditors}`;
     const aliases = {cpp:'cpp','c++':'cpp',python:'python',python3:'python',py:'python',java:'java',javascript:'javascript',js:'javascript','node.js':'javascript',nodejs:'javascript',typescript:'typescript',ts:'typescript',c:'c','c#':'csharp',csharp:'csharp',golang:'go',go:'go',rust:'rust',kotlin:'kotlin',php:'php',sql:'sql',postgresql:'sql',postgres:'sql',mysql:'sql',sqlite:'sql',tsql:'sql','t-sql':'sql',mssql:'sql',oracle:'sql',plsql:'sql',ruby:'ruby',swift:'swift',scala:'scala',r:'r',dart:'dart',bash:'bash',shell:'bash',html:'html',css:'css',web:'web'};
     function normalize(label) {
         const raw = String(label || '').normalize('NFKC').trim().replace(/^(?:selected\s+)?language\s*:\s*/i, '');
@@ -27,16 +29,61 @@
         && node.ownerDocument.defaultView?.getComputedStyle(node).visibility !== 'hidden';
     const isReadOnlyEditor = node => node.matches('[readonly],[disabled],[aria-readonly="true"],.ace_read-only,.cm-readonly')
         || Boolean(node.querySelector('textarea[readonly],textarea[disabled],[contenteditable="false"][role="textbox"]'));
-    const snippetContainer = '#codingQuestionInfoContainer,#mark-down,[data-testid="markdown-codeblock"],[data-track-load="description_content"],#qd-content,.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="CodingQuestion" i]';
+    const strictSnippetContainer = '#mark-down,[data-testid="markdown-codeblock"],[data-track-load="description_content"],#qd-content,.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="problemStatement" i],[class*="CodingQuestionTabs" i]';
+    const hasRunSubmitNear = (node, boundary = null) => {
+        for (let scope = node.parentElement || node.getRootNode?.()?.host; scope && scope !== boundary && scope !== node.ownerDocument?.body; scope = scope.parentElement || scope.getRootNode?.()?.host) {
+            if ([...scope.querySelectorAll('button,[role="button"]')].some(button => visible(button)
+                && /^(?:run|submit)(?: code| solution)?$/i.test((button.textContent || '').trim()))) return true;
+        }
+        return false;
+    };
+    const isSnippetNode = node => {
+        if (node.closest(strictSnippetContainer)) return true;
+        if (node.matches?.('textarea,[contenteditable]') && /testcase/i.test(`${node.getAttribute?.('aria-label') || ''} ${node.getAttribute?.('placeholder') || ''}`)) return true;
+        for (let cursor = node.parentElement || node.getRootNode?.()?.host; cursor; cursor = cursor.parentElement || cursor.getRootNode?.()?.host) {
+            if (cursor.matches?.(strictSnippetContainer)) return true;
+            const cls = cursor.getAttribute?.('class') || '';
+            if (/(?:problemDescription|questionDescription|problemStatement|CodingQuestionTabs)/i.test(cls)) return true;
+        }
+        const info = node.closest('#codingQuestionInfoContainer');
+        if (!info) return false;
+        return !hasRunSubmitNear(node, info);
+    };
+    function queryAllDeep(root, selector) {
+        const direct = [...(root.querySelectorAll?.(selector) || [])];
+        const all = root.querySelectorAll?.('*');
+        if (!all?.length) return direct;
+        const seen = new Set(direct);
+        const queue = [];
+        for (const el of all) if (el.shadowRoot) queue.push(el.shadowRoot);
+        while (queue.length) {
+            const shadow = queue.shift();
+            for (const match of shadow.querySelectorAll?.(selector) || []) {
+                if (!seen.has(match)) { seen.add(match); direct.push(match); }
+            }
+            for (const el of shadow.querySelectorAll?.('*') || []) {
+                if (el.shadowRoot) queue.push(el.shadowRoot);
+            }
+        }
+        return direct;
+    }
     function choose(doc, allowPlain = false) {
         const pickIn = rootDoc => {
-            const rich = [...rootDoc.querySelectorAll(editors)].filter(node => !node.parentElement?.closest(editors) && visible(node)
-                && !isReadOnlyEditor(node) && !node.closest(snippetContainer));
-            const candidates = rich.length || !allowPlain
-                ? rich
-                : [...rootDoc.querySelectorAll('textarea,[contenteditable="true"]')].filter(node => !node.parentElement?.closest(editors) && visible(node)
-                    && !isReadOnlyEditor(node) && !node.closest(snippetContainer));
-            const active = candidates.filter(node => node === rootDoc.activeElement || node.contains(rootDoc.activeElement));
+            const trueRich = queryAllDeep(rootDoc, richEditors).filter(node => !node.parentElement?.closest(richEditors) && visible(node)
+                && !isReadOnlyEditor(node) && !isSnippetNode(node));
+            const explicitRich = trueRich.length
+                ? trueRich
+                : queryAllDeep(rootDoc, explicitCodeEditors).filter(node => !node.parentElement?.closest(editors) && visible(node)
+                    && !isReadOnlyEditor(node) && !isSnippetNode(node));
+            const candidates = explicitRich.length || !allowPlain
+                ? explicitRich
+                : queryAllDeep(rootDoc, 'textarea,[contenteditable="true"]').filter(node => !node.parentElement?.closest(editors) && visible(node)
+                    && !isReadOnlyEditor(node) && !isSnippetNode(node));
+            const active = candidates.filter(node => {
+                const rootNode: any = node.getRootNode?.();
+                const focused = (rootNode && 'activeElement' in rootNode ? rootNode.activeElement : null) || rootDoc.activeElement;
+                return node === focused || node.contains(focused);
+            });
             if (active.length === 1) return active[0];
             if (candidates.length === 1) return candidates[0];
             const withActions = candidates.filter(node => {
@@ -69,17 +116,18 @@
         const codeEditor = [...wrappers[0].querySelectorAll('.sp-code-editor')].find(visible);
         return codeEditor || wrappers[0];
     }
-    const descriptionSelector = '#codingQuestionInfoContainer,[data-coding-question],[data-track-load="description_content"],#qd-content,.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="CodingQuestion" i],[class*="problemStatement" i],main,article';
-    const proseContainer = '[data-track-load="description_content"],#qd-content,.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="CodingQuestion" i],[class*="problemStatement" i]';
+    const descriptionSelector = '#mark-down,#codingQuestionInfoContainer,[data-coding-question],[data-track-load="description_content"],#qd-content,.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="CodingQuestionTabs" i],[class*="CodingQuestion" i],[class*="problemStatement" i],main,article';
+    const proseContainer = '[data-track-load="description_content"],#qd-content,.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="CodingQuestionTabs" i],[class*="problemStatement" i]';
     function selectedLanguage(doc, editor) {
-        const read = (scope, allowGenericButtons = false) => [...scope.querySelectorAll('[data-code-language],select,[role="combobox"],[aria-haspopup="listbox"],[aria-label*="language" i]' + (allowGenericButtons ? ',button,span' : ''))]
+        const read = (scope, allowGenericButtons = false) => queryAllDeep(scope, '[data-code-language],select,[role="combobox"],[aria-haspopup="listbox"],[aria-label*="language" i]' + (allowGenericButtons ? ',button,span' : ''))
             .filter(node => visible(node) && !node.closest(`${editors},.sp-wrapper,pre,code,[role="listbox"],[role="option"]`)
                 && (node.matches('[data-code-language],select,[role="combobox"],[aria-haspopup="listbox"]') || !node.closest(proseContainer)))
             .map(node => normalize(node.selectedOptions?.[0]?.textContent || node.textContent) || normalize(node.dataset.codeLanguage)
                 || normalize(node.getAttribute('aria-label')) || normalize(node.getAttribute('title'))).filter(Boolean);
         // A toolbar belonging to one editor outranks unrelated page controls.
-        for (let scope = editor?.parentElement; scope && scope !== doc.body; scope = scope.parentElement) {
-            if ([...scope.querySelectorAll(editors)].filter(visible).length > 1) break;
+        const countSel = editor?.matches?.(richEditors) ? richEditors : editors;
+        for (let scope = editor?.parentElement || editor?.getRootNode?.()?.host; scope && scope !== doc.body; scope = scope.parentElement || scope.getRootNode?.()?.host) {
+            if (queryAllDeep(scope, countSel).filter(node => visible(node) && !isSnippetNode(node)).length > 1) break;
             const found = read(scope, true);
             if (found.length) return found;
         }
@@ -231,6 +279,9 @@
                     } else throw new Error('The complete editor code could not be read. Make its API available or paste the starter into a readable editor before scanning.');
                 } else throw new Error('The complete editor code could not be read. Make its API available or paste the starter into a readable editor before scanning.');
             }
+        } else if (!question && (settings.force || explicitCodingRegion)) {
+            const crossFrame = await send({action:'codingEditor',operation:'inspectAny'});
+            if (crossFrame?.ok) snapshot = crossFrame;
         }
         const selected = selectedLanguage(doc,editor);
         if (!settings.explicitLanguage && [...doc.querySelectorAll('[data-code-language],select[name*="lang" i],[role="combobox"][aria-label*="language" i]')]

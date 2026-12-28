@@ -1,3 +1,11 @@
+# 3.0.21
+
+- Fix direct coding editor discovery, Sandpack folder pasting, Vision rate-limit/cropped recovery, and tough backend Node.js/Express/SQLite/MongoDB generation:
+  - Stop excluding solution editors nested inside page-level `#codingQuestionInfoContainer` or `[class*="CodingQuestion" i]` wrappers (`extension/src/coding-context.ts`, `extension/src/content.ts`), traverse open Shadow DOM (`queryAllDeep`) and cross-origin iframes (`inspectAny` in `extension/src/background.ts`), prefer rich editors over custom testcase textareas, expand Monaco (`getModels()`, React fibers, `.native-edit-context`), CodeMirror 6 (`cmTile`, React fibers), and Ace fallbacks, and automatically expand collapsed folders in Sandpack `.sp-file-explorer` before pasting nested paths (`extension/src/editor-bridge.ts`).
+  - Strengthen Node.js single-file and multi-file system/review prompts (`server/main.py`) for SQLite clause ordering (`WHERE ... GROUP BY ... HAVING ... ORDER BY ... LIMIT ? OFFSET ?`), whitespace-boundary buffering in `Transform` streams (`lastIndexOf` before regex replacement instead of raw-length slicing), `mongodb-memory-server` / numeric domain IDs, MongoDB aggregation pipelines (`$match`/`$unwind`/`$lookup`/`$group`/`$project`), `$elemMatch`, projected `.populate()`, pagination, rate-limit `429`, TTL caching, and cookie sessions.
+  - Improve `Scan (Vision)` resilience (`server/main.py`, `extension/src/answer-requests.ts`): remove duplicate `build_system_prompt` bloat inside `repair_messages`, parse compound `Retry-After` durations (`vision_retry_after`) and classify 429 rate limits cleanly (`vision_failure_detail`), bypass viewport-cropping loops (`_is_screenshot_viewport_issue`) with `repair_generator` text-model fallback, and avoid double-period formatting on provider error messages.
+- Add regression tests in `extension/coding-context.test.cts`, `extension/answer-requests.test.cts`, `extension/external-ide-routing.test.cts`, `scripts/test_coding_context_browser.cjs`, `scripts/test_vision_recovery_browser.cjs`, `server/test_coding_context.py`, and `server/test_vision_recovery.py`.
+
 # 3.0.20
 
 - Fix `Scan (Vision)` coding review failures (`HTTP 422: The code could not be confirmed against the screenshot`) on LeetCode and split-pane coding sites:

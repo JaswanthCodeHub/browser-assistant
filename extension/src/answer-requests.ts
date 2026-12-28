@@ -12,7 +12,9 @@
             if (fields.length) message = fields.join('; ');
         }
         if (detail?.code === 'privacy_policy_blocked') message = `Privacy policy blocked this request. ${message}`;
-        if (Array.isArray(detail?.errors)) message+=`: ${detail.errors.join(' | ')}`;
+        if (Array.isArray(detail?.errors) && detail.errors.length) {
+            message = `${message.replace(/\.\s*$/, '')}: ${detail.errors.join(' | ')}`;
+        }
         message=String(message).replace(/gsk_[\w]+|sk-[\w-]+/g,'[redacted]').slice(0,900);
         const error=new Error(`${response?.status ? `HTTP ${response.status}: ` : ''}${message}`) as Error & {
             status?: number;

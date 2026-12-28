@@ -460,7 +460,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         let protocol = '';
         try { protocol = new URL(sender.url).protocol; } catch { /* Invalid senders are rejected below. */ }
         if (!sender.tab || sender.id !== chrome.runtime.id || !['https:', 'http:'].includes(protocol)
-            || !['read', 'write', 'readProject', 'writeProject', 'inspect'].includes(request.operation)
+            || !['read', 'write', 'readProject', 'writeProject', 'inspect', 'inspectAny'].includes(request.operation)
             || (request.operation.endsWith('Project') && new URL(sender.url).origin !== 'https://learning.ccbp.in')) {
             sendResponse({ ok: false, error: 'Editor access is not authorized.' });
             return false;
@@ -469,6 +469,18 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
             chrome.scripting.executeScript({target:{tabId:sender.tab.id,frameIds:[sender.frameId || 0]},world:'MAIN',
                 func:browserAssistantInspectEditor,args:[request.selector]})
                 .then(results => sendResponse(results[0]?.result || {ok:false,error:'Editor unavailable.'}))
+                .catch(error => sendResponse({ok:false,error:error.message}));
+            return true;
+        }
+        if (request.operation === 'inspectAny') {
+            chrome.scripting.executeScript({target:{tabId:sender.tab.id,allFrames:true},world:'MAIN',
+                func:browserAssistantInspectEditor,args:['']})
+                .then(results => {
+                    const hits = results
+                        .map(entry => entry.result as AssistantMessageResponse | undefined)
+                        .filter((item): item is AssistantMessageResponse => Boolean(item?.ok));
+                    sendResponse(hits.length === 1 ? hits[0] : {ok:false,error:hits.length > 1 ? 'Multiple editors are open.' : 'Editor unavailable.'});
+                })
                 .catch(error => sendResponse({ok:false,error:error.message}));
             return true;
         }

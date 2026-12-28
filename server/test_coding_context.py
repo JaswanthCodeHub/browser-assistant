@@ -327,6 +327,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             ))
         self.assertTrue(res['code_reviewed'])
         self.assertEqual(calls[0]['max_completion_tokens'], 6144)
+        self.assertEqual(calls[1]['max_completion_tokens'], main.VISION_MAX_TOKENS)
         self.assertIn('SOURCE COMPLETENESS', calls[0]['messages'][0]['content'])
         self.assertIn('scrolled offscreen when it is fully present in the extracted problem text', calls[1]['messages'][1]['content'][0]['text'])
         self.assertEqual(json.loads(res['results'])[0]['files'], mvc_files)
@@ -360,6 +361,18 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         deduped = main.context_instructions(mvc_ctx, include_problem_text=False)
         self.assertIn('"problem_text_included_above": true', deduped)
         self.assertNotIn(mvc_ctx.problem_text, deduped)
+
+    def test_sql_clause_order_and_stream_chunk_prompts(self):
+        multi_prompt = main._multiple_files_prompt('javascript')
+        single_prompt = main.build_system_prompt('code', 'javascript')
+        review_prompt = main.build_code_review_prompt('[]', 'javascript')
+        self.assertIn('WHERE ... GROUP BY ... HAVING', multi_prompt)
+        self.assertIn('last whitespace', multi_prompt)
+        self.assertIn('mongodb-memory-server', multi_prompt)
+        self.assertIn('WHERE ... GROUP BY ... HAVING', single_prompt)
+        self.assertIn('last whitespace', single_prompt)
+        self.assertIn('WHERE before GROUP BY before HAVING', review_prompt)
+        self.assertIn('Transform', review_prompt)
 
     async def test_vision_code_review_recovers_from_invalid_json_and_cropped_screenshot_using_extracted_context(self):
         starter = 'class Solution:\n    def findKthLargest(self, nums: List[int], k: int) -> int:\n        pass\n'
@@ -420,6 +433,8 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
                 image=encoded, text=ctx.problem_text, url=ctx.page_url, coding_context=ctx, verify_answer=True,
             ))
         self.assertTrue(res2['code_reviewed'])
+        self.assertEqual(len(vision_calls), 2)
+        self.assertEqual(vision_calls[1]['max_completion_tokens'], main.VISION_MAX_TOKENS)
         text_reviewer.assert_awaited_once()
 
         # 3. Screenshot-only scan (no extracted text) with unconfirmed review still returns HTTP 422 with clear reason
@@ -434,6 +449,165 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
                 ))
         self.assertEqual(caught.exception.status_code, 422)
         self.assertEqual(caught.exception.detail['reason'], 'unreadable_evidence')
+
+    async def test_vision_fallback_repair_preserves_429_instead_of_wrapping_as_422(self):
+        starter = 'class Solution:\n    def findKthLargest(self, nums: List[int], k: int) -> int:\n        pass\n'
+        solution = 'import heapq\nclass Solution:\n    def findKthLargest(self, nums: List[int], k: int) -> int:\n        return heapq.nlargest(k, nums)[-1]\n'
+        ctx = context(
+            page_url='https://leetcode.com/problems/kth-largest-element-in-an-array/',
+            problem_title='Kth Largest Element',
+            problem_text='Return the kth largest element in nums.',
+            language='python',
+            language_label='Python3',
+            language_source='syntax',
+            confidence='inferred',
+            editor_language=None,
+            starter_code='',
+            existing_code='',
+            answer_format='class_method',
+            editor_kind='none',
+            extraction_complete=False,
+        )
+        gen_payload = json.dumps([{
+            'type': 'code', 'language': 'python', 'title': 'Solution',
+            'code': solution, 'approach': 'Min-heap.', 'time_complexity': 'O(n log k)', 'space_complexity': 'O(k)',
+        }])
+        buffer = BytesIO(); Image.new('RGB', (2, 2)).save(buffer, format='PNG')
+        encoded = 'data:image/png;base64,' + base64.b64encode(buffer.getvalue()).decode()
+
+        class RateLimit(Exception):
+            status_code = 429
+            response = SimpleNamespace(headers={'retry-after': '6'})
+
+        calls = 0
+        def complete(**kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=gen_payload))])
+            if calls == 2:
+                return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"verdict":"fail","issues":["Need edge-case check."]}'))])
+            raise RateLimit('Rate limit reached. Please try again in 6s.')
+
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=complete)))
+        with patch.object(main, 'VISION_MODELS', ['qwen/qwen3.8-27b']), \
+             patch.object(main, '_vision_key_cooldowns', {}), \
+             patch.object(main, '_groq_key_index', 0), \
+             patch.object(main, 'get_groq_client', return_value=client), \
+             patch.object(main, '_groq_clients', [client]):
+            with self.assertRaises(main.HTTPException) as caught:
+                await main.solve_vision(main.VisionContent(
+                    image=encoded, text=ctx.problem_text, url=ctx.page_url, coding_context=ctx, verify_answer=True,
+                ))
+        self.assertEqual(caught.exception.status_code, 429)
+        self.assertEqual(caught.exception.detail['code'], 'vision_rate_limited')
+        self.assertEqual(caught.exception.detail['retry_after_seconds'], 6)
+        self.assertEqual(caught.exception.headers, {'Retry-After': '6'})
+
+        # Even when initial review raised ValueError and fallback text review requested a repair that hit 429,
+        # the route must still return HTTP 429 vision_rate_limited rather than HTTP 422.
+        calls2 = 0
+        def complete_fallback_rl(**kwargs):
+            nonlocal calls2
+            calls2 += 1
+            if calls2 == 1:
+                return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=gen_payload))])
+            if calls2 <= 3:
+                return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='not json'))])
+            raise RateLimit('Rate limit reached. Please try again in 5s.')
+
+        client2 = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=complete_fallback_rl)))
+        text_reviewer = AsyncMock(side_effect=['{"verdict":"fail","issues":["Missing empty check."]}', '{"verdict":"pass","issues":[]}'])
+        with patch.object(main, 'VISION_MODELS', ['qwen/qwen3.8-27b']), \
+             patch.object(main, '_vision_key_cooldowns', {}), \
+             patch.object(main, '_groq_key_index', 0), \
+             patch.object(main, 'get_groq_client', return_value=client2), \
+             patch.object(main, '_groq_clients', [client2]), \
+             patch.object(main, 'try_independent_code_review', text_reviewer):
+            # First fallback text review hits RateLimit inside vision_reviewer's ValueError -> text review path:
+            # verify direct repair-stage fallback too by forcing first review_and_correct_code to raise ValueError.
+            with patch.object(main, 'review_and_correct_code', side_effect=[ValueError('unconfirmed'), main.VisionRateLimitError(5)]):
+                with self.assertRaises(main.HTTPException) as caught2:
+                    await main.solve_vision(main.VisionContent(
+                        image=encoded, text=ctx.problem_text, url=ctx.page_url, coding_context=ctx, verify_answer=True,
+                    ))
+        self.assertEqual(caught2.exception.status_code, 429)
+        self.assertEqual(caught2.exception.detail['code'], 'vision_rate_limited')
+        self.assertEqual(caught2.exception.detail['retry_after_seconds'], 5)
+
+    async def test_complete_coding_context_recovers_from_vision_rate_limit_during_review_and_repair(self):
+        starter = 'class Solution:\n    def findKthLargest(self, nums: List[int], k: int) -> int:\n        pass\n'
+        draft = 'class Solution:\n    def findKthLargest(self, nums: List[int], k: int) -> int:\n        return sorted(nums)[0]\n'
+        fixed = 'import heapq\nclass Solution:\n    def findKthLargest(self, nums: List[int], k: int) -> int:\n        return heapq.nlargest(k, nums)[-1]\n'
+        ctx = context(
+            page_url='https://leetcode.com/problems/kth-largest-element-in-an-array/',
+            problem_title='Kth Largest Element in an Array',
+            problem_text='Given nums and k, return the kth largest element.',
+            language='python',
+            language_label='Python3',
+            language_source='selected',
+            confidence='certain',
+            editor_language='python',
+            starter_code=starter,
+            existing_code=starter,
+            answer_format='class_method',
+            editor_kind='monaco',
+            extraction_complete=True,
+        )
+        draft_payload = json.dumps([{'type': 'code', 'language': 'python', 'title': 'Solution', 'code': draft, 'approach': 'Draft.', 'time_complexity': 'O(n log n)', 'space_complexity': 'O(n)'}])
+        fixed_payload = json.dumps([{'type': 'code', 'language': 'python', 'title': 'Solution', 'code': fixed, 'approach': 'Heap.', 'time_complexity': 'O(n log k)', 'space_complexity': 'O(k)'}])
+        buffer = BytesIO(); Image.new('RGB', (2, 2)).save(buffer, format='PNG')
+        encoded = 'data:image/png;base64,' + base64.b64encode(buffer.getvalue()).decode()
+
+        class RateLimit(Exception):
+            status_code = 429
+            response = SimpleNamespace(headers={'retry-after': '8'})
+
+        calls = 0
+        def complete(**kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=draft_payload))])
+            raise RateLimit('Rate limit reached. Please try again in 8s.')
+
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=complete)))
+        text_reviewer = AsyncMock(side_effect=[
+            '{"verdict":"fail","issues":["Returns smallest element instead of kth largest."]}',
+            '{"verdict":"pass","issues":[]}',
+        ])
+        text_generator = AsyncMock(return_value=fixed_payload)
+        with patch.object(main, 'VISION_MODELS', ['qwen/qwen3.8-27b']), \
+             patch.object(main, 'TEXT_MODELS', ['openai/gpt-oss-120b']), \
+             patch.object(main, '_vision_key_cooldowns', {}), \
+             patch.object(main, '_groq_key_index', 0), \
+             patch.object(main, '_groq_disabled_until', 0.0), \
+             patch.object(main, 'get_groq_client', return_value=client), \
+             patch.object(main, '_groq_clients', [client]), \
+             patch.object(main, 'try_independent_code_review', text_reviewer), \
+             patch.object(main, 'try_groq', text_generator):
+            res = await main.solve_vision(main.VisionContent(
+                image=encoded, text=ctx.problem_text, url=ctx.page_url, coding_context=ctx, verify_answer=True,
+            ))
+        self.assertTrue(res['code_reviewed'])
+        self.assertIn('heapq.nlargest', json.loads(res['results'])[0]['code'])
+        self.assertEqual(text_reviewer.await_count, 2)
+        text_generator.assert_awaited_once()
+
+        # If text reviewer also fails while vision reviewer is rate-limited, preserve HTTP 429 instead of 422/502.
+        with patch.object(main, 'VISION_MODELS', ['qwen/qwen3.8-27b']), \
+             patch.object(main, '_vision_key_cooldowns', {}), \
+             patch.object(main, '_groq_key_index', 0), \
+             patch.object(main, 'get_groq_client', return_value=client), \
+             patch.object(main, '_groq_clients', [client]), \
+             patch.object(main, 'try_independent_code_review', AsyncMock(side_effect=RuntimeError('text reviewer down'))):
+            calls = 0
+            with self.assertRaises(main.HTTPException) as caught:
+                await main.solve_vision(main.VisionContent(
+                    image=encoded, text=ctx.problem_text, url=ctx.page_url, coding_context=ctx, verify_answer=True,
+                ))
+        self.assertEqual(caught.exception.status_code, 429)
+        self.assertEqual(caught.exception.detail['code'], 'vision_rate_limited')
 
 
 if __name__ == '__main__': unittest.main()

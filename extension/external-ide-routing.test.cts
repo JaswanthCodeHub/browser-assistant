@@ -108,3 +108,35 @@ test('pasteEditorCode validates sender/input, routes across frames, and falls ba
     assert.equal(ideRes.file, 'app.js');
     assert.deepEqual(activated, [[3, true]]);
 });
+
+test('codingEditor inspectAny scans allFrames when top frame has a cross-origin editor iframe', async () => {
+    let listener;
+    const frames = [];
+    const chrome = {
+        runtime: {id: 'assistant', onInstalled: {addListener() {}}, onMessage: {addListener(fn) { listener = fn; }}},
+        alarms: {create() {}, onAlarm: {addListener() {}}},
+        scripting: {
+            executeScript: async input => {
+                frames.push(input);
+                return [
+                    {result: {ok: false, error: 'Select one visible solution editor.'}},
+                    {result: {ok: true, value: 'class Solution {}', language: 'cpp', kind: 'monaco', complete: true}},
+                ];
+            },
+        },
+    };
+    const ctx = vm.createContext({
+        chrome, URL, TextEncoder, importScripts() {},
+        browserAssistantInspectEditor() {}, browserAssistantPasteEditor() {},
+    });
+    vm.runInContext(fs.readFileSync(`${__dirname}/background.js`, 'utf8'), ctx);
+    const res = await new Promise(resolve => listener(
+        {action: 'codingEditor', operation: 'inspectAny'},
+        {id: 'assistant', url, frameId: 0, tab: {id: 9, windowId: 5, url}},
+        resolve,
+    ));
+    assert.equal(res.ok, true);
+    assert.equal(res.kind, 'monaco');
+    assert.equal(res.language, 'cpp');
+    assert.equal(frames[0].target.allFrames, true);
+});

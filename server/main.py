@@ -256,7 +256,7 @@ def _verify_main_mcp_oauth_token(token: str):
     return verify_oauth_access_token(token, get_agentic_orchestrator().store)
 
 
-app = FastAPI(title="Browser Assistant API", version="3.0.20", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="3.0.21", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,
@@ -1004,24 +1004,20 @@ def _project_file_language(filename: str, fallback: str) -> str | None:
 def _multiple_files_prompt(language: str) -> str:
     language_name = LANGUAGE_NAMES[language]
     backend_notes = (
-        '\nFor Node.js/Express/SQLite/Mongoose/MVC tasks: use CommonJS (require/module.exports) unless `package.json` '
-        'sets `"type":"module"`; match export style to existing route imports (e.g. `module.exports = app;`, '
-        '`module.exports = router;`, `module.exports = authorizeRoles` or `authenticateToken`, or named `{ handler }` '
-        'controller objects); output workspace-root paths directly (`server.js`, `models/...`, `controllers/...`, '
-        '`middlewares/...`, `routes/...`) and NEVER prepend an extra `app/` folder unless `app/` exists in '
-        '`project_files`/`workspace_files`; when `server.js` mounts a sub-router at `/users`, `/movies`, or `/books`, '
-        'keep route paths inside `routes/*` relative (`/register`, `/login`, `/protected`, `/:movieId`) so prefixes '
-        'do not double (`/users/users/...`); in `authorizeRoles(...roles)` accept both array and rest arguments via '
-        '`roles.flat()`; for SQLite use `bcrypt` + `sqlite` ({ open }) + `sqlite3` + `path.join(__dirname, ...)` with '
-        'parameterized queries and camelCase JSON keys; for MongoDB/Mongoose use `bcryptjs` + `mongoose` + `dotenv` '
-        'with `process.env.MONGODB_URL` + explicit `dbName` (`mongoose.connection.readyState === 0` and '
-        '`require.main === module` guards when editing `server.js`; match Mongoose 5 vs 7 options to `package.json`), '
-        'check whether `:id`/`:movieId` lookups target MongoDB `_id` (`findById`/`findByIdAndUpdate(..., { new: true })`/'
-        '`findByIdAndDelete`), custom domain keys (`bookId`/`movieId` via `findOne`/`findOneAndUpdate`), or `$or` '
-        'fallback when valid ObjectId, support both `filter=field:value&sort=price,-releaseYear` and '
-        '`minPrice`/`maxPrice`/`sortBy`/`order` with `Number(...)` and `$regex`/`$options:"i"`, attach `req.user` in JWT '
-        'middleware (`TokenExpiredError` vs `Invalid Token`), preserve exact trailing slashes, HTTP status codes '
-        '(200/201/400/401/403/404), response JSON/text/`console.log` strings; and omit pre-provided unmodified files.'
+        '\nNode/Express/SQLite/Mongoose/MVC rules: use CommonJS (require/module.exports) unless package.json has '
+        '"type":"module"; match route imports (`module.exports = app|router|fn` or `{ handlers }`); keep root paths '
+        '(no `app/` prefix unless `app/` exists in workspace); keep `routes/*` relative to pre-filled `server.js` mount '
+        'prefixes; `authorizeRoles(...r)` accepts `r.flat()`; SQLite uses `bcrypt`+`sqlite`({open})+`sqlite3`+'
+        '`path.join(__dirname,...)`, `?` params, `COALESCE(...,0)`/`||0`, whitelisted `ORDER BY`, and exact clause order '
+        '`WHERE ... GROUP BY ... HAVING ... ORDER BY ... LIMIT ? OFFSET ?`; `Transform` streams buffer incomplete trailing '
+        'tokens at the last whitespace (`/\\s/`) BEFORE regex replacement (never slice replaced text by raw lengths) and '
+        'flush leftover in `_flush`; MongoDB uses `bcryptjs`+`mongoose`+`dotenv` (`MONGODB_URL`+`dbName`, unless `db.js` '
+        'uses `mongodb-memory-server`), `readyState === 0` and `require.main === module` guards when editing `server.js`, '
+        'Mongoose 5 vs 7 options, `_id` (`findByIdAndUpdate(..., { new: true })`) or numeric `gameId`/`bookId`/`movieId` '
+        '(`findOneAndUpdate`), `aggregate` (`$match`->`$unwind`->`$lookup`+`$arrayElemAt`->`$group`->`$match`->`$project`->`$sort`), '
+        '`$elemMatch`, `countDocuments()` pagination, projected `.populate()`, `429` token-bucket, `res.json.bind(res)` '
+        'TTL cache, and `httpOnly`/`sameSite` cookies; omit pre-provided unmodified files (`db.js`, `server.js`, '
+        '`package.json`, `Readme.md`, `app.http`, `.txt`).'
         if language == 'javascript' else ''
     )
     return f'''You are solving a multi-file {language_name} software project.
@@ -1200,11 +1196,13 @@ Return ONLY one JSON array item with this structure (no Markdown):
             "`sqlite` ({ open }) + `sqlite3` + `path.join(__dirname, ...)` (`db.all`/`db.get`/`db.run`, camelCase JSON keys, "
             "`SELECT DISTINCT` joins and `|| 0` null aggregate defaults, ALWAYS verify/hash user passwords with `await bcrypt.compare` "
             "and `await bcrypt.hash` on `/register`, `/login`, `/change-password`, and `Covid-19 India Portal` rather than plain-text "
-            "`===`, attach `request.<field>` in auth middleware, and apply `authenticateToken` only to protected routes rather than "
-            "above `/login`); for fs/streams use utf8/toString(), `fs.stat` (`isDirectory()`/`isFile()`), word-boundary regex "
-            "(`\\bWord\\b`) when counting whole words, and stream.Transform (_transform/_flush) with pipeline/error handlers; "
-            "and preserve exact trailing slashes, HTTP status codes, JSON keys, and plain-text/console.log/error strings instead of "
-            "adding stdin wrappers."
+            "`===`, attach `request.<field>` in auth middleware, apply `authenticateToken` only to protected routes rather than "
+            "above `/login`, and ALWAYS place SQL clauses in order `WHERE ... GROUP BY ... HAVING ... ORDER BY ... LIMIT ? OFFSET ?`); "
+            "for fs/streams use utf8/toString(), `fs.stat` (`isDirectory()`/`isFile()`), word-boundary regex "
+            "(`\\bWord\\b`) when counting whole words, and stream.Transform (_transform/_flush) that buffers trailing "
+            "incomplete tokens at the last whitespace BEFORE regex replacement rather than slicing replaced text with raw "
+            "lengths; and preserve exact trailing slashes, HTTP status codes, JSON keys, and plain-text/console.log/error "
+            "strings instead of adding stdin wrappers."
         )
 
     if practice_type == "mcq":
@@ -1615,6 +1613,8 @@ constraints, time/memory limits, every supplied sample input/output, required an
 libraries/APIs, imports, function/class/method names and signatures, parameter order/names/types,
 return types, required data structures, function-only versus full-program versus query format,
 algorithm correctness, output ordering/format, identifiers/references, type compatibility,
+SQL clause ordering (WHERE before GROUP BY before HAVING before ORDER BY before LIMIT), Node Transform
+stream chunk-boundary slicing (never slice length-changed output using raw input lengths),
 initialization, conversions, indexing, null handling, overflow, division-by-zero, recursion depth,
 runtime failure risks, termination, relevant edge cases, complexity, executable/submittable
 completeness, and language/platform syntax.
@@ -1636,6 +1636,22 @@ Set verdict to pass only when the algorithm and code satisfy all requirements th
 
 class CodeReviewUnconfirmed(ValueError):
     """A generated program could not satisfy the independent checks."""
+
+    def __init__(self, message: str, *, latest_results: str | None = None):
+        super().__init__(message)
+        self.latest_results = latest_results
+
+
+def _is_screenshot_viewport_issue(issues: list[str]) -> bool:
+    """True when every reviewer issue is about viewport cropping/scrolling, not a code conflict."""
+    if not issues:
+        return False
+    viewport = re.compile(
+        r'\b(?:off[- ]?screen|scrolled|cropped|cut off|truncated in (?:the )?screenshot|not (?:fully )?visible in (?:the )?screenshot)\b',
+        re.I,
+    )
+    conflict = re.compile(r'\b(?:conflict|contradict|disagree|mismatch)\b', re.I)
+    return all(viewport.search(issue) and not conflict.search(issue) for issue in issues)
 
 
 async def review_and_correct_code(
@@ -1737,7 +1753,10 @@ async def review_and_correct_code(
                     validate_starter_interface(item['code'], starter_code, language)
             return results_json
         if review_attempt == 2:
-            raise CodeReviewUnconfirmed(f"Code still failed independent review: {issues}")
+            raise CodeReviewUnconfirmed(
+                f"Code still failed independent review: {issues}",
+                latest_results=results_json,
+            )
 
         repair_messages = [
             *original_messages,
@@ -1750,7 +1769,10 @@ async def review_and_correct_code(
                     f"{LANGUAGE_NAMES[language]} ({language}). Preserve the supplied class/function "
                     "interface exactly, including case and parameter order; add no main() or stdin wrapper "
                     "when the portal supplies the driver. Return the complete solution in the required JSON-array format only."
-                    + (build_system_prompt('code', language, coding_context=coding_context) if language == 'web' or is_project_files else '')
+                    + ('\nOUTPUT FORMAT: [{"type":"code","title":"Solution","language":"web","files":{"html":"complete HTML","css":"complete CSS","javascript":"complete browser JavaScript"},"approach":"brief description","time_complexity":"N/A","space_complexity":"N/A"}]'
+                       if language == 'web' else
+                       f'\nOUTPUT FORMAT: [{{"type":"code","title":"Solution","language":"{language}","files":{{"relative/path":"complete file source"}},"approach":"brief description","time_complexity":"N/A","space_complexity":"N/A"}}]'
+                       if is_project_files else '')
                     + starter_interface_instructions(starter_code, language)
                     + '\nReturn a solution, not another review verdict. '
                     + ('' if language == 'web' or is_project_files else build_system_prompt('code', language).split('OUTPUT FORMAT:')[-1])
@@ -2101,19 +2123,23 @@ async def solve_vision(content: VisionContent):
 
 
 def vision_retry_after(error, error_text):
-    """Read the provider cooldown, including Groq's fractional wait hint."""
-    headers = getattr(getattr(error, 'response', None), 'headers', {})
+    """Read the provider cooldown, including Groq's fractional and compound wait hints."""
+    headers = getattr(getattr(error, 'response', None), 'headers', {}) or {}
+    raw_retry_after = headers.get('retry-after')
+    if raw_retry_after is None:
+        raw_retry_after = headers.get('Retry-After', '')
     try:
-        seconds = float(headers.get('retry-after', ''))
+        seconds = float(raw_retry_after)
     except (TypeError, ValueError):
         seconds = 0
     if not math.isfinite(seconds) or seconds < 0:
         seconds = 0
-    hint = re.search(r'\btry again in (\d+(?:\.\d+)?)\s*(ms|seconds?|s|minutes?|m|hours?|h)\b', error_text, re.I)
+    hint = re.search(r'\btry again in ((?:\d+(?:\.\d+)?\s*(?:ms|hours?|minutes?|seconds?|h|m|s)(?![a-z])\s*)+)', error_text, re.I)
     if hint:
-        amount, unit = hint.groups()
-        multiplier = 0.001 if unit.lower() == 'ms' else {'s': 1, 'm': 60, 'h': 3600}[unit[0].lower()]
-        hinted_seconds = float(amount) * multiplier
+        hinted_seconds = 0.0
+        for amount, unit in re.findall(r'(\d+(?:\.\d+)?)\s*(ms|hours?|minutes?|seconds?|h|m|s)(?![a-z])', hint.group(1), re.I):
+            multiplier = 0.001 if unit.lower() == 'ms' else {'s': 1, 'm': 60, 'h': 3600}[unit[0].lower()]
+            hinted_seconds += float(amount) * multiplier
         if math.isfinite(hinted_seconds):
             seconds = max(seconds, hinted_seconds)
     return seconds or 10
@@ -2149,6 +2175,9 @@ def vision_failure_detail(errors, *, unconfirmed, sentence=False, comparison=Non
     elif re.search(r'malformed|invalid|does not match|did not match|did not use every original|did not include every|did not provide every|empty/unparseable|no usable result|answer format repair', text):
         reason, action = 'invalid_response', 'retry_scan'
         message = 'The vision provider returned an incomplete or invalid answer format. Please retry the scan; no unverified answer was returned.'
+    elif re.search(r'\brate[-_ ]limit(?:ed|ing)?\b|\bhttp\s+429\b|\bstatus(?:\s+code)?\s+429\b', text):
+        reason, action = 'rate_limited', 'retry_after_cooldown'
+        message = 'The vision provider is temporarily rate-limited. Wait briefly and scan again; no unverified answer was returned.'
     if writing and unconfirmed and reason == 'unconfirmed':
         reason, action = 'writing_review', 'review_writing'
         message = 'The written response could not be confirmed against the writing requirements. Review its required points, style and grammar before retrying.'
@@ -2215,7 +2244,7 @@ async def _solve_vision(content: VisionContent):
         else (4096 if is_code_scan else VISION_MAX_TOKENS)
     )
 
-    async def complete_vision(messages, vision_model, *, verification=False):
+    async def complete_vision(messages, vision_model, *, verification=False, max_tokens: int | None = None):
         options = (
             {"response_format": {"type": "json_object"}}
             if verification and vision_model == "qwen/qwen3.8-27b" else {}
@@ -2227,7 +2256,11 @@ async def _solve_vision(content: VisionContent):
         image_sizes = iter((1280, 1024))
         messages = copy.deepcopy(messages)
         output_retry_used = False
-        output_budget = max(4096, vision_token_limit) if len(image_blocks) > 3 else vision_token_limit
+        output_budget = (
+            max_tokens
+            if max_tokens is not None
+            else (max(4096, vision_token_limit) if len(image_blocks) > 3 else vision_token_limit)
+        )
         for attempt in range(attempts):
             now = loop.time()
             key = next((index for index in key_order if reset_at(index) <= now), None)
@@ -2413,6 +2446,11 @@ async def _solve_vision(content: VisionContent):
                         text_messages.append(message)
                 return text_messages
 
+            has_complete_text_context = bool(
+                content.coding_context is not None
+                and content.coding_context.extraction_complete
+                and content.coding_context.problem_text.strip()
+            )
             has_text_context = bool(
                 (content.coding_context is not None and content.coding_context.problem_text.strip())
                 or len(content.text.strip()) >= 20
@@ -2424,14 +2462,53 @@ async def _solve_vision(content: VisionContent):
             async def vision_reviewer(prompt_messages):
                 if content.verify_answer and solution_images:
                     last_error = None
+                    review_max_tokens = min(vision_token_limit, VISION_MAX_TOKENS)
                     for use_json_mode in (True, False):
                         try:
-                            raw = await complete_vision(prompt_messages, vision_model, verification=use_json_mode)
-                            parse_code_review(raw)
+                            raw = await complete_vision(
+                                prompt_messages,
+                                vision_model,
+                                verification=use_json_mode,
+                                max_tokens=review_max_tokens,
+                            )
+                            parsed_review = parse_code_review(raw)
+                            if (
+                                has_text_context
+                                and parsed_review['verdict'] == 'fail'
+                                and _is_screenshot_viewport_issue(parsed_review['issues'])
+                            ):
+                                logger.warning(
+                                    "Vision reviewer reported viewport cropping (%s); checking complete extracted text instead.",
+                                    parsed_review['issues'],
+                                )
+                                try:
+                                    return await try_independent_code_review(strip_images(prompt_messages))
+                                except (VisionRateLimitError, HTTPException):
+                                    raise
+                                except Exception as text_review_exc:
+                                    logger.warning(
+                                        "Independent text code review unavailable after viewport rejection (%s).",
+                                        text_review_exc,
+                                    )
                             return raw
                         except HTTPException:
                             raise
-                        except VisionRateLimitError:
+                        except VisionRateLimitError as rl_exc:
+                            if has_complete_text_context:
+                                logger.warning(
+                                    "Vision code reviewer rate-limited on %s; falling back to independent text code review.",
+                                    vision_model,
+                                )
+                                try:
+                                    return await try_independent_code_review(strip_images(prompt_messages))
+                                except (VisionRateLimitError, HTTPException):
+                                    raise
+                                except Exception as text_review_exc:
+                                    logger.warning(
+                                        "Independent text code review failed while vision reviewer was rate-limited (%s).",
+                                        text_review_exc,
+                                    )
+                                    raise rl_exc from text_review_exc
                             raise
                         except Exception as exc:
                             last_error = exc
@@ -2468,22 +2545,46 @@ async def _solve_vision(content: VisionContent):
                 if content.verify_answer and has_code:
                     if has_mcq or content.practice_type in {'mcq', 'math', 'aptitude'}:
                         raise VisionUnconfirmedError('The screenshot did not produce a consistent answer type.')
+                    async def repair_generator(prompt_messages):
+                        try:
+                            return await vision_generator(prompt_messages)
+                        except VisionRateLimitError as rl_exc:
+                            if not has_complete_text_context:
+                                raise
+                            logger.warning(
+                                "Vision repair generator rate-limited on %s; repairing with text models using complete extracted context.",
+                                vision_model,
+                            )
+                            text_messages = strip_images(prompt_messages)
+                            for model_id in TEXT_MODELS:
+                                if time.monotonic() < _groq_disabled_until:
+                                    break
+                                try:
+                                    return await try_groq(text_messages, model=model_id, temperature=0.0)
+                                except Exception as text_exc:
+                                    logger.warning("Text repair model %s failed (%s).", model_id, text_exc)
+                            raise rl_exc
+
                     try:
                         cleaned = await review_and_correct_code(
-                            vision_generator, solution_messages, cleaned, language,
+                            repair_generator, solution_messages, cleaned, language,
                             reviewer=vision_reviewer, review_images=solution_images,
                             starter_code=content.starter_code, coding_context=content.coding_context,
                         )
                     except ValueError as exc:
                         if has_text_context and solution_images:
                             logger.warning("Vision review did not confirm code (%s); verifying against complete extracted text.", exc)
+                            latest_results = exc.latest_results if isinstance(exc, CodeReviewUnconfirmed) and exc.latest_results else cleaned
+
                             try:
                                 cleaned = await review_and_correct_code(
-                                    vision_generator, solution_messages, cleaned, language,
+                                    repair_generator, solution_messages, latest_results, language,
                                     reviewer=lambda msgs: try_independent_code_review(strip_images(msgs)),
                                     review_images=None,
                                     starter_code=content.starter_code, coding_context=content.coding_context,
                                 )
+                            except (VisionRateLimitError, HTTPException):
+                                raise
                             except Exception as fallback_exc:
                                 detail_exc = exc if 'No independent code-review provider succeeded' in str(fallback_exc) else fallback_exc
                                 raise VisionUnconfirmedError(f'The code could not be confirmed against the screenshot: {detail_exc}') from fallback_exc

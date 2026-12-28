@@ -118,3 +118,8 @@ test('privacy rejections surface the active policy reason and are not retried',(
     assert.match(error.message,/Privacy policy blocked this request\. Local-only mode requires a local provider\./);
     assert.equal(helper.temporary(error),false);
 });
+test('appending provider errors avoids double period punctuation',()=>{
+    const helper=setup();
+    const error=helper.failure({status:422,data:{detail:{message:'No answer was confirmed.',errors:['model: detail']}}});
+    assert.equal(error.message,'HTTP 422: No answer was confirmed: model: detail');
+});

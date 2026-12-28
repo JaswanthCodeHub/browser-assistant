@@ -172,3 +172,22 @@ class VisionRecoveryTests(unittest.IsolatedAsyncioTestCase):
         detail = main.vision_failure_detail(['error gsk_fake'], unconfirmed=False)
         self.assertNotIn('gsk_', str(detail))
         self.assertEqual(detail['reason'], 'provider_failed')
+
+    def test_retry_after_parses_dict_headers_ms_and_compound_durations(self):
+        class DictHeaderError(Exception):
+            response = type('Resp', (), {'headers': {'Retry-After': '7'}})()
+
+        self.assertEqual(main.vision_retry_after(DictHeaderError(), ''), 7.0)
+        self.assertAlmostEqual(main.vision_retry_after(Exception(), 'Please try again in 450ms.'), 0.45)
+        self.assertAlmostEqual(main.vision_retry_after(Exception(), 'Please try again in 3.968571428s.'), 3.968571428)
+        self.assertAlmostEqual(main.vision_retry_after(Exception(), 'Please try again in 1m12.5s.'), 72.5)
+        self.assertAlmostEqual(main.vision_retry_after(Exception(), 'Please try again in 1h 2m 3s.'), 3723.0)
+
+    def test_rate_limited_string_in_failure_detail_is_not_mislabeled_unconfirmed(self):
+        detail = main.vision_failure_detail(
+            ['qwen/qwen3.8-27b: The code could not be confirmed against the screenshot: The vision provider is rate-limited.'],
+            unconfirmed=True,
+        )
+        self.assertEqual(detail['reason'], 'rate_limited')
+        self.assertEqual(detail['action'], 'retry_after_cooldown')
+        self.assertIn('rate-limited', detail['message'].lower())

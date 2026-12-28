@@ -209,3 +209,78 @@ test('manual Vision preserves useful failure reasons and only displays independe
         }
     } finally {await browser.close();}
 });
+
+test('manual Vision auto-retries short 429 vision_rate_limited cooldowns and stops on long cooldowns', {timeout: 30_000}, async () => {
+    const browser = await chromium.launch({
+        executablePath: process.env.ASSISTANT_TEST_CHROME || (fs.existsSync('C:/Program Files/Google/Chrome/Application/chrome.exe')
+            ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : undefined),
+        headless: true,
+    });
+    try {
+        for (const retrySeconds of [0.2, 61]) {
+            const page = await browser.newPage();
+            try {
+                await page.route('**/*', route => route.fulfill({contentType: 'text/html; charset=utf-8', body: `<!doctype html><html><body><main>
+                    <div id="exam-question-wrapper-id"><p>How many equal regions are shown?</p></div>
+                    <fieldset><label><input type="radio" name="answer" value="four">4</label>
+                    <label><input type="radio" name="answer" value="five">5</label></fieldset></main></body></html>`}));
+                await page.goto('https://learning.ccbp.in/primitive-coding/practice/synthetic/vision-rate-limit');
+                await page.addScriptTag({path: path.join(root, 'extension/automation-policy.js')});
+                await page.addScriptTag({path: path.join(root, 'extension/answer-requests.js')});
+                await page.evaluate(retrySeconds => {
+                    globalThis.chrome = {runtime: {id: 'mock-vision-rate-limit-test'}};
+                    globalThis.automationPolicy = window.BrowserAssistantAutomationPolicy;
+                    globalThis.qa = {retrySeconds, calls: 0, displayed: [], errors: [], statuses: []};
+                    globalThis.getAutomationContext = () => ({mode: 'FULL', authorizationVerified: true,
+                        target: {id: 'ccbp-learning-practice', authorized: true, capabilities: {detect: true, read: true}},
+                        page: {authorized: true}});
+                    globalThis.getAutomationAdapter = () => automationPolicy.getAdapter('semantic-mcq');
+                    window.BrowserAssistantQuestionVisuals = {nodes: () => []};
+                    globalThis.root = document.createElement('div'); root.id = 'assistant-root'; document.body.append(root);
+                    globalThis.journalCountdownBadge = null;
+                    globalThis.panelToken = 'synthetic-vision-rate-limit';
+                    globalThis.selectedMode = 'mcq';
+                    globalThis.isScanning = false; globalThis.isCollapsed = false;
+                    globalThis.render = () => {};
+                    globalThis.setLoading = message => qa.statuses.push(message);
+                    globalThis.updateScanControls = () => {};
+                    globalThis.displayResults = results => qa.displayed.push(results);
+                    globalThis.showError = message => qa.errors.push(message);
+                    globalThis.safeSendMessage = async () => ({dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP1sAAAAASUVORK5CYII='});
+                    globalThis.apiRequest = async () => {
+                        qa.calls++;
+                        if (qa.calls === 1) {
+                            return {ok: false, status: 429, data: {detail: {
+                                code: 'vision_rate_limited',
+                                message: `Vision is temporarily rate-limited. Try again in ${Math.ceil(qa.retrySeconds)} seconds.`,
+                                retry_after_seconds: qa.retrySeconds,
+                            }}};
+                        }
+                        return {ok: true, data: {answer_verified: true, answer_agreement: true,
+                            results: JSON.stringify([{type: 'mcq', answer: 'Option A: 4'}]), provider: 'mock [cross-checked]'}};
+                    };
+                }, retrySeconds);
+                await page.addScriptTag({content: [
+                    section('    function normalizeAutomationText(', '    const AUTO_RESUME_KEY'),
+                    section('    function answerIndexesFromResult(', '    function updateAutomationUI('),
+                    section('    function mcqTextWithFullSnippets(', '    async function readMcqSnippetSnapshot('),
+                    section('    async function visionScan(', '    // ── Page text scan'),
+                ].join('\n')});
+                const result = await page.evaluate(async () => {
+                    await visionScan();
+                    return {calls: qa.calls, displayed: qa.displayed, errors: qa.errors, statuses: qa.statuses};
+                });
+                if (retrySeconds <= 60) {
+                    assert.equal(result.calls, 2);
+                    assert.equal(result.displayed.length, 1);
+                    assert.deepEqual(result.errors, []);
+                    assert.ok(result.statuses.some(s => /retrying in/i.test(s)));
+                } else {
+                    assert.equal(result.calls, 1);
+                    assert.equal(result.displayed.length, 0);
+                    assert.match(result.errors[0], /HTTP 429:.*Try again in 61 seconds/);
+                }
+            } finally {await page.close();}
+        }
+    } finally {await browser.close();}
+});

@@ -286,12 +286,12 @@ function mountJournalCountdown(signal: AbortSignal) {
     let isHistoryOpen = false;
     let lastFocusedEditor: HTMLElement | null = null;
     const richEditorSelector = '.monaco-editor,.ace_editor,.CodeMirror,.cm-editor';
-    const plainEditorSelector = 'textarea,[contenteditable="true"]';
+    const plainEditorSelector = 'textarea[data-code-editor],textarea[name="code"],textarea[id="code"],textarea[name="source"],textarea[aria-label*="code" i],[contenteditable="true"][role="textbox"]';
     const trackFocusedEditor = (event: Event) => {
-        const raw = event.target;
+        const raw = (typeof event.composedPath === 'function' ? event.composedPath()[0] : null) || event.target;
         if (!(raw instanceof Element) || raw.closest('#assistant-root,#assistant-journal,#assistant-agentic-root,#assistant-automation-notice')) return;
         const editor = raw.closest(richEditorSelector) || raw.closest(plainEditorSelector);
-        if (editor instanceof HTMLElement && !editor.closest('#codingQuestionInfoContainer,#mark-down,[data-testid="markdown-codeblock"],.problem-statement,.problem-description')) {
+        if (editor instanceof HTMLElement && !editor.closest('#mark-down,[data-testid="markdown-codeblock"],[data-track-load="description_content"],#qd-content,.problem-statement,.problem-description,[class*="CodingQuestionTabs" i]')) {
             lastFocusedEditor = editor;
         }
     };
@@ -2519,7 +2519,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             await assertVisionQuestionCurrent(context);
             setLoading("Analyzing and cross-checking…");
 
-            const res = await apiRequest('/solve-vision', 'POST', {
+            const visionPayload = {
                 image: images[0], images: images.slice(1), text: context.text,
                 url: context.url,
                 practice_type: context.codingContext ? 'code' : context.question ? 'mcq' : practiceType,
@@ -2528,7 +2528,34 @@ function mountJournalCountdown(signal: AbortSignal) {
                 verify_answer: true,
                 require_answer_agreement: context.question?.selectionType === 'single' || context.question?.selectionType === 'multiple' || context.question?.type === 'short-answer',
                 allow_overview: !context.question && practiceType === 'auto' && !requestedLanguage,
-            });
+            };
+            let res;
+            const maxVisionAttempts = 3;
+            for (let attempt = 1; attempt <= maxVisionAttempts; attempt++) {
+                res = await apiRequest('/solve-vision', 'POST', visionPayload);
+                if (res.ok) break;
+                const detail = res.data?.detail;
+                const retrySeconds = Number(detail?.retry_after_seconds);
+                const canRetryRateLimit = res.status === 429
+                    && detail?.code === 'vision_rate_limited'
+                    && Number.isFinite(retrySeconds) && retrySeconds > 0 && retrySeconds <= 60;
+                if (!canRetryRateLimit || attempt === maxVisionAttempts) break;
+                let remainingMs = Math.ceil(retrySeconds * 1000);
+                while (remainingMs > 0) {
+                    if (context.codingContext && context.scanRevision !== codingScanRevision) {
+                        throw new Error('A newer scan replaced this request. Scan again.');
+                    }
+                    if (context.url !== location.href) {
+                        throw new Error('Page changed while scanning. Please scan the current question again.');
+                    }
+                    setLoading(`Vision rate-limited — retrying in ${Math.ceil(remainingMs / 1000)}s (attempt ${attempt + 1}/${maxVisionAttempts})…`);
+                    const chunk = Math.min(250, remainingMs);
+                    await new Promise(resolve => setTimeout(resolve, chunk));
+                    remainingMs -= chunk;
+                }
+                await assertVisionQuestionCurrent(context);
+                setLoading("Analyzing and cross-checking…");
+            }
 
             if (!res.ok) throw window.BrowserAssistantAnswerRequests.failure(res, 'Vision server error');
 
@@ -3359,8 +3386,8 @@ function mountJournalCountdown(signal: AbortSignal) {
             const reason = result?.error || 'Could not paste into editor.';
             const shortLabel = /not found/i.test(reason) ? 'File missing'
                 : /read-only/i.test(reason) ? 'Read-only'
-                : /Open the IDE|IDE/i.test(reason) ? 'Open IDE'
-                : /Click inside/i.test(reason) ? 'Click editor'
+                : /No active code editor|Open the IDE|CCBP IDE/i.test(reason) ? 'Open IDE'
+                : /Click inside|could not be focused/i.test(reason) ? 'Click editor'
                 : 'Paste failed';
             setButtonState(shortLabel, 'error', reason);
             setTimeout(() => {

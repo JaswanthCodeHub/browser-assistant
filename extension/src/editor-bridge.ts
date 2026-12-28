@@ -431,27 +431,132 @@ async function browserAssistantOrderingDrag(prompt: string, optionTexts: string[
 // This adapter is deliberately read-only and never traverses cross-origin frames.
 function browserAssistantInspectEditor(selector: string) {
     try {
+        const excluded = '#assistant-root,#assistant-journal,#assistant-agentic-root,#assistant-automation-notice';
+        const strictSnippet = '#mark-down,[data-testid="markdown-codeblock"],[data-track-load="description_content"],#qd-content,.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="problemStatement" i],[class*="CodingQuestionTabs" i]';
+        const queryAllDeep = (root: Document | ShadowRoot, sel: string): Element[] => {
+            const direct = [...(root.querySelectorAll?.(sel) || [])];
+            const all = root.querySelectorAll?.('*');
+            if (!all?.length) return direct;
+            const seen = new Set(direct);
+            const queue: ShadowRoot[] = [];
+            for (const el of all) if ((el as any).shadowRoot) queue.push((el as any).shadowRoot);
+            while (queue.length) {
+                const shadow = queue.shift()!;
+                for (const match of shadow.querySelectorAll?.(sel) || []) {
+                    if (!seen.has(match)) { seen.add(match); direct.push(match); }
+                }
+                for (const el of shadow.querySelectorAll?.('*') || []) {
+                    if ((el as any).shadowRoot) queue.push((el as any).shadowRoot);
+                }
+            }
+            return direct;
+        };
+        const isVisible = (node: Element, rootDoc: Document) => node.getClientRects().length > 0
+            && !node.closest?.(excluded)
+            && rootDoc.defaultView?.getComputedStyle?.(node)?.visibility !== 'hidden';
+        const isReadOnlyNode = (node: Element) => Boolean(node.matches?.('[readonly],[disabled],[aria-readonly="true"],.ace_read-only,.cm-readonly'))
+            || Boolean(node.querySelector?.('textarea[readonly],textarea[disabled],[contenteditable="false"][role="textbox"]'));
+        const hasRunSubmitNear = (node: Element, boundary: Element | null, rootDoc: Document) => {
+            for (let scope: Element | null = node.parentElement || (node.getRootNode?.() as any)?.host || null; scope && scope !== boundary && scope !== rootDoc.body; scope = scope.parentElement || (scope.getRootNode?.() as any)?.host || null) {
+                if ([...scope.querySelectorAll('button,[role="button"]')].some(btn => isVisible(btn, rootDoc)
+                    && /^(?:run|submit)(?: code| solution)?$/i.test((btn.textContent || '').trim()))) return true;
+            }
+            return false;
+        };
+        const isSnippet = (node: Element, rootDoc: Document) => {
+            if (node.closest?.(strictSnippet)) return true;
+            for (let cursor: Element | null = node.parentElement || (node.getRootNode?.() as any)?.host || null; cursor; cursor = cursor.parentElement || (cursor.getRootNode?.() as any)?.host || null) {
+                if (cursor.matches?.(strictSnippet)) return true;
+                const cls = cursor.getAttribute?.('class') || '';
+                if (/(?:problemDescription|questionDescription|problemStatement|CodingQuestionTabs)/i.test(cls)) return true;
+            }
+            const info = node.closest?.('#codingQuestionInfoContainer');
+            return Boolean(info && !hasRunSubmitNear(node, info, rootDoc));
+        };
+        const findReactEditor = (startNode: Element | null, matcher: (candidate: any) => boolean) => {
+            const seen = new Set<any>();
+            const checkValue = (value: any, depth: number): any => {
+                if (!value || depth > 3 || seen.has(value)) return null;
+                if (typeof value === 'object' || typeof value === 'function') {
+                    seen.add(value);
+                    if (matcher(value)) return value;
+                    if ('current' in value && value.current) {
+                        const hit = checkValue(value.current, depth + 1);
+                        if (hit) return hit;
+                    }
+                    if ('editor' in value && value.editor && value.editor !== value) {
+                        const hit = checkValue(value.editor, depth + 1);
+                        if (hit) return hit;
+                    }
+                    if ('view' in value && value.view && value.view !== value) {
+                        const hit = checkValue(value.view, depth + 1);
+                        if (hit) return hit;
+                    }
+                    if ('editorView' in value && value.editorView && value.editorView !== value) {
+                        const hit = checkValue(value.editorView, depth + 1);
+                        if (hit) return hit;
+                    }
+                    if ('ref' in value && value.ref && value.ref !== value) {
+                        const hit = checkValue(value.ref, depth + 1);
+                        if (hit) return hit;
+                    }
+                }
+                return null;
+            };
+            try {
+                for (let cursor: Element | null = startNode, steps = 0; cursor && steps < 12; cursor = cursor.parentElement, steps++) {
+                    const keys = Object.keys(cursor).filter(k => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$') || k.startsWith('__reactProps$'));
+                    for (const key of keys) {
+                        const root = (cursor as any)[key];
+                        const propsHit = checkValue(root?.memoizedProps || root, 0);
+                        if (propsHit) return propsHit;
+                        let fiber = root;
+                        for (let f = 0; fiber && f < 16; f++, fiber = fiber.return) {
+                            const hit = checkValue(fiber.stateNode, 0) || checkValue(fiber.memoizedProps, 0) || checkValue(fiber.ref, 0);
+                            if (hit) return hit;
+                            let hook = fiber.memoizedState;
+                            for (let h = 0; hook && h < 12; h++, hook = hook.next) {
+                                const hookHit = checkValue(hook.memoizedState, 0);
+                                if (hookHit) return hookHit;
+                            }
+                        }
+                    }
+                }
+            } catch { /* Optional React internals fallback. */ }
+            return null;
+        };
+
         let hostDoc: Document = document;
         let hostWin: any = window;
-        let nodes = [...document.querySelectorAll(selector)].filter(node => node.getClientRects().length > 0
-            && !node.closest('#assistant-root,#assistant-journal,#assistant-agentic-root'));
-        if (!nodes.length) {
-            for (const frame of document.querySelectorAll('iframe')) {
-                try {
-                    const frameDoc = frame.contentDocument;
-                    const frameWin = frame.contentWindow as any;
-                    if (!frameDoc || !frameWin || frame.getClientRects().length === 0) continue;
-                    const inner = [...frameDoc.querySelectorAll(selector)].filter(node => node.getClientRects().length > 0);
-                    if (inner.length) {
-                        nodes = inner;
-                        hostDoc = frameDoc;
-                        hostWin = frameWin;
-                        break;
-                    }
-                } catch { /* Cross-origin frames remain isolated. */ }
+        let nodes: Element[] = [];
+        if (selector) {
+            nodes = queryAllDeep(document, selector).filter(node => node.getClientRects().length > 0
+                && !node.closest?.('#assistant-root,#assistant-journal,#assistant-agentic-root'));
+            if (!nodes.length) {
+                for (const frame of document.querySelectorAll?.('iframe') || []) {
+                    try {
+                        const frameDoc = frame.contentDocument;
+                        const frameWin = frame.contentWindow as any;
+                        if (!frameDoc || !frameWin || frame.getClientRects().length === 0) continue;
+                        const inner = queryAllDeep(frameDoc, selector).filter(node => node.getClientRects().length > 0);
+                        if (inner.length) {
+                            nodes = inner;
+                            hostDoc = frameDoc;
+                            hostWin = frameWin;
+                            break;
+                        }
+                    } catch { /* Cross-origin frames remain isolated. */ }
+                }
             }
+            if (nodes.length !== 1) throw new Error('Select one visible solution editor.');
+        } else {
+            const richSel = '.monaco-editor,.ace_editor,.CodeMirror,.cm-editor';
+            const rich = queryAllDeep(document, richSel).filter(node => !node.parentElement?.closest?.(richSel)
+                && isVisible(node, document) && !isReadOnlyNode(node) && !isSnippet(node, document));
+            const byAction = rich.filter(node => hasRunSubmitNear(node, null, document));
+            nodes = rich.length === 1 ? rich : byAction.length === 1 ? byAction : [];
+            if (nodes.length !== 1) throw new Error('Select one visible solution editor.');
         }
-        if (nodes.length !== 1) throw new Error('Select one visible solution editor.');
         const node: any = nodes[0];
         const cleanPath = (raw: unknown) => typeof raw === 'string' ? raw.trim().replace(/^\/+/, '') : '';
         const languageFromFile = (file: string | null) => {
@@ -512,19 +617,33 @@ function browserAssistantInspectEditor(selector: string) {
         };
         const cm6View = (target: any) => {
             const cmContent: any = target.querySelector?.('.cm-content');
+            const cmLine: any = cmContent?.querySelector?.('.cm-line');
             return hostWin.EditorView?.findFromDOM?.(target)
+                || (cmContent && hostWin.EditorView?.findFromDOM?.(cmContent))
                 || hostWin.CodeMirror?.EditorView?.findFromDOM?.(target)
                 || cmContent?.cmView?.view
                 || cmContent?.cmView?.rootView?.view
-                || target.cmView?.view;
+                || target.cmView?.view
+                || cmContent?.cmTile?.root?.view
+                || cmContent?.cmTile?.view
+                || target.cmTile?.view
+                || cmLine?.cmView?.rootView?.view
+                || findReactEditor(target, c => Boolean(c?.state?.doc && typeof c?.dispatch === 'function'));
         };
         let value, language = null, kind, complete = true, monacoActiveFile: string | null = null;
         if (node.matches('.monaco-editor')) {
-            const editor = hostWin.monaco?.editor?.getEditors?.().find(item => item.getDomNode() === node);
-            let model: any = editor?.getModel();
+            const editors = hostWin.monaco?.editor?.getEditors?.() || [];
+            const editor = editors.find((item: any) => {
+                const dom = item.getDomNode?.();
+                return dom === node || node.contains?.(dom) || dom?.contains?.(node);
+            }) || (nodes.length === 1 && editors.length === 1 ? editors[0] : null)
+                || findReactEditor(node, c => typeof c?.getModel === 'function' && typeof c?.executeEdits === 'function');
+            let model: any = editor?.getModel?.();
             if (!model && nodes.length === 1) {
                 const models = hostWin.monaco?.editor?.getModels?.() || [];
-                if (models.length === 1) model = models[0];
+                const domUri = node.getAttribute?.('data-uri');
+                if (domUri) model = models.find((m: any) => m?.uri?.toString?.() === domUri) || null;
+                if (!model && models.length === 1) model = models[0];
             }
             if (!model) throw new Error('Monaco model API unavailable.');
             value = model.getValue(); language = model.getLanguageId?.(); kind = 'monaco';
@@ -532,7 +651,8 @@ function browserAssistantInspectEditor(selector: string) {
             const fileName = typeof uri === 'string' ? uri.split('/').pop()?.trim() || null : null;
             if (fileName && /\.[a-z0-9]+$/i.test(fileName)) monacoActiveFile = fileName;
         } else if (node.matches('.ace_editor')) {
-            const editor = node.env?.editor;
+            const editor = node.env?.editor || hostWin.ace?.edit?.(node)
+                || findReactEditor(node, c => typeof c?.getValue === 'function' && typeof c?.setValue === 'function' && typeof c?.getSession === 'function');
             if (!editor) throw new Error('Ace API unavailable.');
             value = editor.getValue(); language = editor.session?.getMode?.().$id?.split('/').pop(); kind = 'ace';
         } else if (node.matches('.CodeMirror')) {
@@ -610,32 +730,132 @@ async function browserAssistantPasteEditor(code: string, targetFile?: string, la
         const basename = hasFilename ? cleanFile.split('/').pop() || '' : '';
         const normalizedLang = typeof language === 'string' ? language.trim().toLowerCase() : '';
         const excluded = '#assistant-root,#assistant-journal,#assistant-agentic-root,#assistant-automation-notice';
-        const snippetContainer = '#codingQuestionInfoContainer,#mark-down,[data-testid="markdown-codeblock"],.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="CodingQuestion" i]';
+        const strictSnippetContainer = '#mark-down,[data-testid="markdown-codeblock"],[data-track-load="description_content"],#qd-content,.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="problemStatement" i],[class*="CodingQuestionTabs" i]';
 
         const tryInDoc = async (hostDoc: Document, hostWin: any): Promise<{ ok: boolean; editor?: string; file?: string; needsActiveTab?: boolean; error?: string } | null> => {
-            const visible = (node: Element) => !node.closest(excluded) && node.getClientRects().length > 0
+            const queryAllDeep = (root: Document | ShadowRoot, sel: string): Element[] => {
+                const direct = [...(root.querySelectorAll?.(sel) || [])];
+                const all = root.querySelectorAll?.('*');
+                if (!all?.length) return direct;
+                const seen = new Set(direct);
+                const queue: ShadowRoot[] = [];
+                for (const el of all) if ((el as any).shadowRoot) queue.push((el as any).shadowRoot);
+                while (queue.length) {
+                    const shadow = queue.shift()!;
+                    for (const match of shadow.querySelectorAll?.(sel) || []) {
+                        if (!seen.has(match)) { seen.add(match); direct.push(match); }
+                    }
+                    for (const el of shadow.querySelectorAll?.('*') || []) {
+                        if ((el as any).shadowRoot) queue.push((el as any).shadowRoot);
+                    }
+                }
+                return direct;
+            };
+            const visible = (node: Element) => !node.closest?.(excluded) && node.getClientRects().length > 0
                 && hostDoc.defaultView?.getComputedStyle?.(node)?.visibility !== 'hidden';
             const isReadOnly = (node: Element) => Boolean(node.matches?.('[readonly],[disabled],[aria-readonly="true"],.ace_read-only,.cm-readonly'))
                 || Boolean(node.querySelector?.('textarea[readonly],textarea[disabled],[contenteditable="false"][role="textbox"]'));
-            const isUsable = (node: Element) => visible(node) && !isReadOnly(node) && !node.closest(snippetContainer);
+            const hasRunSubmitNear = (node: Element, boundary: Element | null) => {
+                for (let scope: Element | null = node.parentElement || (node.getRootNode?.() as any)?.host || null; scope && scope !== boundary && scope !== hostDoc.body; scope = scope.parentElement || (scope.getRootNode?.() as any)?.host || null) {
+                    if ([...scope.querySelectorAll('button,[role="button"]')].some(btn => visible(btn)
+                        && /^(?:run|submit)(?: code| solution)?$/i.test((btn.textContent || '').trim()))) return true;
+                }
+                return false;
+            };
+            const inSnippetContainer = (node: Element) => {
+                if (node.closest?.(strictSnippetContainer)) return true;
+                for (let cursor: Element | null = node.parentElement || (node.getRootNode?.() as any)?.host || null; cursor; cursor = cursor.parentElement || (cursor.getRootNode?.() as any)?.host || null) {
+                    if (cursor.matches?.(strictSnippetContainer)) return true;
+                    const cls = cursor.getAttribute?.('class') || '';
+                    if (/(?:problemDescription|questionDescription|problemStatement|CodingQuestionTabs)/i.test(cls)) return true;
+                }
+                const info = node.closest?.('#codingQuestionInfoContainer');
+                return Boolean(info && !hasRunSubmitNear(node, info));
+            };
+            const isUsable = (node: Element) => visible(node) && !isReadOnly(node) && !inSnippetContainer(node);
+            const activeElementOf = (node: Element) => {
+                const rootNode: any = node.getRootNode?.();
+                return (rootNode && 'activeElement' in rootNode ? rootNode.activeElement : null) ?? hostDoc.activeElement;
+            };
+            const findReactEditor = (startNode: Element | null, matcher: (candidate: any) => boolean) => {
+                const seen = new Set<any>();
+                const checkValue = (value: any, depth: number): any => {
+                    if (!value || depth > 3 || seen.has(value)) return null;
+                    if (typeof value === 'object' || typeof value === 'function') {
+                        seen.add(value);
+                        if (matcher(value)) return value;
+                        if ('current' in value && value.current) {
+                            const hit = checkValue(value.current, depth + 1);
+                            if (hit) return hit;
+                        }
+                        if ('editor' in value && value.editor && value.editor !== value) {
+                            const hit = checkValue(value.editor, depth + 1);
+                            if (hit) return hit;
+                        }
+                        if ('view' in value && value.view && value.view !== value) {
+                            const hit = checkValue(value.view, depth + 1);
+                            if (hit) return hit;
+                        }
+                        if ('editorView' in value && value.editorView && value.editorView !== value) {
+                            const hit = checkValue(value.editorView, depth + 1);
+                            if (hit) return hit;
+                        }
+                        if ('ref' in value && value.ref && value.ref !== value) {
+                            const hit = checkValue(value.ref, depth + 1);
+                            if (hit) return hit;
+                        }
+                    }
+                    return null;
+                };
+                try {
+                    for (let cursor: Element | null = startNode, steps = 0; cursor && steps < 12; cursor = cursor.parentElement, steps++) {
+                        const keys = Object.keys(cursor).filter(k => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$') || k.startsWith('__reactProps$'));
+                        for (const key of keys) {
+                            const root = (cursor as any)[key];
+                            const propsHit = checkValue(root?.memoizedProps || root, 0);
+                            if (propsHit) return propsHit;
+                            let fiber = root;
+                            for (let f = 0; fiber && f < 16; f++, fiber = fiber.return) {
+                                const hit = checkValue(fiber.stateNode, 0) || checkValue(fiber.memoizedProps, 0) || checkValue(fiber.ref, 0);
+                                if (hit) return hit;
+                                let hook = fiber.memoizedState;
+                                for (let h = 0; hook && h < 12; h++, hook = hook.next) {
+                                    const hookHit = checkValue(hook.memoizedState, 0);
+                                    if (hookHit) return hookHit;
+                                }
+                            }
+                        }
+                    }
+                } catch { /* Optional React internals fallback. */ }
+                return null;
+            };
             const cm6View = (target: any) => {
                 const cmContent: any = target.querySelector?.('.cm-content');
+                const cmLine: any = cmContent?.querySelector?.('.cm-line');
                 return hostWin.EditorView?.findFromDOM?.(target)
+                    || (cmContent && hostWin.EditorView?.findFromDOM?.(cmContent))
                     || hostWin.CodeMirror?.EditorView?.findFromDOM?.(target)
                     || cmContent?.cmView?.view
                     || cmContent?.cmView?.rootView?.view
-                    || target.cmView?.view;
+                    || target.cmView?.view
+                    || cmContent?.cmTile?.root?.view
+                    || cmContent?.cmTile?.view
+                    || target.cmTile?.view
+                    || cmLine?.cmView?.rootView?.view
+                    || findReactEditor(target, c => Boolean(c?.state?.doc && typeof c?.dispatch === 'function'));
             };
             const writeCm6 = async (cmNode: Element) => {
                 const view = cm6View(cmNode);
+                if (view?.state?.readOnly) return { ok: false, error: 'CodeMirror 6 editor is read-only.' };
                 if (view?.state?.doc && typeof view.dispatch === 'function') {
                     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: normalized } });
                     if (view.state.doc.toString() === normalized) return { ok: true, editor: 'codemirror6', ...(cleanFile ? { file: cleanFile } : {}) };
                 }
-                const cmContent = cmNode.querySelector<HTMLElement>('.cm-content[contenteditable="true"]');
+                const cmContent = (cmNode.querySelector?.('.cm-content[contenteditable="true"], .cm-content[contenteditable="plaintext-only"], .cm-content[contenteditable=""]')
+                    || [...(cmNode.querySelectorAll?.('.cm-content') || [])].find((el: any) => el?.isContentEditable || el?.getAttribute?.('contenteditable') !== 'false')) as HTMLElement | undefined;
                 if (!cmContent) return null;
                 cmContent.focus();
-                if (hostDoc.activeElement !== cmContent) return { ok: false, needsActiveTab: hostDoc.visibilityState !== 'visible', error: 'Editor focus unavailable.' };
+                if (activeElementOf(cmContent) !== cmContent) return { ok: false, needsActiveTab: hostDoc.visibilityState !== 'visible', error: 'Editor focus unavailable.' };
                 const sel = hostWin.getSelection?.() || hostDoc.getSelection?.();
                 const range = hostDoc.createRange();
                 range.selectNodeContents(cmContent);
@@ -655,7 +875,8 @@ async function browserAssistantPasteEditor(code: string, targetFile?: string, la
                 return { ok: false, error: 'CodeMirror 6 editor did not accept pasted code.' };
             };
             const writeAce = (node: any, fileLabel?: string) => {
-                const ed = node.env?.editor || hostWin.ace?.edit?.(node);
+                const ed = node.env?.editor || hostWin.ace?.edit?.(node)
+                    || findReactEditor(node, c => typeof c?.getValue === 'function' && typeof c?.setValue === 'function' && typeof c?.getSession === 'function');
                 if (!ed || ed.getReadOnly?.()) return { ok: false, error: 'Ace editor is unavailable or read-only.' };
                 ed.setValue(normalized, -1);
                 return ed.getValue() === normalized
@@ -670,37 +891,63 @@ async function browserAssistantPasteEditor(code: string, targetFile?: string, la
                     ? { ok: true, editor: 'codemirror5' }
                     : { ok: false, error: 'CodeMirror did not retain the pasted code.' };
             };
-            const writeMonaco = async (monacoNode: Element, fileLabel?: string) => {
+            const writeMonaco = async (monacoNode: Element, fileLabel?: string, totalMonacos = 1) => {
                 const editors = hostWin.monaco?.editor?.getEditors?.() || [];
-                const instance = editors.find((item: any) => item.getDomNode?.() === monacoNode);
-                const model = instance?.getModel?.();
+                const instance = editors.find((item: any) => {
+                    const dom = item.getDomNode?.();
+                    return dom === monacoNode || monacoNode.contains?.(dom) || dom?.contains?.(monacoNode);
+                }) || (totalMonacos === 1 && editors.length === 1 ? editors[0] : null)
+                    || findReactEditor(monacoNode, c => typeof c?.getModel === 'function' && typeof c?.executeEdits === 'function');
+                let model = instance?.getModel?.();
+                const domUri = monacoNode.getAttribute?.('data-uri');
+                if (!model) {
+                    const models = hostWin.monaco?.editor?.getModels?.() || [];
+                    if (domUri) model = models.find((m: any) => m?.uri?.toString?.() === domUri) || null;
+                    if (!model && hasFilename) {
+                        const uriMatches = models.filter((m: any) => {
+                            const raw = (m?.uri?.path || m?.uri?.toString?.() || '').toLowerCase();
+                            return raw.endsWith('/' + cleanFile.toLowerCase()) || (Boolean(basename) && raw.endsWith('/' + basename.toLowerCase()));
+                        });
+                        if (uriMatches.length === 1) model = uriMatches[0];
+                    }
+                    if (!model && totalMonacos === 1 && models.length === 1) model = models[0];
+                }
                 const readOnlyOpt = hostWin.monaco?.editor?.EditorOption?.readOnly;
                 if (instance && readOnlyOpt !== undefined && instance.getOption?.(readOnlyOpt)) {
                     return { ok: false, error: 'The IDE editor is read-only.' };
                 }
-                if (instance && model) {
-                    const domUri = monacoNode.getAttribute('data-uri');
+                if (model) {
                     if (domUri && model.uri?.toString && model.uri.toString() !== domUri) {
                         return { ok: false, error: 'The active editor model does not match the selected file.' };
                     }
-                    instance.pushUndoStop?.();
-                    instance.executeEdits('browser-assistant', [{ range: model.getFullModelRange(), text: normalized }]);
-                    instance.pushUndoStop?.();
+                    if (instance) {
+                        instance.pushUndoStop?.();
+                        instance.executeEdits?.('browser-assistant', [{ range: model.getFullModelRange(), text: normalized }]);
+                        instance.pushUndoStop?.();
+                    }
+                    if (model.getValue() !== normalized && typeof model.pushEditOperations === 'function' && typeof model.getFullModelRange === 'function') {
+                        model.pushEditOperations([], [{ range: model.getFullModelRange(), text: normalized }], () => null);
+                    }
+                    if (model.getValue() !== normalized && typeof model.setValue === 'function') {
+                        model.setValue(normalized);
+                    }
                     if (model.getValue() === normalized) {
                         return { ok: true, editor: 'monaco', ...(fileLabel ? { file: fileLabel } : {}) };
                     }
                 }
-                // Bundled Monaco (such as ide.ccbp.in) receives synthetic paste on its inputarea.
-                const editorInput = monacoNode.querySelector<HTMLTextAreaElement>('textarea.inputarea');
+                // Bundled Monaco (such as ide.ccbp.in) receives synthetic paste on its inputarea or native-edit-context.
+                const editorInput = monacoNode.querySelector<HTMLTextAreaElement>('textarea.inputarea')
+                    || monacoNode.querySelector<HTMLElement>('.native-edit-context');
                 const renderedCode = monacoNode.querySelector('.view-lines');
-                if (!editorInput || editorInput.readOnly || editorInput.disabled) {
+                if (!editorInput || (editorInput as HTMLTextAreaElement).readOnly || (editorInput as HTMLTextAreaElement).disabled
+                    || editorInput.getAttribute?.('aria-readonly') === 'true') {
                     return { ok: false, error: 'Monaco editor input is unavailable or read-only.' };
                 }
                 if (hostDoc.visibilityState !== 'visible') {
                     return { ok: false, needsActiveTab: true, error: 'Keep the IDE tab active to paste.' };
                 }
                 editorInput.focus();
-                if (hostDoc.activeElement !== editorInput) {
+                if (activeElementOf(editorInput) !== editorInput) {
                     return { ok: false, needsActiveTab: true, error: 'The IDE editor could not be focused.' };
                 }
                 const lineNumbers = monacoNode.querySelectorAll('.margin-view-overlays .line-numbers');
@@ -718,6 +965,7 @@ async function browserAssistantPasteEditor(code: string, targetFile?: string, la
                         key: 'a', code: 'KeyA', keyCode: 65, which: 65,
                         ctrlKey: !isMac, metaKey: isMac, bubbles: true, cancelable: true, composed: true,
                     }));
+                    if (typeof hostDoc.execCommand === 'function') hostDoc.execCommand('selectAll', false);
                     await new Promise(resolve => setTimeout(resolve, 60));
                 }
                 const pasteData = new DataTransfer();
@@ -736,6 +984,24 @@ async function browserAssistantPasteEditor(code: string, targetFile?: string, la
                 };
                 while (!confirmed() && Date.now() < deadline) {
                     await new Promise(resolve => setTimeout(resolve, 50));
+                }
+                if (!confirmed() && !model) {
+                    if (typeof InputEvent === 'function') {
+                        editorInput.dispatchEvent(new InputEvent('beforeinput', {
+                            inputType: 'insertFromPaste',
+                            data: normalized,
+                            dataTransfer: pasteData,
+                            bubbles: true,
+                            cancelable: true,
+                            composed: true,
+                        }));
+                        await new Promise(resolve => setTimeout(resolve, 60));
+                    }
+                    if (!confirmed() && typeof hostDoc.execCommand === 'function') {
+                        if (!isBlank) hostDoc.execCommand('selectAll', false);
+                        hostDoc.execCommand('insertText', false, normalized);
+                        await new Promise(resolve => setTimeout(resolve, 60));
+                    }
                 }
                 if (confirmed()) {
                     return { ok: true, editor: 'monaco', ...(fileLabel ? { file: fileLabel } : {}) };
@@ -764,16 +1030,43 @@ async function browserAssistantPasteEditor(code: string, targetFile?: string, la
             const spWrappers = [...hostDoc.querySelectorAll('.sp-wrapper')].filter(visible);
             if (spWrappers.length === 1) {
                 const sp = spWrappers[0];
-                const fileItems = [...sp.querySelectorAll<HTMLElement>('.sp-file-explorer button[title], .sp-tab-button[title]')];
-                const fileEntries = fileItems.map(el => ({ el, path: cleanPath(el.getAttribute('title')) })).filter(item => item.path);
-                const uniqueFiles = new Set(fileEntries.map(item => item.path));
-                if (hasFilename && uniqueFiles.size) {
-                    let targetEntry = fileEntries.find(item => item.path.toLowerCase() === cleanFile.toLowerCase());
-                    if (!targetEntry) {
-                        const byBase = fileEntries.filter(item => (item.path.split('/').pop() || '').toLowerCase() === basename.toLowerCase());
-                        const basePaths = new Set(byBase.map(item => item.path.toLowerCase()));
-                        if (basePaths.size === 1) targetEntry = byBase[0];
+                const readEntries = () => [...sp.querySelectorAll<HTMLElement>('.sp-file-explorer button[title], .sp-tab-button[title]')]
+                    .map(el => ({ el, path: cleanPath(el.getAttribute('title')) }))
+                    .filter(item => item.path);
+                let fileEntries = readEntries();
+                const findEntry = (entries: typeof fileEntries) => {
+                    const exact = entries.find(item => item.path.toLowerCase() === cleanFile.toLowerCase());
+                    if (exact) return exact;
+                    const byBase = entries.filter(item => (item.path.split('/').pop() || '').toLowerCase() === basename.toLowerCase());
+                    const basePaths = new Set(byBase.map(item => item.path.toLowerCase()));
+                    return basePaths.size === 1 ? byBase[0] : undefined;
+                };
+                if (hasFilename && new Set(fileEntries.map(item => item.path)).size) {
+                    let targetEntry = findEntry(fileEntries);
+                    if (!targetEntry && cleanFile.includes('/')) {
+                        let prefix = '';
+                        for (const part of cleanFile.split('/').slice(0, -1)) {
+                            prefix = prefix ? `${prefix}/${part}` : part;
+                            const hasOpenChild = fileEntries.some(item => item.path.toLowerCase().startsWith(`${prefix.toLowerCase()}/`));
+                            if (!hasOpenChild) {
+                                const folderBtn = [...sp.querySelectorAll<HTMLElement>('.sp-file-explorer button')]
+                                    .filter(btn => visible(btn))
+                                    .find(btn => {
+                                        const titlePath = cleanPath(btn.getAttribute('title'));
+                                        const label = (btn.textContent || '').trim();
+                                        return (titlePath && titlePath.toLowerCase() === prefix.toLowerCase()) || label.toLowerCase() === part.toLowerCase();
+                                    });
+                                if (folderBtn) {
+                                    folderBtn.click();
+                                    await new Promise(resolve => setTimeout(resolve, 150));
+                                    fileEntries = readEntries();
+                                    targetEntry = findEntry(fileEntries);
+                                    if (targetEntry) break;
+                                }
+                            }
+                        }
                     }
+                    const uniqueFiles = new Set(fileEntries.map(item => item.path));
                     if (targetEntry) {
                         if (targetEntry.el.getAttribute('data-active') !== 'true') {
                             targetEntry.el.click();
@@ -788,7 +1081,7 @@ async function browserAssistantPasteEditor(code: string, targetFile?: string, la
             }
 
             // 3. CCBP Online IDE / Monaco workbench (.monaco-editor + optional Explorer div[title])
-            const monacoNodes = [...hostDoc.querySelectorAll('.monaco-editor')].filter(isUsable);
+            const monacoNodes = queryAllDeep(hostDoc, '.monaco-editor').filter(isUsable);
             const matchUri = (node: Element, target: string, base: string) => {
                 const uri = (node.getAttribute('data-uri') || '').toLowerCase();
                 if (!uri) return false;
@@ -843,7 +1136,7 @@ async function browserAssistantPasteEditor(code: string, targetFile?: string, la
                     if (uri && !matchUri(matchedMonaco, cleanFile, basename)) {
                         return { ok: false, error: `Could not switch IDE tab to ${cleanFile}. Open ${cleanFile} in the IDE and try Paste again.` };
                     }
-                    return writeMonaco(matchedMonaco, cleanFile);
+                    return writeMonaco(matchedMonaco, cleanFile, monacoNodes.length);
                 }
                 const filesCount = new Set(codeFileEntries().map(entry => entry.title.toLowerCase())).size;
                 if (filesCount > 1 && !match) {
@@ -854,22 +1147,40 @@ async function browserAssistantPasteEditor(code: string, targetFile?: string, la
             // 4. Explicit last-focused editor or unique visible editable editor
             const rawMarked = hostDoc.querySelector('[data-browser-assistant-paste-target="1"]');
             const marked = rawMarked?.closest('.monaco-editor,.ace_editor,.CodeMirror,.cm-editor') || rawMarked;
-            const genericSelector = '.monaco-editor,.ace_editor,.CodeMirror,.cm-editor,textarea[data-code-editor],textarea[name="code"],textarea[id="code"],textarea[name="source"],textarea[aria-label*="code" i],[contenteditable="true"][role="textbox"]';
-            const candidates = [...hostDoc.querySelectorAll(genericSelector)]
-                .filter(node => !node.parentElement?.closest(genericSelector) && isUsable(node));
+            const richSelector = '.monaco-editor,.ace_editor,.CodeMirror,.cm-editor';
+            const plainSelector = 'textarea[data-code-editor],textarea[name="code"],textarea[id="code"],textarea[name="source"],textarea[aria-label*="code" i],[contenteditable="true"][role="textbox"]';
+            const richCandidates = queryAllDeep(hostDoc, richSelector).filter(node => !node.parentElement?.closest?.(richSelector) && isUsable(node));
+            const candidates = richCandidates.length
+                ? richCandidates
+                : queryAllDeep(hostDoc, plainSelector).filter(node => !node.parentElement?.closest?.(plainSelector) && isUsable(node));
             let targetNode: Element | null = null;
-            if (marked && isUsable(marked)) {
+            if (marked && isUsable(marked) && (!richCandidates.length || marked.matches?.(richSelector))) {
                 targetNode = marked;
             } else if (candidates.length === 1) {
                 targetNode = candidates[0];
             } else if (candidates.length > 1) {
-                const active = candidates.find(node => node === hostDoc.activeElement || node.contains(hostDoc.activeElement));
-                if (active) targetNode = active;
-                else return { ok: false, error: 'Multiple code editors are visible. Click inside the target editor, then press Paste.' };
+                const active = candidates.find(node => {
+                    const focused = activeElementOf(node);
+                    return node === focused || node.contains(focused);
+                });
+                if (active) {
+                    targetNode = active;
+                } else {
+                    const withActions = candidates.filter(node => {
+                        for (let scope = node.parentElement; scope && scope !== hostDoc.body; scope = scope.parentElement) {
+                            if (candidates.filter(item => scope.contains(item)).length > 1) break;
+                            if ([...scope.querySelectorAll('button,[role="button"]')].some(btn => visible(btn)
+                                && /^(?:run|submit)(?: code| solution)?$/i.test((btn.textContent || '').trim()))) return true;
+                        }
+                        return false;
+                    });
+                    if (withActions.length === 1) targetNode = withActions[0];
+                    else return { ok: false, error: 'Multiple code editors are visible. Click inside the target editor, then press Paste.' };
+                }
             }
 
             if (targetNode) {
-                if (targetNode.matches('.monaco-editor')) return writeMonaco(targetNode, cleanFile || undefined);
+                if (targetNode.matches('.monaco-editor')) return writeMonaco(targetNode, cleanFile || undefined, Math.max(1, monacoNodes.length));
                 if (targetNode.matches('.ace_editor')) return writeAce(targetNode, cleanFile || undefined);
                 if (targetNode.matches('.CodeMirror')) return writeCodeMirror5(targetNode);
                 if (targetNode.matches('.cm-editor')) return writeCm6(targetNode);
