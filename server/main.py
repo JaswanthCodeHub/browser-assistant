@@ -22,7 +22,7 @@ from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from weakref import WeakKeyDictionary
-from code_contract import (coding_samples, validate_starter_interface, normalize_starter_code, prepare_starter,
+from code_contract import (SUPPORTED, coding_samples, validate_starter_interface, normalize_starter_code, prepare_starter,
                            python_list_return, returned_list_samples, sample_output_matches)
 from coding_context import (CodingContext, LANGUAGES, apply_context, context_instructions,
                             response_context, validate_answer_format,
@@ -256,7 +256,7 @@ def _verify_main_mcp_oauth_token(token: str):
     return verify_oauth_access_token(token, get_agentic_orchestrator().store)
 
 
-app = FastAPI(title="Browser Assistant API", version="3.0.10", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="3.0.11", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,
@@ -823,11 +823,50 @@ def python_placeholder_ellipsis(code: str) -> bool:
     return False
 
 
+def js_placeholder_ellipsis(code: str, language: str) -> bool:
+    """Allow JS/TS spread/rest syntax and strings, while rejecting stub ellipses."""
+    if '...' not in code and '\u2026' not in code:
+        return False
+    try:
+        data = code.encode('utf-8')
+        root = get_parser(language).parse(data).root_node
+    except Exception:
+        return True
+    if root.has_error:
+        return True
+    ignored_spans: list[tuple[int, int]] = []
+
+    def walk(node):
+        if node.type in {'spread_element', 'rest_pattern', 'rest_type', 'string', 'template_string', 'regex'}:
+            ignored_spans.append((node.start_byte, node.end_byte))
+            return
+        if node.type == 'comment':
+            text = data[node.start_byte:node.end_byte].decode('utf-8', errors='replace').strip()
+            if not re.fullmatch(r'//\s*(?:\.\.\.|…)+|/\*\s*(?:\.\.\.|…)+\s*\*/', text):
+                ignored_spans.append((node.start_byte, node.end_byte))
+            return
+        for child in node.named_children:
+            walk(child)
+
+    walk(root)
+    masked = bytearray(data)
+    for start, stop in ignored_spans:
+        for pos in range(start, stop):
+            masked[pos] = ord(' ')
+    cleaned = masked.decode('utf-8', errors='replace')
+    return '...' in cleaned or '\u2026' in cleaned
+
+
 def validate_code_completeness(code: str, allow_ellipsis: bool = False, *, language: str | None = None) -> None:
     """Reject common signs that the model returned a truncated or placeholder solution."""
     if re.search(r"```|(?:^|\s)(?:TODO|FIXME|TBD)(?:\b|:)", code, flags=re.IGNORECASE):
         raise ValueError("Generated code contains a code fence or unfinished placeholder")
-    placeholder = python_placeholder_ellipsis(code) if language == 'python' else ('...' in code or '\u2026' in code)
+    if language == 'python':
+        placeholder = python_placeholder_ellipsis(code)
+    elif language in {'javascript', 'typescript'}:
+        placeholder = js_placeholder_ellipsis(code, language)
+    else:
+        placeholder = '...' in code or '\u2026' in code
     if not allow_ellipsis and placeholder:
         raise ValueError("Generated code contains an ellipsis instead of complete logic")
     if re.search(
@@ -876,6 +915,80 @@ def normalize_web_response(parsed):
     return parsed
 
 
+_EXT_LANGUAGE = {
+    'js': 'javascript', 'cjs': 'javascript', 'mjs': 'javascript', 'jsx': 'javascript',
+    'ts': 'typescript', 'tsx': 'typescript', 'py': 'python', 'java': 'java',
+    'cpp': 'cpp', 'cc': 'cpp', 'cxx': 'cpp', 'c': 'c', 'cs': 'csharp',
+    'go': 'go', 'rs': 'rust', 'php': 'php', 'sql': 'sql', 'rb': 'ruby',
+    'html': 'html', 'css': 'css',
+}
+
+
+def _safe_project_path(raw) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    path = raw.strip().lstrip('/')
+    if not path or len(path) > 260 or '..' in path or '\\' in path:
+        return None
+    return path if re.fullmatch(r'[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*', path) else None
+
+
+def normalize_project_files_response(parsed, language: str, active_file: str | None = None):
+    """Normalize multi-file code envelopes for non-web project workspaces."""
+    def files_from(value):
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except (ValueError, TypeError):
+                return None
+        entries = value.items() if isinstance(value, dict) else []
+        if isinstance(value, list):
+            entries = [(item.get('name') or item.get('filename') or item.get('path'),
+                        item.get('content', item.get('code'))) for item in value if isinstance(item, dict)]
+        files = {}
+        for key, source in entries:
+            path = _safe_project_path(key)
+            if not path or not isinstance(source, str):
+                return None
+            if path in files:
+                return None
+            files[path] = source
+        return files or None
+
+    candidates = parsed if isinstance(parsed, list) else [parsed]
+    if len(candidates) == 1 and isinstance(candidates[0], dict):
+        item = candidates[0]
+        for value in (item.get('files'), item.get('code')):
+            files = files_from(value)
+            if files is not None:
+                return [{**item, 'type': 'code', 'language': item.get('language') or language, 'files': files}]
+        if isinstance(item.get('code'), str) and item['code'].strip() and active_file:
+            path = _safe_project_path(active_file)
+            if path:
+                return [{**item, 'type': 'code', 'language': item.get('language') or language, 'files': {path: item['code']}}]
+    files = files_from(candidates)
+    if files is not None:
+        return [{'type': 'code', 'language': language, 'files': files}]
+    return parsed
+
+
+def _project_file_language(filename: str, fallback: str) -> str | None:
+    ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
+    if ext == 'json':
+        return 'json'
+    return _EXT_LANGUAGE.get(ext, fallback)
+
+
+def _multiple_files_prompt(language: str) -> str:
+    language_name = LANGUAGE_NAMES[language]
+    return f'''You are solving a multi-file {language_name} software project.
+Read the problem requirements, Readme/schema instructions, package.json dependencies, and existing workspace files carefully before solving.
+Leave existing unmodified scaffold files (such as server.js, db.js, or package.json when instructed) unchanged and omit them from your output.
+Preserve exact file paths, module exports, database schemas/tables, route paths, HTTP status codes, JSON payload keys, and required console messages.
+Return ONLY one JSON array item with all created or edited files (no Markdown fences):
+[{{"type":"code","title":"Solution","language":"{language}","files":{{"relative/path":"complete file source"}},"approach":"brief description","time_complexity":"N/A","space_complexity":"N/A"}}]'''
+
+
 def is_displayable_overview(item: dict) -> bool:
     return item.get('type') == 'overview' and all(
         isinstance(item.get(field), str) and item[field].strip() for field in ('title', 'summary')
@@ -887,8 +1000,11 @@ def validate_code_results(results_json: str, language: str, require_code: bool =
                           coding_context: CodingContext | None = None) -> str:
     """Validate generated code and ensure response metadata matches the locked language."""
     parsed = json.loads(results_json)
+    is_project_files = language != 'web' and coding_context is not None and coding_context.answer_format == 'multiple_files'
     if language == 'web':
         parsed = normalize_web_response(parsed)
+    elif is_project_files:
+        parsed = normalize_project_files_response(parsed, language, active_file=coding_context.active_file)
     elif require_code:
         # Normalize only explicit code envelopes. Never turn a review verdict
         # or an MCQ/prose answer into a program.
@@ -944,6 +1060,38 @@ def validate_code_results(results_json: str, language: str, require_code: bool =
             # Editor bridge reads/writes the same ordered three-file JSON.
             item['code'] = json.dumps({name: files[name] for name in ('html', 'css', 'javascript')}, separators=(',', ':'), ensure_ascii=False)
             continue
+        if is_project_files and isinstance(item.get('files'), dict) and item['files']:
+            files = item['files']
+            clean_files = {}
+            for filename, source in files.items():
+                path = _safe_project_path(filename)
+                if not path or not isinstance(source, str) or not source.strip():
+                    raise ValueError(f'Multi-file solution contains invalid or empty file: {filename}')
+                file_lang = _project_file_language(path, language)
+                if file_lang == 'json':
+                    try:
+                        json.loads(source)
+                    except ValueError as exc:
+                        raise ValueError(f'Generated JSON file {path} is invalid: {exc}') from exc
+                elif file_lang in LANGUAGE_NAMES:
+                    validate_code_completeness(source, language=file_lang)
+                    if file_lang in {'html', 'css', 'sql'} or file_lang in SUPPORTED:
+                        validate_code_syntax(source, file_lang)
+                    mismatch = code_language_mismatch(source, file_lang)
+                    if mismatch:
+                        raise ValueError(
+                            f"Generated {LANGUAGE_NAMES.get(mismatch, mismatch)} code in {path}, "
+                            f"but {LANGUAGE_NAMES[file_lang]} was expected"
+                        )
+                clean_files[path] = source
+            item['files'] = clean_files
+            item['language'] = language
+            item['code'] = json.dumps(clean_files, separators=(',', ':'), ensure_ascii=False)
+            if not isinstance(item.get('approach'), str) or not item['approach'].strip():
+                raise ValueError('Generated code result is missing its approach metadata')
+            item.setdefault('time_complexity', 'N/A')
+            item.setdefault('space_complexity', 'N/A')
+            continue
         code = item.get("code") or item.get("answer") or ""
         if not isinstance(code, str):
             raise ValueError('Generated code must be a string')
@@ -968,7 +1116,7 @@ def validate_code_results(results_json: str, language: str, require_code: bool =
     return json.dumps(parsed)
 
 
-def build_system_prompt(practice_type: str, language: str | None = None) -> str:
+def build_system_prompt(practice_type: str, language: str | None = None, *, coding_context: CodingContext | None = None) -> str:
     """Build a high-accuracy prompt with an immutable code-language requirement."""
     language = normalize_language(language) or CODE_DEFAULT_LANGUAGE
     if language == 'web':
@@ -983,6 +1131,8 @@ Empty CSS or JavaScript is permitted if that file is not needed. HTML must be no
 Do not execute HTTP requests yourself. Only write the requested event-handler code.
 Return ONLY one JSON array item with this structure (no Markdown):
 [{"type":"code","title":"Solution","language":"web","files":{"html":"complete HTML","css":"complete CSS","javascript":"complete browser JavaScript"},"approach":"brief description","time_complexity":"N/A","space_complexity":"N/A"}]'''
+    if practice_type == 'code' and coding_context and coding_context.answer_format == 'multiple_files':
+        return _multiple_files_prompt(language)
     language_name = LANGUAGE_NAMES[language]
     language_instruction = (
         f"Generate the solution in {language_name} only. "
@@ -996,7 +1146,10 @@ Return ONLY one JSON array item with this structure (no Markdown):
             "inside main() with the required logic and console.log output. "
             "Do not add another stdin handler, fs input reader, main call or duplicate "
             "input-variable declaration. Return the complete preserved scaffold plus "
-            "the inserted solution, because the editor receives the full file."
+            "the inserted solution, because the editor receives the full file. "
+            "Otherwise, for Node.js backend, Express, SQLite, Mongoose, or stream tasks, "
+            "implement the exact required exports, routes, schemas, status codes, JSON keys, "
+            "and console messages instead of adding stdin wrappers."
         )
 
     if practice_type == "mcq":
@@ -1127,7 +1280,8 @@ CODE_REPAIR_INSTRUCTIONS = (
 
 
 def build_ollama_code_messages(text: str, url: str, language: str, *,
-                               starter_code: str | None = None, repair_attempt: int = 0) -> list:
+                               starter_code: str | None = None, repair_attempt: int = 0,
+                               coding_context: CodingContext | None = None) -> list:
     """Keep all coding evidence intact within the local fallback's input budget."""
     if starter_code:
         text += '\n\nOriginal portal starter interface:\n' + prepare_starter(starter_code, language)
@@ -1137,8 +1291,8 @@ def build_ollama_code_messages(text: str, url: str, language: str, *,
             'Use the cloud provider or remove unrelated page text while preserving the complete description and examples.'
         )
     repair = '\n\n' + CODE_REPAIR_INSTRUCTIONS if repair_attempt > 0 else ''
-    if language == 'web':
-        return [{'role': 'system', 'content': build_system_prompt('code', 'web') + '\n\n' + CODE_DESCRIPTION_PRIORITY + repair},
+    if language == 'web' or (coding_context is not None and coding_context.answer_format == 'multiple_files'):
+        return [{'role': 'system', 'content': build_system_prompt('code', language, coding_context=coding_context) + '\n\n' + CODE_DESCRIPTION_PRIORITY + repair},
                 {'role': 'user', 'content': text}]
     language_name = LANGUAGE_NAMES[language]
     return [
@@ -1168,10 +1322,17 @@ def build_ollama_code_messages(text: str, url: str, language: str, *,
     ]
 
 
-def build_vision_system_prompt(language: str | None = None, *, allow_overview: bool = False) -> str:
+def build_vision_system_prompt(language: str | None = None, *, allow_overview: bool = False,
+                               coding_context: CodingContext | None = None) -> str:
     """Build a vision prompt with the requested language locked for code output."""
     language = normalize_language(language) or CODE_DEFAULT_LANGUAGE
     language_name = LANGUAGE_NAMES[language]
+    multi_file = language != 'web' and coding_context is not None and coding_context.answer_format == 'multiple_files'
+    code_schema = (
+        f'{{"type": "code", "title": "Solution", "language": "{language}", "files": {{"relative/path": "complete file source"}}, "approach": "brief algorithm", "time_complexity": "N/A", "space_complexity": "N/A"}}'
+        if multi_file else
+        f'{{"type": "code", "title": "Solution", "language": "{language}", "approach": "brief algorithm", "time_complexity": "O(...)", "space_complexity": "O(...)", "code": "complete {language_name} code"}}'
+    )
     overview_instructions = (
         '\nFor a readable assignment overview or instruction page without a specific question or '
         'standalone coding problem, return one overview object: '
@@ -1218,7 +1379,7 @@ COMMON TRAPS TO AVOID:
 
 OUTPUT FORMAT — respond with ONLY a JSON array, no other text:
 [{{"type": "mcq", "question": "exact question text", "reasoning": "step-by-step reasoning", "answer": "Option X: exact option text"}},
- {{"type": "code", "title": "Solution", "language": "{language}", "approach": "brief algorithm", "time_complexity": "O(...)", "space_complexity": "O(...)", "code": "complete {language_name} code"}}]
+ {code_schema}]
 
 ABSOLUTE RULES:
 - For choice questions, copy the exact option letter and text, including options beyond D when supplied. For multiple selections list ALL correct options in ascending letter order separated by semicolons. For free-response questions return only the exact value without an option label. For ordering, return the full 1-based permutation as an array.
@@ -1306,13 +1467,14 @@ async def generate_validated_result(
         # Explicit empty JSON (including a results wrapper) is uncertainty,
         # not a formatting failure to be repaired into a guessed answer.
         return cleaned
+    is_project_files = coding_context is not None and coding_context.answer_format == 'multiple_files'
     try:
         if malformed_empty_result:
             raise ValueError('The response was nonempty but did not contain usable answer JSON')
         validated = validate_code_results(cleaned, language, require_code=require_code, starter_code=starter_code,
                                           allow_overview=allow_overview, coding_context=coding_context)
         for item in json.loads(validated):
-            if isinstance(item, dict) and item.get('type') == 'code':
+            if isinstance(item, dict) and item.get('type') == 'code' and not item.get('files'):
                 validate_starter_interface(item['code'], starter_code, language)
     except (ValueError, json.JSONDecodeError) as validation_error:
         retry_messages = messages + [
@@ -1325,7 +1487,7 @@ async def generate_validated_result(
                        if require_code else "Regenerate only the answer to the same original question using its supplied answer format. Return one JSON array item with type mcq and a nonempty answer; do not generate implementation code or change the question type. Return [] when required evidence is insufficient; never guess missing facts or option letters. "
                        if not allow_overview else "Regenerate a result matching the screenshot and the allowed response formats. ")
                     + "Return JSON only."
-                    + (build_system_prompt('code', 'web') if require_code and language == 'web' else
+                    + (build_system_prompt('code', language, coding_context=coding_context) if require_code and (language == 'web' or is_project_files) else
                        f' Required schema: [{{"type":"code","language":"{language}","title":"Solution","code":"complete solution","approach":"brief algorithm","time_complexity":"O(...)","space_complexity":"O(...)"}}]. Do not return MCQ answers or a review verdict.' if require_code else '')
                     + starter_interface_instructions(starter_code, language)
                 ),
@@ -1345,7 +1507,7 @@ async def generate_validated_result(
             validated = validate_code_results(retry_cleaned, language, require_code=require_code, starter_code=starter_code,
                                               allow_overview=allow_overview, coding_context=coding_context)
             for item in json.loads(validated):
-                if isinstance(item, dict) and item.get('type') == 'code':
+                if isinstance(item, dict) and item.get('type') == 'code' and not item.get('files'):
                     validate_starter_interface(item['code'], starter_code, language)
         except (ValueError, json.JSONDecodeError) as retry_error:
             raise ValueError(
@@ -1364,6 +1526,7 @@ async def generate_validated_result(
         return validated
     reviewed = await review_and_correct_code(
         generator, messages, validated, language, reviewer=reviewer, starter_code=starter_code, samples=samples,
+        coding_context=coding_context,
     )
     return validate_code_results(reviewed, language, require_code=require_code, starter_code=starter_code,
                                  allow_overview=allow_overview, coding_context=coding_context)
@@ -1427,10 +1590,12 @@ async def review_and_correct_code(
     starter_code: str | None = None,
     review_images: list | None = None,
     samples=(),
+    coding_context: CodingContext | None = None,
 ) -> str:
     """Require independent review, with at most two validated correction cycles."""
     review_provider = reviewer or generator
     list_samples = returned_list_samples(starter_code, language, samples)
+    is_project_files = language != 'web' and coding_context is not None and coding_context.answer_format == 'multiple_files'
     for review_attempt in range(3):
         question_parts = []
         for message in original_messages[1:]:
@@ -1503,7 +1668,7 @@ async def review_and_correct_code(
                                       f'predicted {list(map(len, predicted.split(chr(10))))}.')
         if not issues:
             for item in json.loads(results_json):
-                if language != 'web' and isinstance(item, dict) and item.get('type') == 'code':
+                if language != 'web' and isinstance(item, dict) and item.get('type') == 'code' and not item.get('files'):
                     validate_starter_interface(item['code'], starter_code, language)
             return results_json
         if review_attempt == 2:
@@ -1520,10 +1685,10 @@ async def review_and_correct_code(
                     f"{LANGUAGE_NAMES[language]} ({language}). Preserve the supplied class/function "
                     "interface exactly, including case and parameter order; add no main() or stdin wrapper "
                     "when the portal supplies the driver. Return the complete solution in the required JSON-array format only."
-                    + (build_system_prompt('code', 'web') if language == 'web' else '')
+                    + (build_system_prompt('code', language, coding_context=coding_context) if language == 'web' or is_project_files else '')
                     + starter_interface_instructions(starter_code, language)
                     + '\nReturn a solution, not another review verdict. '
-                    + build_system_prompt('code', language).split('OUTPUT FORMAT:')[-1]
+                    + ('' if language == 'web' or is_project_files else build_system_prompt('code', language).split('OUTPUT FORMAT:')[-1])
                     + (('\nRequired returned-list values and shape (driver display whitespace is not stdout): ' if list_samples
                         else '\nExact sample contract (preserve every space and newline): ')
                        + json.dumps([{'input': value, **({'expected_return_display': expected} if list_samples else
@@ -1537,7 +1702,7 @@ async def review_and_correct_code(
         # Regenerate unusable code once, then independently review it again.
         results_json = await generate_validated_result(
             generator, repair_messages, language, require_code=True,
-            review_code=False, starter_code=starter_code,
+            review_code=False, starter_code=starter_code, coding_context=coding_context,
         )
     raise ValueError("Automatic code review did not converge")
 
@@ -1605,7 +1770,8 @@ async def _solve_questions_impl(content: PageContent):
             'message':'Choose the solution language or supply readable editor language metadata. No default language was selected.'})
     if not content.text.strip():
         raise _unreadable_text_error(language)
-    system_prompt = build_system_prompt('code' if require_code else content.practice_type, language)
+    system_prompt = build_system_prompt('code' if require_code else content.practice_type, language,
+                                        coding_context=content.coding_context)
     ordering = None if require_code else ordering_question(trimmed_text)
     multiple_choice = None if require_code else multiple_choice_question(trimmed_text)
     reading_constraints = (reading_response_constraints(trimmed_text)
@@ -1800,7 +1966,7 @@ async def _solve_questions_impl(content: PageContent):
         # context once the CCBP page chrome is included.
         ollama_messages = (
             build_ollama_code_messages(content.text, content.url, language, starter_code=content.starter_code,
-                                       repair_attempt=content.repair_attempt)
+                                       repair_attempt=content.repair_attempt, coding_context=content.coding_context)
             if require_code else messages
         )
         if require_code and content.coding_context:
@@ -2104,7 +2270,7 @@ async def _solve_vision(content: VisionContent):
                 if not language:
                     raise HTTPException(422, detail={'code':'coding_language_required','message':'Choose the solution language; the screenshot language is missing or ambiguous.'})
             logger.info(f"Locked requested code language to {language}")
-            system_prompt = build_vision_system_prompt(language, allow_overview=allow_overview)
+            system_prompt = build_vision_system_prompt(language, allow_overview=allow_overview, coding_context=content.coding_context)
             system_prompt += starter_interface_instructions(content.starter_code, language)
             if not is_code_scan:
                 system_prompt += stack_reasoning_guidance(content.text) + pseudocode_reasoning_guidance(content.text)
@@ -2118,8 +2284,8 @@ async def _solve_vision(content: VisionContent):
                     )
             if writing:
                 system_prompt = 'Read the writing task and supplied context/images. Return one JSON array item with type "mcq" and the complete response in its answer string. '+WRITING_INSTRUCTION
-            if is_code_scan and language == 'web':
-                system_prompt = build_system_prompt('code', 'web') + (
+            if is_code_scan and (language == 'web' or (content.coding_context and content.coding_context.answer_format == 'multiple_files')):
+                system_prompt = build_system_prompt('code', language, coding_context=content.coding_context) + (
                     '\nUse the attached screenshots and supplied context as the original problem. '
                     'Return [] if required details are unreadable.'
                 )
@@ -2196,7 +2362,7 @@ async def _solve_vision(content: VisionContent):
                         cleaned = await review_and_correct_code(
                             vision_generator, solution_messages, cleaned, language,
                             reviewer=vision_reviewer, review_images=solution_images,
-                            starter_code=content.starter_code,
+                            starter_code=content.starter_code, coding_context=content.coding_context,
                         )
                     except ValueError as exc:
                         raise VisionUnconfirmedError('The code could not be confirmed against the screenshot.') from exc

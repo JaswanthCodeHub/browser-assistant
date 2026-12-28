@@ -94,3 +94,69 @@ test('read-only adapters use full editor APIs for Monaco, Ace, CM5, CM6 and DOM 
         assert.equal(result.language,'typescript',kind); assert.equal(result.complete,true);
     }
 });
+
+test('Sandpack split-pane preserves Ace description snippets and detects multi-file Node.js projects', async () => {
+    const sandpackDom = `
+        <div class="reflex-container">
+            <div class="reflex-element">
+                <div class="CodingQuestionTabsComponent___StyledTabContainer">
+                    <h2>Board Game Collection</h2>
+                    <p>Define a Mongoose Game schema in models/game.js and implement routes in routes/gameRoutes.js. Leave server.js and package.json unchanged.</p>
+                    <span>Go</span>
+                    <div class="ace_editor ace-tm">
+                        <div class="ace_gutter">1\n2</div>
+                        <div class="ace_text-layer"><div class="ace_line">{</div><div class="ace_line">  "gameId": 1</div><div class="ace_line">}</div></div>
+                        <textarea readonly=""></textarea>
+                    </div>
+                </div>
+            </div>
+            <div class="reflex-element">
+                <div class="sp-wrapper">
+                    <div class="sp-file-explorer">
+                        <button title="package.json" data-active="false"></button>
+                        <button title="models/game.js" data-active="true"></button>
+                        <button title="routes/gameRoutes.js" data-active="false"></button>
+                    </div>
+                    <div class="sp-tabs-scrollable-container">
+                        <button class="sp-tab-button" title="models/game.js" data-active="true"></button>
+                    </div>
+                    <div class="sp-code-editor"><pre class="sp-cm"><code class="sp-pre-placeholder">const mongoose = require('mongoose');</code></pre><span>Read-only</span></div>
+                </div>
+            </div>
+        </div>
+    `;
+    const {api, document} = fixture(sandpackDom);
+    const captured = await api.capture(document, async () => ({ok: false}), {url: 'https://fixture.test/ide-coding'});
+    assert.equal(captured.problem_title, 'Board Game Collection');
+    assert.equal(captured.language, 'javascript');
+    assert.equal(captured.answer_format, 'multiple_files');
+    assert.equal(captured.active_file, 'models/game.js');
+    assert.deepEqual([...captured.project_files], ['package.json', 'models/game.js', 'routes/gameRoutes.js']);
+    assert.match(captured.problem_text, /"gameId": 1/);
+    assert.doesNotMatch(captured.problem_text, /1\n2/);
+    assert.equal(captured.starter_code, "const mongoose = require('mongoose');");
+});
+
+test('CM6 cmView fallback and Sandpack static reader work without global EditorView', () => {
+    const src = fs.readFileSync(`${__dirname}/editor-bridge.js`, 'utf8');
+    const cmContent = {cmView: {view: {state: {doc: {toString: () => 'const app = express();'}}}}};
+    const cmNode = {
+        getClientRects: () => [1], closest: selector => selector === '.sp-wrapper' ? wrapper : null,
+        matches: selector => selector === '.cm-editor' || selector.includes('.cm-editor'),
+        querySelector: selector => selector === '.cm-content' ? cmContent : null,
+        dataset: {},
+    };
+    const wrapper = {
+        querySelectorAll: selector => selector.includes('sp-file-explorer') ? [{getAttribute: () => '/app.js'}, {getAttribute: () => '/package.json'}] : [],
+        querySelector: selector => selector.includes('data-active') ? {getAttribute: () => '/app.js'} : null,
+        matches: s => s.includes('.sp-wrapper'),
+    };
+    const context = vm.createContext({window: {}, document: {querySelectorAll: () => [cmNode]}});
+    vm.runInContext(src, context);
+    const res = context.browserAssistantInspectEditor('.cm-editor');
+    assert.equal(res.ok, true);
+    assert.equal(res.kind, 'codemirror6');
+    assert.equal(res.language, 'javascript');
+    assert.equal(res.activeFile, 'app.js');
+    assert.deepEqual([...res.projectFiles], ['app.js', 'package.json']);
+});

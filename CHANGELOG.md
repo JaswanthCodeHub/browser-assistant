@@ -1,3 +1,9 @@
+# 3.0.11
+
+- Support Sandpack and split-pane coding workspaces in read-only Text and Vision scans (`extension/src/coding-context.ts`, `extension/src/editor-bridge.ts`): preserve read-only Ace example blocks inside problem descriptions (stripping line-number gutters), locate split-pane description panels without `<main>`/`<article>` landmarks, read CodeMirror 6 `cmView` editors without requiring global `window.EditorView`, and extract Sandpack file lists, active tabs, and static read-only views.
+- Add generic multi-file coding context and backend validation for non-`web` languages (`server/coding_context.py`, `server/main.py`): accept `active_file`, `project_files`, and `workspace_files`, guide Node.js/Express/SQLite/Mongoose/stream projects without assuming stdin scaffolds, validate named-file `files` responses per file extension, allow legitimate JS/TS spread/rest syntax while still rejecting stub ellipses, and preserve `files` schemas across retries and independent reviews.
+- Add regression tests across `extension/coding-context.test.cts`, `server/test_coding_context.py`, and `scripts/test_coding_context_browser.cjs`.
+
 # 3.0.10
 
 - Correct Groq HTTP error classification: rate-limit token counts such as `4030` no longer trigger a global permission cooldown. Keep genuine access denials protected and allow alternate permitted models after explicit model restrictions.

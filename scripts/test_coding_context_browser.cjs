@@ -80,5 +80,107 @@ test('Chromium: text/vision language contract, stale edits, selection prompt, na
         assert.deepEqual(await page.evaluate(()=>copied),['console.log(1);']);
         assert.match(await page.locator('.assistant-code-header').nth(2).innerText(),/JavaScript/);
         await page.close();
+
+        const sandpackPage = await browser.newPage();
+        try {
+            await sandpackPage.route('**/*', route => route.fulfill({
+                contentType: 'text/html',
+                body: `<html><body>
+                    <div class="reflex-container" style="display:flex">
+                        <div class="reflex-element">
+                            <div class="CodingQuestionTabsComponent___StyledTabContainer">
+                                <h2>Corporate Training Handbook Portal</h2>
+                                <p>Implement 6 Express APIs in app.js with SQLite bookstoreDB.db.</p>
+                                <div class="ace_editor ace-tm">
+                                    <div class="ace_gutter">1\n2</div>
+                                    <div class="ace_text-layer"><div class="ace_line">{"book_id":1}</div></div>
+                                    <textarea readonly=""></textarea>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="reflex-element">
+                            <div class="sp-wrapper">
+                                <div class="sp-file-explorer">
+                                    <button type="button" title="app.js" data-active="true">app.js</button>
+                                    <button type="button" title="package.json" data-active="false">package.json</button>
+                                </div>
+                                <div class="sp-tabs-scrollable-container" role="tablist">
+                                    <button type="button" class="sp-tab-button" title="app.js" data-active="true">app.js</button>
+                                </div>
+                                <div class="sp-code-editor"><pre class="sp-cm"><code class="sp-pre-placeholder">const express = require('express');</code></pre><span>Read-only</span></div>
+                            </div>
+                        </div>
+                    </div>
+                </body></html>`,
+            }));
+            await sandpackPage.goto('https://coding-fixture.test/ide-coding-review');
+            await sandpackPage.addScriptTag({path: path.join(root, 'extension/editor-bridge.js')});
+            await sandpackPage.addScriptTag({path: path.join(root, 'extension/coding-context.js')});
+            await sandpackPage.addScriptTag({path: path.join(root, 'extension/answer-requests.js')});
+            await sandpackPage.evaluate(() => {
+                globalThis.qa = {requests: [], displayed: [], errors: [], copied: []};
+                globalThis.root = document.createElement('div'); root.id = 'assistant-root'; document.body.append(root);
+                root.innerHTML = '<div id="assistant-results"></div>';
+                globalThis.selectedMode = 'auto'; globalThis.isScanning = false; globalThis.isCollapsed = false; globalThis.codingScanRevision = 0;
+                globalThis.journalCountdownBadge = null; globalThis.panelToken = 'fixture';
+                globalThis.getAuthorizedQuestion = () => null;
+                globalThis.render = () => {}; globalThis.setLoading = () => {}; globalThis.updateScanControls = () => {};
+                globalThis.detectPracticeType = () => 'auto';
+                globalThis.escapeHtml = value => { const node = document.createElement('div'); node.textContent = value; return node.innerHTML; };
+                globalThis.copyToClipboard = value => qa.copied.push(value);
+                globalThis.displayResults = (results, provider) => {
+                    qa.displayed.push(results);
+                    renderFullResults(document.getElementById('assistant-results'), results, provider);
+                };
+                globalThis.showError = message => qa.errors.push(message);
+                globalThis.showCodingLanguageChoice = message => qa.errors.push(message);
+                globalThis.safeSendMessage = async request => request.action === 'codingEditor'
+                    ? browserAssistantInspectEditor(request.selector)
+                    : {dataUrl: 'data:image/png;base64,fixture'};
+                globalThis.apiRequest = async (endpoint, _method, body) => {
+                    qa.requests.push({endpoint, body});
+                    return {
+                        ok: true,
+                        data: {
+                            request_id: body.coding_context.request_id,
+                            context_fingerprint: body.coding_context.context_fingerprint,
+                            code_reviewed: true,
+                            provider: 'fixture',
+                            results: JSON.stringify([{
+                                type: 'code',
+                                language: body.language,
+                                approach: 'Express + SQLite handlers.',
+                                files: {
+                                    'models/game.js': 'const mongoose = require("mongoose");',
+                                    'routes/gameRoutes.js': 'const express = require("express");',
+                                },
+                            }]),
+                        },
+                    };
+                };
+            });
+            await sandpackPage.addScriptTag({
+                content: section('    async function visionScan(', '    function showCodingLanguageChoice(')
+                    + section('    function renderFullResults(', '    function escapeHtml(')
+                    + section('    function formatLanguageName(', '    async function copyToClipboard('),
+            });
+            const sandpackResult = await sandpackPage.evaluate(async () => {
+                await scanPage();
+                return qa;
+            });
+            assert.equal(sandpackResult.errors.length, 0, sandpackResult.errors.join(';'));
+            assert.equal(sandpackResult.requests.length, 1);
+            const sentCtx = sandpackResult.requests[0].body.coding_context;
+            assert.equal(sentCtx.language, 'javascript');
+            assert.equal(sentCtx.answer_format, 'multiple_files');
+            assert.equal(sentCtx.active_file, 'app.js');
+            assert.deepEqual(sentCtx.project_files, ['app.js', 'package.json']);
+            assert.match(sentCtx.problem_text, /\{"book_id":1\}/);
+            assert.equal(await sandpackPage.locator('.assistant-copy-btn').count(), 2);
+            await sandpackPage.locator('.assistant-copy-btn').nth(1).click();
+            assert.deepEqual(await sandpackPage.evaluate(() => qa.copied), ['const express = require("express");']);
+        } finally {
+            await sandpackPage.close();
+        }
     } finally {await browser.close();}
 });

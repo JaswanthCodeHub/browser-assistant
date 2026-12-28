@@ -435,6 +435,72 @@ function browserAssistantInspectEditor(selector: string) {
             && !node.closest('#assistant-root,#assistant-journal,#assistant-agentic-root'));
         if (nodes.length !== 1) throw new Error('Select one visible solution editor.');
         const node: any = nodes[0];
+        const cleanPath = (raw: unknown) => typeof raw === 'string' ? raw.trim().replace(/^\/+/, '') : '';
+        const languageFromFile = (file: string | null) => {
+            if (!file) return null;
+            const ext = file.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1];
+            return ({
+                js: 'javascript', cjs: 'javascript', mjs: 'javascript', jsx: 'javascript',
+                ts: 'typescript', tsx: 'typescript', py: 'python', java: 'java',
+                cpp: 'cpp', cc: 'cpp', cxx: 'cpp', c: 'c', cs: 'csharp',
+                go: 'go', rs: 'rust', php: 'php', sql: 'sql', rb: 'ruby',
+                html: 'html', css: 'css',
+            } as Record<string, string>)[ext || ''] || null;
+        };
+        const readSandpackWorkspace = (wrapper: Element | null) => {
+            if (!wrapper) return null;
+            const fileSet = new Set<string>();
+            for (const item of wrapper.querySelectorAll('.sp-file-explorer button[title], .sp-tab-button[title]')) {
+                const name = cleanPath(item.getAttribute('title'));
+                if (name) fileSet.add(name);
+            }
+            const activeNode = wrapper.querySelector('.sp-tab-button[data-active="true"][title], .sp-explorer[data-active="true"][title]');
+            const activeFile = cleanPath(activeNode?.getAttribute('title')) || null;
+            if (activeFile) fileSet.add(activeFile);
+            const workspaceFiles: Record<string, string> = {};
+            try {
+                const fiberKey = Object.keys(wrapper).find(key => key.startsWith('__reactFiber$') || key.startsWith('__reactInternalInstance$'));
+                let fiber = fiberKey ? (wrapper as any)[fiberKey] : null;
+                let foundFiles: Record<string, any> | null = null;
+                for (let depth = 0; fiber && depth < 35; depth++, fiber = fiber.return) {
+                    const candidate = fiber.memoizedProps?.files || fiber.memoizedProps?.value?.files;
+                    if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)
+                        && Object.values(candidate).some(entry => typeof entry === 'string' || typeof (entry as any)?.code === 'string')) {
+                        foundFiles = candidate;
+                        break;
+                    }
+                }
+                if (foundFiles) {
+                    let totalChars = 0;
+                    const allowed = /\.(?:js|cjs|mjs|jsx|ts|tsx|json|md|txt|http|py|java|cpp|cc|c|cs|go|rs|php|sql|html|css|yml|yaml)$/i;
+                    for (const name of Object.keys(foundFiles).sort()) {
+                        const rel = cleanPath(name);
+                        if (!rel || rel.includes('..') || /(?:^|\/)(?:node_modules|\.git)(?:\/|$)|(?:package-lock\.json|bun\.lock|yarn\.lock)$/i.test(rel)) continue;
+                        if (!allowed.test(rel)) continue;
+                        fileSet.add(rel);
+                        const entry = foundFiles[name];
+                        const source = typeof entry === 'string' ? entry : typeof entry?.code === 'string' ? entry.code : null;
+                        if (typeof source !== 'string' || source.length > 12000 || totalChars + source.length > 24000) continue;
+                        workspaceFiles[rel] = source;
+                        totalChars += source.length;
+                    }
+                }
+            } catch { /* React internals are optional; DOM file list remains authoritative. */ }
+            return {
+                activeFile,
+                projectFiles: [...fileSet],
+                workspaceFiles: Object.keys(workspaceFiles).length ? workspaceFiles : undefined,
+            };
+        };
+        const cm6View = (target: any) => {
+            const host: any = window;
+            const cmContent: any = target.querySelector?.('.cm-content');
+            return host.EditorView?.findFromDOM?.(target)
+                || host.CodeMirror?.EditorView?.findFromDOM?.(target)
+                || cmContent?.cmView?.view
+                || cmContent?.cmView?.rootView?.view
+                || target.cmView?.view;
+        };
         let value, language = null, kind, complete = true;
         if (node.matches('.monaco-editor')) {
             const editor = window.monaco?.editor?.getEditors?.().find(item => item.getDomNode() === node);
@@ -452,17 +518,48 @@ function browserAssistantInspectEditor(selector: string) {
             language = typeof mode === 'string' ? mode : mode?.name; kind = 'codemirror5';
             language = ({'text/x-c++src':'cpp','text/x-java':'java','text/x-python':'python','text/javascript':'javascript','text/typescript':'typescript','text/x-sql':'sql'})[language] || language;
         } else if (node.matches('.cm-editor')) {
-            // CM6 exposes findFromDOM when the host makes EditorView available.
-            const host: any = window;
-            const view = host.EditorView?.findFromDOM?.(node) || host.CodeMirror?.EditorView?.findFromDOM?.(node);
+            const view = cm6View(node);
             if (!view?.state?.doc) throw new Error('CodeMirror 6 full-document API unavailable.');
             value = view.state.doc.toString(); kind = 'codemirror6';
+        } else if (node.matches('.sp-code-editor,.sp-wrapper')) {
+            const cmNode = node.querySelector('.cm-editor');
+            if (cmNode) {
+                const view = cm6View(cmNode);
+                if (!view?.state?.doc) throw new Error('CodeMirror 6 full-document API unavailable.');
+                value = view.state.doc.toString(); kind = 'codemirror6';
+            } else {
+                const staticCode = node.querySelector('pre.sp-cm code, pre.sp-pristine code, code.sp-pre-placeholder');
+                if (staticCode) {
+                    value = staticCode.textContent || '';
+                    kind = 'sandpack';
+                } else if (node.matches('.sp-wrapper') && !node.querySelector('.sp-code-editor')) {
+                    value = '';
+                    kind = 'sandpack';
+                } else {
+                    throw new Error('Sandpack editor source is unavailable.');
+                }
+            }
         } else if (node.matches('textarea')) { value = node.value; kind = 'textarea'; }
         else if (node.matches('[contenteditable="true"]')) { value = node.innerText || node.textContent; kind = 'contenteditable'; }
         else if (node.matches('[data-starter-code]')) { value = node.textContent; kind = 'code-block'; }
         else throw new Error('Unsupported editor API.');
         if (typeof value !== 'string' || value.length > 60000) throw new Error('Editor source is unavailable or exceeds 60000 characters.');
+        const wrapper = node.closest?.('.sp-wrapper') || (node.matches?.('.sp-wrapper') ? node : null);
+        const workspace = readSandpackWorkspace(wrapper);
+        if (!language && workspace) {
+            language = languageFromFile(workspace.activeFile);
+            if (!language) {
+                const codeLanguages = [...new Set(workspace.projectFiles.map(languageFromFile).filter(Boolean))]
+                    .filter(lang => !['html', 'css'].includes(lang));
+                if (codeLanguages.length === 1) language = codeLanguages[0];
+            }
+        }
         language = language || node.dataset.codeLanguage || node.dataset.language;
-        return {ok:true,value,language,kind,complete};
+        return {
+            ok: true, value, language, kind, complete,
+            ...(workspace?.activeFile ? { activeFile: workspace.activeFile } : {}),
+            ...(workspace?.projectFiles?.length ? { projectFiles: workspace.projectFiles } : {}),
+            ...(workspace?.workspaceFiles ? { workspaceFiles: workspace.workspaceFiles } : {}),
+        };
     } catch (error) { return {ok:false,error:error.message}; }
 }

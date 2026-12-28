@@ -1,3 +1,9 @@
+# Browser Assistant 3.0.11
+
+- Support Sandpack and split-pane multi-file coding workspaces in read-only Text and Vision scans (`extension/src/coding-context.ts`, `extension/src/editor-bridge.ts`), preserving read-only Ace example snippets inside problem descriptions, resolving split-pane description panels, reading CodeMirror 6 `cmView` editors without global `window.EditorView`, and inspecting Sandpack file explorers and active file metadata.
+- Support generic multi-file coding solutions (`multiple_files` with named `files` responses) in `server/coding_context.py` and `server/main.py`, including Node.js/Express/SQLite/Mongoose/stream prompt guidance, per-file syntax and language validation, JS/TS spread/rest completeness handling, and `files`-preserving retry/review cycles.
+- Add extension, Chromium browser, and backend regression coverage for Sandpack split-pane extraction and multi-file validation.
+
 # Browser Assistant 3.0.10
 
 - Correct Groq HTTP error classification: rate-limit token counts such as `4030` no longer trigger a global permission cooldown. Keep genuine access denials protected and allow alternate permitted models after explicit model restrictions.

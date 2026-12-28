@@ -37,6 +37,9 @@ interface AssistantMessageResponse {
     language?: string;
     kind?: string;
     complete?: boolean;
+    activeFile?: string | null;
+    projectFiles?: string[];
+    workspaceFiles?: Record<string, string>;
     ok?: boolean;
     status?: number;
     error?: string;

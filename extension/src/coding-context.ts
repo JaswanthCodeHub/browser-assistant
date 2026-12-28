@@ -16,7 +16,7 @@
             ['cpp', /#include\s*<|\bstd::|\busing\s+namespace\s+std\b/],
             ['java', /\bpublic\s+(?:static\s+)?(?:class|[\w<>\[\]]+\s+\w+\s*\()/],
             ['typescript', /\b(?:interface\s+\w+\s*\{|(?:const|let)\s+\w+\s*:\s*(?:string|number|boolean)\b)/],
-            ['javascript', /\b(?:function\s+\w+\s*\(|(?:const|let)\s+\w+\s*=.*=>|console\.log\s*\()/],
+            ['javascript', /\b(?:function\s+\w+\s*\(|(?:const|let)\s+\w+\s*=.*=>|console\.log\s*\(|require\s*\(|module\.exports\b)/],
             ['sql', /^\s*(?:SELECT\b[\s\S]+\bFROM\b|WITH\s+\w+\s+AS\s*\()/im],
             ['rust', /\bfn\s+\w+\s*\(/], ['go', /^\s*package\s+\w+\s*$/m], ['php', /<\?php/],
         ];
@@ -25,10 +25,11 @@
     }
     const visible = node => !node.closest(excluded) && !node.hidden && node.getClientRects().length > 0
         && node.ownerDocument.defaultView?.getComputedStyle(node).visibility !== 'hidden';
+    const isReadOnlyEditor = node => node.matches('[readonly],[disabled],[aria-readonly="true"],.ace_read-only,.cm-readonly')
+        || Boolean(node.querySelector('textarea[readonly],textarea[disabled],[contenteditable="false"][role="textbox"]'));
     function choose(doc, allowPlain = false) {
         const candidates = [...doc.querySelectorAll(editors + (allowPlain ? ',textarea,[contenteditable="true"]' : ''))].filter(node => !node.parentElement?.closest(editors) && visible(node)
-            && !node.matches('[readonly],[disabled],[aria-readonly="true"],.ace_read-only,.cm-readonly')
-            && !node.querySelector('textarea[readonly],[contenteditable="false"][role="textbox"]'));
+            && !isReadOnlyEditor(node));
         const active = candidates.filter(node => node === doc.activeElement || node.contains(doc.activeElement));
         if (active.length === 1) return active[0];
         if (candidates.length === 1) return candidates[0];
@@ -44,9 +45,19 @@
         if (candidates.length) throw new Error('Select the solution editor, then scan again. Several editable code areas are visible.');
         return null;
     }
+    function chooseWorkspace(doc) {
+        if (doc.querySelector('input[type="radio"],input[type="checkbox"]')) return null;
+        const wrappers = [...doc.querySelectorAll('.sp-wrapper')].filter(visible);
+        if (wrappers.length !== 1) return null;
+        const codeEditor = [...wrappers[0].querySelectorAll('.sp-code-editor')].find(visible);
+        return codeEditor || wrappers[0];
+    }
+    const descriptionSelector = '#codingQuestionInfoContainer,[data-coding-question],.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="CodingQuestion" i],[class*="problemStatement" i],main,article';
+    const proseContainer = '.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="CodingQuestion" i],[class*="problemStatement" i]';
     function selectedLanguage(doc, editor) {
         const read = scope => [...scope.querySelectorAll('[data-code-language],select,[role="combobox"],[aria-haspopup="listbox"],button,span')]
-            .filter(node => visible(node) && !node.closest(`${editors},pre,code,[role="listbox"],[role="option"]`))
+            .filter(node => visible(node) && !node.closest(`${editors},.sp-wrapper,pre,code,[role="listbox"],[role="option"]`)
+                && (node.matches('[data-code-language],select,[role="combobox"],[aria-haspopup="listbox"]') || !node.closest(proseContainer)))
             .map(node => normalize(node.selectedOptions?.[0]?.textContent || node.textContent) || normalize(node.dataset.codeLanguage)
                 || normalize(node.getAttribute('aria-label')) || normalize(node.getAttribute('title'))).filter(Boolean);
         // A toolbar belonging to one editor outranks unrelated page controls.
@@ -57,14 +68,37 @@
         }
         return read(doc);
     }
-    function clean(node) {
+    function clean(node, activeEditor = null) {
         const copy = node.cloneNode(true);
         const originals = [...node.querySelectorAll('*')], copies = [...copy.querySelectorAll('*')];
+        let markedActive = null;
+        if (activeEditor && node.contains(activeEditor)) {
+            const index = originals.indexOf(activeEditor);
+            if (index >= 0) markedActive = copies[index];
+        }
         originals.forEach((item,index) => {
             const style = item.ownerDocument.defaultView?.getComputedStyle(item);
             if (item.hidden || style?.display === 'none' || style?.visibility === 'hidden') copies[index].remove();
         });
-        copy.querySelectorAll(`${excluded},script,style,nav,footer,${editors}`).forEach(item => item.remove());
+        if (markedActive) markedActive.remove();
+        copy.querySelectorAll(`${excluded},script,style,nav,footer,.sp-wrapper`).forEach(item => item.remove());
+        // Preserve read-only Ace / starter example blocks inside descriptions (stripping gutters).
+        for (const item of [...copy.querySelectorAll(editors)]) {
+            if (!copy.contains(item)) continue;
+            if (item.matches('.ace_editor') && isReadOnlyEditor(item)) {
+                const lines = [...item.querySelectorAll('.ace_text-layer .ace_line,.ace_line')];
+                if (lines.length) {
+                    const pre = copy.ownerDocument.createElement('pre');
+                    pre.textContent = lines.map(line => line.textContent || '').join('\n');
+                    item.replaceWith(pre);
+                    continue;
+                }
+            } else if (item.matches('[data-starter-code]') && isReadOnlyEditor(item)) {
+                continue;
+            }
+            item.remove();
+        }
+        copy.querySelectorAll('.ace_text-input,.ace_gutter,.ace_gutter-layer,.ace_scrollbar,.ace_tooltip').forEach(item => item.remove());
         copy.querySelectorAll('br').forEach(item => item.replaceWith('\n'));
         copy.querySelectorAll('p,div,section,h1,h2,h3,h4,pre,li,tr').forEach(item => {
             if (!item.parentElement?.closest('pre,code')) { item.before('\n'); item.after('\n'); }
@@ -76,7 +110,7 @@
         for (let i=0;i<source.length;i++) hash = Math.imul(hash ^ source.charCodeAt(i),16777619);
         return (hash >>> 0).toString(16) + '-' + source.length;
     }
-    function resolve(explicit, selected, model, source) {
+    function resolve(explicit, selected, model, source, problem = '') {
         if (explicit) {
             const result = normalize(explicit);
             if (!result) throw languageError('Enter a supported programming language, including its version or SQL dialect when needed.');
@@ -93,18 +127,54 @@
         if (metadata) return {...metadata,source:'model',confidence:'certain'};
         const inferred = syntax(source);
         if (inferred) return {...inferred,source:'syntax',confidence:'inferred'};
+        if (problem && /\bnode\.?js\b/i.test(problem) && /\b(?:express|mongoose|sqlite|fs\.createReadStream)\b/i.test(problem)) {
+            return {...normalize('Node.js'), source:'syntax', confidence:'inferred'};
+        }
         throw languageError('The editor language could not be read. Choose the language for this scan.');
     }
     function languageError(message) { return Object.assign(new Error(message),{code:'coding_language_required'}); }
-    function answerFormat(source, language, problem) {
+    function isMultiFileTask(problem, language, workspace = null) {
+        if (language === 'web') return true;
+        if (!['javascript', 'typescript', 'python', 'java', 'go', 'php', 'ruby'].includes(language)) return false;
+        const files = Array.isArray(workspace?.projectFiles) ? workspace.projectFiles : [];
+        if (files.length > 1) return true;
+        const fileRefs = new Set((problem.match(/\b(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.(?:js|cjs|mjs|jsx|ts|tsx|py|java|go|php|rb)\b/gi) || [])
+            .map(name => name.toLowerCase())
+            .filter(name => !/^(?:node\.js|express\.js|react\.js|vue\.js|next\.js)$/.test(name)));
+        if (fileRefs.size >= 2) return true;
+        return /\b(?:package\.json|models\/|routes\/|server\.js|db\.js)\b/i.test(problem)
+            && /\b(?:express|mongoose|sqlite|router|endpoint|api|schema)\b/i.test(problem);
+    }
+    function answerFormat(source, language, problem, workspace = null) {
         if (language === 'web') return 'multiple_files';
         if (language === 'sql') return 'sql_query';
+        if (isMultiFileTask(problem, language, workspace)) return 'multiple_files';
         if (/\b(?:int|void|fun|fn|func|static void)\s+main\s*\(|__name__\s*==/.test(source)) return 'full_program';
         if (/\bclass\s+\w+/.test(source)) return 'class_method';
         if (/^\s*(?:export\s+)?(?:async\s+)?(?:def|function|fn|func)\s+\w+\s*\(|\b\w+\s+\w+\s*\([^;]*\)\s*\{/m.test(source)) return 'function';
         if (/\b(?:react|frontend component|jsx|tsx)\b/i.test(problem)) return 'component';
-        if (/\b(?:input format|standard input|stdin|write a program)\b/i.test(problem)) return 'full_program';
+        if (/\b(?:input format|standard input|stdin|write a program|express|mongoose|sqlite|createReadStream|createWriteStream|module\.exports|app\.(?:get|post|put|delete))\b/i.test(problem)) return 'full_program';
         return 'unknown';
+    }
+    function findRegion(doc, editor) {
+        const regions = [...doc.querySelectorAll(descriptionSelector)]
+            .filter(node => visible(node) && !node.matches(editors) && !node.closest('.sp-wrapper'));
+        const separate = regions.find(node => !editor || (!node.contains(editor) && !editor.contains(node)));
+        if (separate) return separate;
+        const anchor = editor || doc.querySelector('.sp-wrapper');
+        if (anchor) {
+            for (let cursor = anchor; cursor && cursor !== doc.body; cursor = cursor.parentElement) {
+                const parent = cursor.parentElement;
+                if (!parent || parent.querySelector('#assistant-root')) break;
+                const siblings = [...parent.children].filter(child => child !== cursor && visible(child)
+                    && !child.contains(anchor) && !child.querySelector('.sp-wrapper') && !child.matches('nav,header,footer'));
+                for (const sibling of siblings) {
+                    const inner = sibling.querySelector('[class*="CodingQuestion" i],[class*="TabContainer" i],.simplebar-content-wrapper') || sibling;
+                    if (visible(inner) && clean(inner, editor).length >= 40) return inner;
+                }
+            }
+        }
+        return regions[0] || null;
     }
     let sequence = 0;
     async function capture(doc, send, options = {}) {
@@ -118,18 +188,30 @@
                 editor_language:'web',starter_code:'',existing_code:snapshot.value,answer_format:'multiple_files',editor_kind:'ace',extraction_complete:true};
             return {...context,context_fingerprint:fingerprint(context),request_id:crypto.randomUUID()};
         }
-        const editor: any = choose(doc,settings.force || Boolean(question)
+        let editor: any = choose(doc,settings.force || Boolean(question)
             || Boolean(doc.querySelector('[data-coding-question],.problem-statement,.problem-description')));
-        if (!editor && !question && !settings.force) return null;
+        if (!editor) editor = chooseWorkspace(doc);
+        const explicitCodingRegion = !doc.querySelector('input[type="radio"],input[type="checkbox"]')
+            && Boolean(doc.querySelector('[data-coding-question],[class*="CodingQuestion" i]'));
+        if (!editor && !question && !settings.force && !explicitCodingRegion) return null;
         let snapshot = null;
         if (editor) {
             editor.setAttribute('data-browser-assistant-scan-editor',String(++sequence));
             snapshot = await send({action:'codingEditor',operation:'inspect',selector:`[data-browser-assistant-scan-editor="${sequence}"]`});
             if (!snapshot?.ok) {
-                // Only plain DOM editors expose complete source without an API.
+                // Only plain DOM editors or static Sandpack read-only viewers expose complete source without an API.
                 if (editor.matches('textarea')) snapshot = {ok:true,value:editor.value,kind:'textarea',complete:true};
                 else if (editor.matches('[contenteditable="true"]') && !editor.closest('.cm-editor')) snapshot = {ok:true,value:editor.innerText || editor.textContent,kind:'contenteditable',complete:true};
-                else throw new Error('The complete editor code could not be read. Make its API available or paste the starter into a readable editor before scanning.');
+                else if (editor.matches('.sp-code-editor,.sp-wrapper') && !editor.querySelector('.cm-editor')) {
+                    const staticCode = editor.querySelector('pre.sp-cm code, pre.sp-pristine code, code.sp-pre-placeholder');
+                    if (staticCode || (editor.matches('.sp-wrapper') && !editor.querySelector('.sp-code-editor'))) {
+                        const wrapper = editor.closest('.sp-wrapper') || editor;
+                        const projectFiles = [...new Set([...wrapper.querySelectorAll('.sp-file-explorer button[title], .sp-tab-button[title]')].map(el => el.getAttribute('title')?.trim().replace(/^\/+/, '')).filter(Boolean))];
+                        const activeFile = wrapper.querySelector('.sp-tab-button[data-active="true"][title], .sp-explorer[data-active="true"][title]')?.getAttribute('title')?.trim().replace(/^\/+/, '') || null;
+                        snapshot = {ok:true,value:staticCode?.textContent || '',kind:'sandpack',complete:true,
+                            ...(activeFile ? {activeFile} : {}), ...(projectFiles.length ? {projectFiles} : {})};
+                    } else throw new Error('The complete editor code could not be read. Make its API available or paste the starter into a readable editor before scanning.');
+                } else throw new Error('The complete editor code could not be read. Make its API available or paste the starter into a readable editor before scanning.');
             }
         }
         const selected = selectedLanguage(doc,editor);
@@ -140,19 +222,21 @@
                 return Boolean(label?.trim()) && !normalize(label) && !normalize(control.dataset.codeLanguage);
             })) throw languageError('The selected language is unsupported or unreadable. Choose a supported language explicitly.');
         if (!selected.length && question?.language) selected.push(normalize(question.language));
-        const resolved = resolve(settings.explicitLanguage,selected.filter(Boolean),snapshot?.language,snapshot?.value || '');
-        const regions = [...doc.querySelectorAll('#codingQuestionInfoContainer,[data-coding-question],.problem-statement,.problem-description,[class*="problemDescription"],[class*="questionDescription"],main,article')]
-            .filter(node => visible(node) && !node.matches(editors));
-        const region = regions.find(node => !editor || !node.contains(editor)) || regions[0];
-        const problem = region ? clean(region) : question?.text;
+        const region = findRegion(doc,editor);
+        const problem = region ? clean(region,editor) : question?.text;
         if (!problem || problem.length < 20) throw new Error('Show the complete problem statement before scanning. Embedded or inaccessible frames may need to be opened directly.');
         if (problem.length > 60000 || snapshot?.value?.length > 60000) throw new Error('Problem or editor exceeds the 60000-character limit. Scan one complete problem at a time.');
+        const resolved = resolve(settings.explicitLanguage,selected.filter(Boolean),snapshot?.language,snapshot?.value || '',problem);
         const source = snapshot?.value || '';
-        const context = {page_url:settings.url || doc.location?.href || '',problem_title:question?.title || region?.querySelector('h1,h2')?.textContent?.trim() || '',
+        const titleNode = region ? [...region.querySelectorAll('h1,h2,h3')].find(node => !/^(?:description|submissions|hints?)$/i.test(node.textContent?.trim() || '')) : null;
+        const context = {page_url:settings.url || doc.location?.href || '',problem_title:question?.title || titleNode?.textContent?.trim() || '',
             problem_text:problem,language:resolved.language,language_label:resolved.label,language_source:resolved.source,confidence:resolved.confidence,
             editor_language:selected[0]?.language || normalize(snapshot?.language)?.language || null,
-            starter_code:source,existing_code:source,answer_format:answerFormat(source,resolved.language,problem),
-            editor_kind:snapshot?.kind || 'none',extraction_complete:snapshot?.complete ?? false};
+            starter_code:source,existing_code:source,answer_format:answerFormat(source,resolved.language,problem,snapshot),
+            editor_kind:snapshot?.kind || 'none',extraction_complete:snapshot?.complete ?? false,
+            ...(snapshot?.activeFile ? {active_file:snapshot.activeFile} : {}),
+            ...(snapshot?.projectFiles?.length ? {project_files:snapshot.projectFiles} : {}),
+            ...(snapshot?.workspaceFiles ? {workspace_files:snapshot.workspaceFiles} : {})};
         return {...context,context_fingerprint:fingerprint(context),request_id:crypto.randomUUID()};
     }
     function assertResponse(data, context, results) {

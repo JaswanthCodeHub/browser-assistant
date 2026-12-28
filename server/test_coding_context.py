@@ -141,5 +141,75 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Java 21',json.dumps(captured[0]))
         self.assertIn('square(int n)',captured[0][0]['content'])
 
+    def test_multi_file_nodejs_validation_and_js_spread_syntax(self):
+        ctx = context(
+            language='javascript',
+            language_label='Node.js',
+            language_source='model',
+            editor_language='javascript',
+            starter_code="const express = require('express');",
+            existing_code="const express = require('express');",
+            answer_format='multiple_files',
+            editor_kind='sandpack',
+            active_file='app.js',
+            project_files=['package.json', 'app.js', 'models/game.js', 'routes/gameRoutes.js'],
+            workspace_files={'package.json': '{"name":"board-games","dependencies":{"express":"4.17.1","mongoose":"8.0.0"}}'},
+        )
+        files = {
+            'models/game.js': "const mongoose = require('mongoose');\nconst gameSchema = new mongoose.Schema({ title: String });\nmodule.exports = mongoose.model('Game', gameSchema);\n",
+            'routes/gameRoutes.js': "const express = require('express');\nconst router = express.Router();\nrouter.put('/update-game/:gameId', (req, res) => {\n  const payload = { ...req.body, updated: true };\n  res.status(200).json(payload);\n});\nmodule.exports = router;\n",
+        }
+        payload = json.dumps([{'type': 'code', 'language': 'javascript', 'files': files, 'approach': 'Mongoose model and Express router.'}])
+        validated = json.loads(main.validate_code_results(payload, 'javascript', True, ctx.starter_code, coding_context=ctx))
+        self.assertEqual(validated[0]['files'], files)
+        self.assertEqual(validated[0]['language'], 'javascript')
+        self.assertEqual(validated[0]['time_complexity'], 'N/A')
+
+        # Invalid path traversal or Python code inside .js or stub ellipsis must fail.
+        for bad_files in (
+            {'../escape.js': 'const x = 1;'},
+            {'app.js': 'def broken():\n    return 1\n'},
+            {'app.js': 'const f = () => {\n  // ...\n};'},
+            {'app.js': 'function f() { ... }'},
+        ):
+            with self.subTest(bad_files=bad_files), self.assertRaises(ValueError):
+                main.validate_code_results(
+                    json.dumps([{'type': 'code', 'language': 'javascript', 'files': bad_files, 'approach': 'Bad.'}]),
+                    'javascript', True, ctx.starter_code, coding_context=ctx,
+                )
+
+    async def test_multi_file_solve_and_repair_keep_files_schema(self):
+        ctx = context(
+            problem_title='Board Game Collection',
+            problem_text='Build Express routes in routes/gameRoutes.js and Mongoose Game schema in models/game.js.',
+            language='javascript',
+            language_label='Node.js',
+            language_source='model',
+            editor_language='javascript',
+            starter_code='',
+            existing_code='',
+            answer_format='multiple_files',
+            editor_kind='sandpack',
+            active_file='routes/gameRoutes.js',
+            project_files=['package.json', 'server.js', 'models/game.js', 'routes/gameRoutes.js'],
+            workspace_files={'package.json': '{"name":"games","dependencies":{"express":"4.17.1"}}'},
+        )
+        valid_files = {
+            'models/game.js': "const mongoose = require('mongoose');\nmodule.exports = mongoose.model('Game', new mongoose.Schema({ gameId: Number }));\n",
+            'routes/gameRoutes.js': "const express = require('express');\nconst router = express.Router();\nrouter.get('/list', (_req, res) => res.json([]));\nmodule.exports = router;\n",
+        }
+        good = json.dumps([{'type': 'code', 'language': 'javascript', 'files': valid_files, 'approach': 'Schema and routes.'}])
+        bad = json.dumps([{'type': 'code', 'language': 'javascript', 'files': {'app.js': 'function bad( {'}, 'approach': 'Broken.'}])
+        generator = AsyncMock(side_effect=[bad, good])
+        reviewer = AsyncMock(return_value='{"verdict":"pass","issues":[]}')
+        with patch.object(main, 'TEXT_MODELS', ['fixture-model']), patch.object(main, 'try_groq', generator), patch.object(main, 'try_independent_code_review', reviewer):
+            res = await main.solve_questions(main.PageContent(
+                text=ctx.problem_text, url=ctx.page_url, practice_type='code', coding_context=ctx, review_before_submit=True,
+            ))
+        self.assertTrue(res['code_reviewed'])
+        self.assertEqual(generator.await_count, 2)
+        self.assertIn('"files":', generator.await_args.args[0][-1]['content'])
+        self.assertEqual(json.loads(res['results'])[0]['files'], valid_files)
+
 
 if __name__ == '__main__': unittest.main()
