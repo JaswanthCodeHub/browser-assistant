@@ -261,9 +261,35 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         prompt_text = generator.await_args.args[0][0]['content']
         self.assertIn('module.exports', prompt_text)
         self.assertIn('bcryptjs', prompt_text)
+        self.assertIn('MONGODB_URL', prompt_text)
+        self.assertIn('require.main === module', prompt_text)
         self.assertIn('findByIdAndUpdate', prompt_text)
         self.assertIn('omit pre-provided unmodified files', prompt_text)
         self.assertEqual(json.loads(res['results'])[0]['files'], mvc_files)
+
+        single_fs_prompt = main.build_system_prompt(
+            'code',
+            'javascript',
+            coding_context=context(
+                problem_title='Read, Transform, and Write Data',
+                problem_text='Write a Node.js script to read research_paper.txt and write uppercase_output.txt.',
+                language='javascript',
+                language_label='Node.js',
+                language_source='syntax',
+                confidence='inferred',
+                editor_language=None,
+                starter_code='',
+                existing_code='',
+                answer_format='full_program',
+                editor_kind='monaco',
+                extraction_complete=True,
+                active_file='index.js',
+                project_files=['package.json', 'index.js', 'research_paper.txt'],
+            ),
+        )
+        self.assertIn('index.js', single_fs_prompt)
+        self.assertIn('stream.Transform', single_fs_prompt)
+        self.assertIn('without module.exports', single_fs_prompt)
 
 
 if __name__ == '__main__': unittest.main()

@@ -241,7 +241,8 @@
         const problem = region ? clean(region,editor) : question?.text;
         if (!problem || problem.length < 20) throw new Error('Show the complete problem statement before scanning. Embedded or inaccessible frames may need to be opened directly.');
         if (problem.length > 60000 || snapshot?.value?.length > 60000) throw new Error('Problem or editor exceeds the 60000-character limit. Scan one complete problem at a time.');
-        const hasNodeSubmit = [...new Set([doc, targetDoc])].some(rootDoc => [...rootDoc.querySelectorAll('code,span,p,input')].some(node => visible(node) && !node.closest('#assistant-root')
+        const hasNodeSubmit = [...new Set([doc, targetDoc])].some(rootDoc => [...rootDoc.querySelectorAll('code,span,p,div,input,pre')].some(node => visible(node) && !node.closest('#assistant-root')
+            && (!node.matches('div') || node.childElementCount <= 1)
             && /\bccbp\s+submit\s+NJS[A-Z0-9]+\b/i.test((node as HTMLInputElement).value || node.textContent || '')));
         const resolved = resolve(settings.explicitLanguage,selected.filter(Boolean),snapshot?.language,snapshot?.value || '',problem,hasNodeSubmit);
         const source = snapshot?.value || '';

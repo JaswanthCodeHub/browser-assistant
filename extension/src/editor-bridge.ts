@@ -577,7 +577,7 @@ function browserAssistantInspectEditor(selector: string) {
         const ideProjectFiles = !workspace && kind === 'monaco'
             ? [...new Set([...(hostDoc.querySelectorAll?.('div[title]') || [])].filter(el => el.getClientRects?.().length > 0)
                 .map(el => cleanPath(el.getAttribute?.('title')))
-                .filter(name => /\.(?:js|cjs|mjs|ts|tsx|jsx|json|md|http|py|java|cpp|c|sql)$/i.test(name) && !name.includes('..')))]
+                .filter(name => /\.(?:js|cjs|mjs|ts|tsx|jsx|json|md|http|html|css|txt|py|java|cpp|c|sql)$/i.test(name) && !name.includes('..')))]
             : [];
         language = language || node.dataset.codeLanguage || node.dataset.language;
         return {

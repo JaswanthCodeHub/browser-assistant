@@ -212,7 +212,7 @@ test('CCBP Backend Open IDE pages detect Node.js, preserve Ace snippets without 
                 <p>Leave server.js and models/User.js unmodified. Implement authorizeRoles in middlewares/roleAuthorization.js and routes in routes/articleRoutes.js.</p>
             </div>
         </div>
-        <div><code>ccbp submit NJSCPHFBDM</code></div>
+        <div>ccbp submit NJSCPHFBDM</div>
     `;
     const mvc = fixture(mvcDom);
     const mvcCtx = await mvc.api.capture(mvc.document, async () => ({ok: false}), {url: 'https://learning.ccbp.in/question/82952cc9-1a5c-4c1d-89f9-c63d0fb593d3'});
@@ -225,19 +225,22 @@ test('same-origin IDE iframe inspection reads Monaco models and Explorer files w
     const monacoNode = {
         getClientRects: () => [1], closest: () => null,
         matches: s => s === '.monaco-editor',
-        getAttribute: () => 'file:///workspace/app.js',
+        getAttribute: () => 'file:///workspace/index.js',
         dataset: {},
     };
-    const explorerItem = {getClientRects: () => [1], getAttribute: () => 'package.json'};
+    const explorerItems = [
+        {getClientRects: () => [1], getAttribute: () => 'package.json'},
+        {getClientRects: () => [1], getAttribute: () => 'research_paper.txt'},
+    ];
     const frameDoc = {
-        querySelectorAll: selector => selector === '.monaco-editor' ? [monacoNode] : selector === 'div[title]' ? [explorerItem] : [],
+        querySelectorAll: selector => selector === '.monaco-editor' ? [monacoNode] : selector === 'div[title]' ? explorerItems : [],
     };
     const frameWin = {
         monaco: {
             editor: {
                 getEditors: () => [{
                     getDomNode: () => monacoNode,
-                    getModel: () => ({getValue: () => 'module.exports = app;', getLanguageId: () => 'javascript', uri: {path: '/workspace/app.js'}}),
+                    getModel: () => ({getValue: () => "const fs = require('fs');", getLanguageId: () => 'javascript', uri: {path: '/workspace/index.js'}}),
                 }],
             },
         },
@@ -253,7 +256,7 @@ test('same-origin IDE iframe inspection reads Monaco models and Explorer files w
     assert.equal(res.ok, true);
     assert.equal(res.kind, 'monaco');
     assert.equal(res.language, 'javascript');
-    assert.equal(res.value, 'module.exports = app;');
-    assert.equal(res.activeFile, 'app.js');
-    assert.deepEqual([...res.projectFiles], ['package.json']);
+    assert.equal(res.value, "const fs = require('fs');");
+    assert.equal(res.activeFile, 'index.js');
+    assert.deepEqual([...res.projectFiles], ['package.json', 'research_paper.txt']);
 });

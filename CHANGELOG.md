@@ -1,3 +1,9 @@
+# 3.0.15
+
+- Include `.html`, `.css`, and `.txt` workspace files in same-origin Monaco `Open IDE` file discovery (`extension/src/editor-bridge.ts`) and match plain `<div>ccbp submit NJS...</div>` containers in `extension/src/coding-context.ts`.
+- Refine Backend Development single-file and multi-file prompts (`server/main.py`, `server/coding_context.py`) from verified `Open IDE` workspaces (`Employee Management`, `Gadgets Page`, `Todo Application`, `Authentication`, `Append Text to File`, `Check File Access Permission`, `Read, Transform, and Write Data`) and Reading Materials: map `app/` diagram trees to workspace-root paths when appropriate, align `MONGODB_URL` / `dbName` / `require.main === module` guards, distinguish custom-ID vs `_id` Mongoose lookups and `?filter=field:value&sort=...` queries, and distinguish standalone `index.js` `fs`/stream scripts (no `module.exports`) from Express `app.js` modules.
+- Update regression tests (`extension/coding-context.test.cts`, `server/test_coding_context.py`) and `docs/CODING_ASSISTANCE.md`.
+
 # 3.0.14
 
 - Support same-origin IDE `<iframe>` inspection (`extension/src/coding-context.ts`, `extension/src/editor-bridge.ts`) so embedded Monaco editors (such as CCBP `Open IDE` `/ide/...`) and Explorer file metadata (`activeFile`, `projectFiles`) are read cleanly without touching cross-origin frames.

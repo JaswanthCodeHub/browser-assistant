@@ -1,3 +1,9 @@
+# Browser Assistant 3.0.15
+
+- Expand same-origin IDE Explorer discovery to include `.html`, `.css`, and `.txt` workspace files alongside code/JSON files, and broaden `ccbp submit NJS...` DOM container matching for Backend Coding Practice pages.
+- Incorporate verified CCBP `Open IDE` workspace layouts (`server.js` at workspace root vs `app/` markdown trees, `index.js` standalone `fs`/stream scripts without `module.exports` vs Express `module.exports = app;`, `MONGODB_URL` + `dbName` + `require.main === module` guards, and custom-ID vs `_id` / `filter=field:val` Mongoose patterns) into prompts and context guidance.
+- Update Backend IDE documentation and regression coverage in `extension/coding-context.test.cts` and `server/test_coding_context.py`.
+
 # Browser Assistant 3.0.14
 
 - Add read-only support for same-origin IDE `<iframe>` workspaces (including CCBP `Open IDE` Monaco editors and Explorer metadata) while keeping cross-origin frames isolated.

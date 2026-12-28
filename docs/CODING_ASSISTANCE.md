@@ -66,8 +66,8 @@ contract continues to supply three files.
 
 ## Sandpack and Backend Development projects
 
-- Split-pane Sandpack workspaces (`.sp-wrapper`, `.sp-file-explorer`, `.sp-code-editor`) and CCBP `Open IDE` Node.js practice pages (`#codingQuestionInfoContainer` with `ccbp submit NJS...` or same-origin `.monaco-editor` IDE iframes) preserve read-only `.ace_editor` example blocks inside descriptions (stripping line-number gutters) and collect workspace file metadata when available.
-- Multi-file Node.js, Express, SQLite, File System/Streams, and Mongoose MVC (`models/`, `controllers/`, `routes/`, `middlewares/`) questions use `answer_format: "multiple_files"` or `"full_program"`, validate per-file syntax (including `.tsx` and JS/TS spread/rest syntax), preserve CommonJS `module.exports` and pre-provided scaffold boundaries, and render independent per-file copy cards in the panel.
+- Split-pane Sandpack workspaces (`.sp-wrapper`, `.sp-file-explorer`, `.sp-code-editor`) and CCBP `Open IDE` Node.js practice pages (`#codingQuestionInfoContainer` with `ccbp submit NJS...` or same-origin `.monaco-editor` IDE iframes) preserve read-only `.ace_editor` example blocks inside descriptions (stripping line-number gutters) and collect workspace file metadata (including `.html`/`.css`/`.txt` alongside JS/TS/JSON files) when available.
+- Multi-file Node.js, Express, SQLite, File System/Streams, and Mongoose MVC (`server.js`, `models/`, `controllers/`, `routes/`, `middlewares/`) questions use `answer_format: "multiple_files"` or `"full_program"`, map `app/` diagram references to actual workspace-root paths when no `app/` directory is present, distinguish standalone `index.js` `fs`/stream scripts (no `module.exports`, even if `package.json` `"main"` is `"app.js"`) from Express `module.exports = app;` modules, apply `MONGODB_URL` + `require.main === module` + custom-ID vs `_id` lookup conventions, validate per-file syntax (including `.tsx` and JS/TS spread/rest syntax), and render independent per-file copy cards in the panel.
 
 ## Verification and limits
 
