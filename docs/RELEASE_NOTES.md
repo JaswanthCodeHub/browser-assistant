@@ -1,3 +1,9 @@
+# Browser Assistant 3.0.18
+
+- Fix false-positive `TODO` placeholder rejections on SQL `todo` table queries (`Todo Application`), cut duplicate `problem_text` token bloat in `context_instructions` for long multi-file problems (`Movie Management System`), avoid JS syntax-parsing `.env`/config files (`Employee Management`), and normalize synthetic `app/` diagram prefixes to workspace-root paths in CCBP Node MVC outputs.
+- Enforce `bcrypt` hashing/comparison in SQLite JWT/Auth prompts, relative mounted sub-router paths + flattened `authorizeRoles` args in RBAC prompts, and `full_program` detection for `UTF-8 encoding` script tasks.
+- Add regression tests across `extension/coding-context.test.cts` and `server/test_coding_context.py`.
+
 # Browser Assistant 3.0.17
 
 - Fix `Scan (Vision)` reliability on long scrollable multi-file backend and split-pane coding pages by preserving offscreen `SOURCE COMPLETENESS` across both primary generation and Vision code review when full `coding_context.problem_text` is supplied, and expanding the initial Vision token ceiling to `6144` for `multiple_files` tasks.

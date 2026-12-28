@@ -167,7 +167,7 @@
         if (/\bclass\s+\w+/.test(source)) return 'class_method';
         if (/^\s*(?:export\s+)?(?:async\s+)?(?:def|function|fn|func)\s+\w+\s*\(|\b\w+\s+\w+\s*\([^;]*\)\s*\{/m.test(source)) return 'function';
         if (/\b(?:react|frontend component|jsx|tsx)\b/i.test(problem)) return 'component';
-        if (/\b(?:input format|standard input|stdin|write a (?:program|node\.?js script)|express|mongoose|sqlite|fs\.|fs\s+module|readFile|writeFile|appendFile|mkdir|readdir|readFileSync|createReadStream|createWriteStream|readable\s+stream|writable\s+stream|transform\s+stream|module\.exports|default\s+export\s+syntax|commonjs|sendFile|bcrypt|jsonwebtoken|app\.(?:get|post|put|delete))\b/i.test(problem)) return 'full_program';
+        if (/\b(?:input format|standard input|stdin|write a (?:program|script|node\.?js script)|utf-?8\s+encoding|express|mongoose|sqlite|fs\.|fs\s+module|readFile|writeFile|appendFile|mkdir|readdir|readFileSync|createReadStream|createWriteStream|readable\s+stream|writable\s+stream|transform\s+stream|module\.exports|default\s+export\s+syntax|commonjs|sendFile|bcrypt|jsonwebtoken|app\.(?:get|post|put|delete))\b/i.test(problem)) return 'full_program';
         return 'unknown';
     }
     function findRegion(doc, editor) {

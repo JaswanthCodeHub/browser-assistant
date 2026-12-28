@@ -1,3 +1,13 @@
+# 3.0.18
+
+- Fix live QA failures discovered by running all 31/31 CCBP Backend exercises locally:
+  - Avoid false-positive `TODO` placeholder rejections in `validate_code_completeness` on SQL queries/table names like `FROM todo` / `CREATE TABLE todo` (`NJSCPRHNKY`), while still rejecting actual `TODO:` / `// TODO` / `# todo:` comments and `FIXME`/`TBD`/code fences.
+  - Omit duplicate `problem_text` inside `context_instructions` when `content.text` already carries the full problem text (`server/coding_context.py`, `server/main.py`), cutting token size so long problems (`NJSCPFGDL2`) fit comfortably within model TPM limits.
+  - Automatically strip synthetic `app/` directory prefixes in `normalize_project_files_response` when CCBP Node MVC files map to root workspace files and `project_files` has no `app/` prefix.
+  - Treat `.env` / config / Markdown / `.txt` / `.http` files in multi-file outputs as non-code config/text inside `_project_file_language` rather than parsing `MONGODB_URL=mongodb+srv://...` as JavaScript (`NJSCPKWK3Q`).
+  - Strengthen Node.js prompts for `bcrypt.hash`/`bcrypt.compare` in SQLite auth, relative sub-router paths (`/protected` under `/users`), and `roles.flat()` in RBAC middleware; match `"Write a script ... UTF-8 encoding"` as `full_program` in `extension/src/coding-context.ts`.
+- Add regression tests in `extension/coding-context.test.cts` and `server/test_coding_context.py`.
+
 # 3.0.17
 
 - Preserve offscreen `SOURCE COMPLETENESS` in `Scan (Vision)` primary and reviewer prompts (`server/main.py`) when complete extracted `coding_context.problem_text` accompanies a tall multi-file coding screenshot (and raise multi-file Vision token budget to `6144`), preventing false rejection when long CCBP Backend or Topin split-pane problems span multiple scroll viewports.

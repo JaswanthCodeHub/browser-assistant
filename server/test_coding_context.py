@@ -331,5 +331,35 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('scrolled offscreen when it is fully present in the extracted problem text', calls[1]['messages'][1]['content'][0]['text'])
         self.assertEqual(json.loads(res['results'])[0]['files'], mvc_files)
 
+    def test_todo_sql_table_not_rejected_and_synthetic_app_prefix_stripped_and_deduped(self):
+        todo_sql_js = "const sql = `CREATE TABLE IF NOT EXISTS todo (id INTEGER, todo TEXT); SELECT * FROM todo WHERE status = ?;`;\nmodule.exports = sql;\n"
+        main.validate_code_completeness(todo_sql_js, language='javascript')
+        with self.assertRaises(ValueError):
+            main.validate_code_completeness("const x = 1;\n// TODO: finish\n", language='javascript')
+        with self.assertRaises(ValueError):
+            main.validate_code_completeness("const x = 1;\n// todo: finish\n", language='javascript')
+
+        app_prefixed = json.dumps([{
+            'type': 'code',
+            'language': 'javascript',
+            'files': {
+                'app/server.js': "const express = require('express'); module.exports = express();",
+                'app/.env': "PORT=3000\nMONGODB_URL=mongodb+srv://username:password@cluster.mongodb.net/employee_db\n",
+                'app/models/Employee.js': "const mongoose = require('mongoose'); module.exports = mongoose.model('Employee', new mongoose.Schema({}));",
+            },
+            'approach': 'Root layout.',
+        }])
+        mvc_ctx = context(
+            language='javascript', language_label='Node.js', language_source='syntax', confidence='inferred',
+            editor_language=None, starter_code='', existing_code='', answer_format='multiple_files',
+            editor_kind='none', extraction_complete=False,
+        )
+        normalized = json.loads(main.validate_code_results(app_prefixed, 'javascript', True, '', coding_context=mvc_ctx))
+        self.assertEqual(sorted(normalized[0]['files'].keys()), ['.env', 'models/Employee.js', 'server.js'])
+
+        deduped = main.context_instructions(mvc_ctx, include_problem_text=False)
+        self.assertIn('"problem_text_included_above": true', deduped)
+        self.assertNotIn(mvc_ctx.problem_text, deduped)
+
 
 if __name__ == '__main__': unittest.main()

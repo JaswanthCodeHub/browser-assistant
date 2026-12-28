@@ -260,3 +260,19 @@ test('same-origin IDE iframe inspection reads Monaco models and Explorer files w
     assert.equal(res.activeFile, 'index.js');
     assert.deepEqual([...res.projectFiles], ['package.json', 'research_paper.txt']);
 });
+
+test('CCBP UTF-8 script prompt resolves to full_program rather than unknown', async () => {
+    const utf8Dom = `
+        <div id="codingQuestionInfoContainer">
+            <div id="mark-down">
+                <h2>Write Content to File</h2>
+                <p>Write a script that writes the following content to the info.txt file using UTF-8 encoding and overwriting the file if it already exists.</p>
+            </div>
+        </div>
+        <div><code>ccbp submit NJSCPEI386</code></div>
+    `;
+    const utf8Page = fixture(utf8Dom);
+    const utf8Ctx = await utf8Page.api.capture(utf8Page.document, async () => ({ok: false}), {url: 'https://learning.ccbp.in/question/721de4d5-6b33-40df-b77c-dbaa8f37016f'});
+    assert.equal(utf8Ctx.language, 'javascript');
+    assert.equal(utf8Ctx.answer_format, 'full_program');
+});
