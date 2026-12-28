@@ -361,5 +361,79 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"problem_text_included_above": true', deduped)
         self.assertNotIn(mvc_ctx.problem_text, deduped)
 
+    async def test_vision_code_review_recovers_from_invalid_json_and_cropped_screenshot_using_extracted_context(self):
+        starter = 'class Solution:\n    def findKthLargest(self, nums: List[int], k: int) -> int:\n        pass\n'
+        solution = 'import heapq\nclass Solution:\n    def findKthLargest(self, nums: List[int], k: int) -> int:\n        return heapq.nlargest(k, nums)[-1]\n'
+        ctx = context(
+            page_url='https://leetcode.com/problems/kth-largest-element-in-an-array/',
+            problem_title='Kth Largest Element in an Array',
+            problem_text='Given an integer array nums and an integer k, return the kth largest element in the array. Example 1: nums = [3,2,1,5,6,4], k = 2 Output: 5.',
+            language='python',
+            language_label='Python3',
+            language_source='selected',
+            confidence='certain',
+            editor_language='python',
+            starter_code=starter,
+            existing_code=starter,
+            answer_format='class_method',
+            editor_kind='monaco',
+            extraction_complete=True,
+        )
+        gen_payload = json.dumps([{
+            'type': 'code', 'language': 'python', 'title': 'Solution',
+            'code': solution, 'approach': 'Min-heap / nlargest.', 'time_complexity': 'O(n log k)', 'space_complexity': 'O(k)',
+        }])
+        buffer = BytesIO(); Image.new('RGB', (2, 2)).save(buffer, format='PNG')
+        encoded = 'data:image/png;base64,' + base64.b64encode(buffer.getvalue()).decode()
+
+        # 1. Malformed json_object response from vision reviewer recovers via unforced retry
+        calls = []
+        def complete_json_retry(**kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                content = gen_payload
+            elif len(calls) == 2:
+                content = 'not json verdict'
+            else:
+                content = '{"verdict":"pass","issues":[]}'
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+        client1 = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=complete_json_retry)))
+        with patch.object(main, 'VISION_MODELS', ['qwen/qwen3.8-27b']), patch.object(main, 'get_groq_client', return_value=client1), patch.object(main, '_groq_clients', [client1]):
+            res = await main.solve_vision(main.VisionContent(
+                image=encoded, text=ctx.problem_text, url=ctx.page_url, coding_context=ctx, verify_answer=True,
+            ))
+        self.assertTrue(res['code_reviewed'])
+        self.assertEqual(calls[1]['response_format'], {'type': 'json_object'})
+        self.assertNotIn('response_format', calls[2])
+
+        # 2. Cropped screenshot rejection in vision review falls back cleanly to independent text code review
+        vision_calls = []
+        def complete_cropped(**kwargs):
+            vision_calls.append(kwargs)
+            content = gen_payload if len(vision_calls) in {1, 3, 5} else '{"verdict":"fail","issues":["The top of the problem description is scrolled offscreen in the screenshot."]}'
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+        client2 = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=complete_cropped)))
+        text_reviewer = AsyncMock(return_value='{"verdict":"pass","issues":[]}')
+        with patch.object(main, 'VISION_MODELS', ['qwen/qwen3.8-27b']), patch.object(main, 'get_groq_client', return_value=client2), patch.object(main, '_groq_clients', [client2]), \
+             patch.object(main, 'try_independent_code_review', text_reviewer):
+            res2 = await main.solve_vision(main.VisionContent(
+                image=encoded, text=ctx.problem_text, url=ctx.page_url, coding_context=ctx, verify_answer=True,
+            ))
+        self.assertTrue(res2['code_reviewed'])
+        text_reviewer.assert_awaited_once()
+
+        # 3. Screenshot-only scan (no extracted text) with unconfirmed review still returns HTTP 422 with clear reason
+        def complete_unconfirmed(**kwargs):
+            content = gen_payload if not kwargs.get('response_format') else '{"verdict":"fail","issues":["The constraints are cropped in the screenshot."]}'
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+        client3 = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=complete_unconfirmed)))
+        with patch.object(main, 'VISION_MODELS', ['qwen/qwen3.8-27b']), patch.object(main, 'get_groq_client', return_value=client3), patch.object(main, '_groq_clients', [client3]):
+            with self.assertRaises(main.HTTPException) as caught:
+                await main.solve_vision(main.VisionContent(
+                    image=encoded, text='', url=ctx.page_url, practice_type='code', language='python', verify_answer=True,
+                ))
+        self.assertEqual(caught.exception.status_code, 422)
+        self.assertEqual(caught.exception.detail['reason'], 'unreadable_evidence')
+
 
 if __name__ == '__main__': unittest.main()

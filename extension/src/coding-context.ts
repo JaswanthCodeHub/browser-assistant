@@ -27,11 +27,15 @@
         && node.ownerDocument.defaultView?.getComputedStyle(node).visibility !== 'hidden';
     const isReadOnlyEditor = node => node.matches('[readonly],[disabled],[aria-readonly="true"],.ace_read-only,.cm-readonly')
         || Boolean(node.querySelector('textarea[readonly],textarea[disabled],[contenteditable="false"][role="textbox"]'));
-    const snippetContainer = '#codingQuestionInfoContainer,#mark-down,[data-testid="markdown-codeblock"],.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="CodingQuestion" i]';
+    const snippetContainer = '#codingQuestionInfoContainer,#mark-down,[data-testid="markdown-codeblock"],[data-track-load="description_content"],#qd-content,.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="CodingQuestion" i]';
     function choose(doc, allowPlain = false) {
         const pickIn = rootDoc => {
-            const candidates = [...rootDoc.querySelectorAll(editors + (allowPlain ? ',textarea,[contenteditable="true"]' : ''))].filter(node => !node.parentElement?.closest(editors) && visible(node)
+            const rich = [...rootDoc.querySelectorAll(editors)].filter(node => !node.parentElement?.closest(editors) && visible(node)
                 && !isReadOnlyEditor(node) && !node.closest(snippetContainer));
+            const candidates = rich.length || !allowPlain
+                ? rich
+                : [...rootDoc.querySelectorAll('textarea,[contenteditable="true"]')].filter(node => !node.parentElement?.closest(editors) && visible(node)
+                    && !isReadOnlyEditor(node) && !node.closest(snippetContainer));
             const active = candidates.filter(node => node === rootDoc.activeElement || node.contains(rootDoc.activeElement));
             if (active.length === 1) return active[0];
             if (candidates.length === 1) return candidates[0];
@@ -65,10 +69,10 @@
         const codeEditor = [...wrappers[0].querySelectorAll('.sp-code-editor')].find(visible);
         return codeEditor || wrappers[0];
     }
-    const descriptionSelector = '#codingQuestionInfoContainer,[data-coding-question],.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="CodingQuestion" i],[class*="problemStatement" i],main,article';
-    const proseContainer = '.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="CodingQuestion" i],[class*="problemStatement" i]';
+    const descriptionSelector = '#codingQuestionInfoContainer,[data-coding-question],[data-track-load="description_content"],#qd-content,.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="CodingQuestion" i],[class*="problemStatement" i],main,article';
+    const proseContainer = '[data-track-load="description_content"],#qd-content,.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="CodingQuestion" i],[class*="problemStatement" i]';
     function selectedLanguage(doc, editor) {
-        const read = scope => [...scope.querySelectorAll('[data-code-language],select,[role="combobox"],[aria-haspopup="listbox"],button,span')]
+        const read = (scope, allowGenericButtons = false) => [...scope.querySelectorAll('[data-code-language],select,[role="combobox"],[aria-haspopup="listbox"],[aria-label*="language" i]' + (allowGenericButtons ? ',button,span' : ''))]
             .filter(node => visible(node) && !node.closest(`${editors},.sp-wrapper,pre,code,[role="listbox"],[role="option"]`)
                 && (node.matches('[data-code-language],select,[role="combobox"],[aria-haspopup="listbox"]') || !node.closest(proseContainer)))
             .map(node => normalize(node.selectedOptions?.[0]?.textContent || node.textContent) || normalize(node.dataset.codeLanguage)
@@ -76,10 +80,10 @@
         // A toolbar belonging to one editor outranks unrelated page controls.
         for (let scope = editor?.parentElement; scope && scope !== doc.body; scope = scope.parentElement) {
             if ([...scope.querySelectorAll(editors)].filter(visible).length > 1) break;
-            const found = read(scope);
+            const found = read(scope, true);
             if (found.length) return found;
         }
-        return read(doc);
+        return read(doc, false);
     }
     function clean(node, activeEditor = null) {
         const copy = node.cloneNode(true);
@@ -203,10 +207,10 @@
             return {...context,context_fingerprint:fingerprint(context),request_id:crypto.randomUUID()};
         }
         let editor: any = choose(doc,settings.force || Boolean(question)
-            || Boolean(doc.querySelector('[data-coding-question],.problem-statement,.problem-description')));
+            || Boolean(doc.querySelector('[data-coding-question],[data-track-load="description_content"],#qd-content,.problem-statement,.problem-description')));
         if (!editor) editor = chooseWorkspace(doc);
         const explicitCodingRegion = !doc.querySelector('input[type="radio"],input[type="checkbox"]')
-            && Boolean(doc.querySelector('#codingQuestionInfoContainer,[data-coding-question],[class*="CodingQuestion" i]'));
+            && Boolean(doc.querySelector('#codingQuestionInfoContainer,[data-coding-question],[data-track-load="description_content"],#qd-content,[class*="CodingQuestion" i]'));
         if (!editor && !question && !settings.force && !explicitCodingRegion) return null;
         let snapshot = null;
         if (editor) {

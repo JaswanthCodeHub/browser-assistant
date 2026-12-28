@@ -1,3 +1,10 @@
+# 3.0.20
+
+- Fix `Scan (Vision)` coding review failures (`HTTP 422: The code could not be confirmed against the screenshot`) on LeetCode and split-pane coding sites:
+  - Add `[data-track-load="description_content"]` and `#qd-content` to coding description/prose/snippet selectors (`extension/src/coding-context.ts`), keep rich editors from colliding with unrelated `<textarea>` inputs (such as custom testcases), limit generic `button`/`span` language detection to the editor's own container instead of page-wide elements, and add single-model `monaco.editor.getModels()` fallback in `browserAssistantInspectEditor` (`extension/src/editor-bridge.ts`).
+  - Make `Scan (Vision)` code review resilient (`server/main.py`): normalize verdict casing in `parse_code_review`, retry once without `response_format` if the vision reviewer returns malformed JSON, avoid contradicting complete `coding_context.problem_text` with screenshot-only failure wording, fall back to `try_independent_code_review` against extracted context when the screenshot itself is scrolled/cropped, and include the underlying review failure detail in `VisionUnconfirmedError`.
+- Add regression tests in `extension/coding-context.test.cts` and `server/test_coding_context.py`.
+
 # 3.0.19
 
 - Restore the one-click `Paste` button (`extension/src/content.ts`, `extension/src/background.ts`, `extension/src/editor-bridge.ts`, `extension/styles.css`) next to `Copy` on every scanned code card so clicking `Paste` inserts the code directly into the active CCBP IDE (`learning.ccbp.in` Ace/Monaco, same-origin `/ide/...` iframe, or matching `Open IDE` `ide.ccbp.in` tab), Sandpack CodeMirror 6 workspace, CCBP HTML/CSS/JS web project editor, CodeMirror 5, or focused code editor without running or submitting automatically.

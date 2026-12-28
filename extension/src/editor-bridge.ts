@@ -521,7 +521,11 @@ function browserAssistantInspectEditor(selector: string) {
         let value, language = null, kind, complete = true, monacoActiveFile: string | null = null;
         if (node.matches('.monaco-editor')) {
             const editor = hostWin.monaco?.editor?.getEditors?.().find(item => item.getDomNode() === node);
-            const model: any = editor?.getModel();
+            let model: any = editor?.getModel();
+            if (!model && nodes.length === 1) {
+                const models = hostWin.monaco?.editor?.getModels?.() || [];
+                if (models.length === 1) model = models[0];
+            }
             if (!model) throw new Error('Monaco model API unavailable.');
             value = model.getValue(); language = model.getLanguageId?.(); kind = 'monaco';
             const uri = model.uri?.path || model.uri?.toString?.() || node.getAttribute?.('data-uri') || '';

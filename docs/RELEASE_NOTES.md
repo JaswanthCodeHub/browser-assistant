@@ -1,3 +1,10 @@
+# Browser Assistant 3.0.20
+
+- Fix `Scan (Vision)` coding review rejections (`HTTP 422: The code could not be confirmed against the screenshot`) on LeetCode and scrolled split-pane coding workspaces:
+  - Capture `[data-track-load="description_content"]` / `#qd-content` statements cleanly (`extension/src/coding-context.ts`), prevent testcase/comment `<textarea>` fields from colliding with rich editors, keep document-level language checks scoped to explicit controls, and support single-model `monaco.editor.getModels()` inspection (`extension/src/editor-bridge.ts`).
+  - Retry malformed vision code reviews without `json_object` constraints, fall back to `try_independent_code_review` against complete extracted `coding_context` when a scrolled/cropped screenshot causes a vision-review rejection, and surface the exact confirmation failure reason (`server/main.py`).
+- Add regression coverage in `extension/coding-context.test.cts` and `server/test_coding_context.py`.
+
 # Browser Assistant 3.0.19
 
 - Restore the one-click **Paste** button next to **Copy** on generated code cards (`extension/src/content.ts`, `extension/src/background.ts`, `extension/src/editor-bridge.ts`): clicking **Paste** immediately inserts the card's code into the target CCBP IDE (`learning.ccbp.in` Ace/Monaco, same-origin `/ide/...` iframe, or matching `Open IDE` `ide.ccbp.in` tab), Sandpack file tab, or web-project editor without auto-submitting.

@@ -454,3 +454,57 @@ test('browserAssistantPasteEditor pastes into Web Project, Sandpack, Monaco IDE,
     // Reject traversal path
     assert.equal((await iframeCtx.browserAssistantPasteEditor('x', '../secret.js')).ok, false);
 });
+
+test('LeetCode description_content, Monaco model fallback, and rich-editor precedence ignore testcase textareas and page prose', async () => {
+    const leetDom = `
+        <div class="tabs"><button>Description</button><button>Hints</button><span>Go</span></div>
+        <div data-track-load="description_content">
+            <p>215. Kth Largest Element in an Array. Given an integer array nums and an integer k, return the kth largest element in the array.</p>
+            <pre>Example 1: nums = [3,2,1,5,6,4], k = 2 -> 5</pre>
+        </div>
+        <div class="editor-pane">
+            <button>Python3</button>
+            <div class="monaco-editor"></div>
+        </div>
+        <textarea placeholder="Custom testcase"></textarea>
+    `;
+    const {api, document} = fixture(leetDom);
+    const chosen = api.choose(document, true);
+    assert.equal(chosen.className, 'monaco-editor');
+
+    const captured = await api.capture(document, async () => ({
+        ok: true,
+        value: 'class Solution:\n    def findKthLargest(self, nums: List[int], k: int) -> int:\n        pass',
+        language: 'python',
+        kind: 'monaco',
+        complete: true,
+    }), {url: 'https://leetcode.com/problems/kth-largest-element-in-an-array/'});
+    assert.equal(captured.language, 'python');
+    assert.equal(captured.answer_format, 'class_method');
+    assert.match(captured.problem_text, /Kth Largest Element in an Array/);
+    assert.doesNotMatch(captured.problem_text, /Hints/);
+
+    // Monaco single-model fallback in inspectEditor when getEditors() is empty
+    const bridgeSrc = fs.readFileSync(`${__dirname}/editor-bridge.js`, 'utf8');
+    const monacoNode = {
+        getClientRects: () => [1], closest: () => null,
+        matches: s => s === '.monaco-editor',
+        dataset: {},
+    };
+    const modelCtx = vm.createContext({
+        window: {
+            monaco: {
+                editor: {
+                    getEditors: () => [],
+                    getModels: () => [{getValue: () => 'class Solution: pass', getLanguageId: () => 'python', uri: {path: '/solution.py'}}],
+                },
+            },
+        },
+        document: {querySelectorAll: () => [monacoNode]},
+    });
+    vm.runInContext(bridgeSrc, modelCtx);
+    const inspected = modelCtx.browserAssistantInspectEditor('.monaco-editor');
+    assert.equal(inspected.ok, true);
+    assert.equal(inspected.language, 'python');
+    assert.equal(inspected.value, 'class Solution: pass');
+});
