@@ -159,4 +159,25 @@ test('CM6 cmView fallback and Sandpack static reader work without global EditorV
     assert.equal(res.language, 'javascript');
     assert.equal(res.activeFile, 'app.js');
     assert.deepEqual([...res.projectFiles], ['app.js', 'package.json']);
+
+    // If an HTML/CSS tab is open inside a React/TS Sandpack project, infer the primary code language.
+    const tsxWrapper = {
+        querySelectorAll: selector => selector.includes('sp-file-explorer')
+            ? [{getAttribute: () => '/index.html'}, {getAttribute: () => '/src/App.tsx'}, {getAttribute: () => '/package.json'}] : [],
+        querySelector: selector => selector.includes('data-active') ? {getAttribute: () => '/index.html'} : null,
+        matches: s => s.includes('.sp-wrapper'),
+    };
+    const htmlCode = {textContent: '<div id="root"></div>'};
+    const spNode = {
+        getClientRects: () => [1],
+        closest: selector => selector === '.sp-wrapper' ? tsxWrapper : null,
+        matches: selector => selector.includes('.sp-code-editor'),
+        querySelector: selector => selector.includes('pre.sp-cm') ? htmlCode : null,
+        dataset: {},
+    };
+    const tsxCtx = vm.createContext({window: {}, document: {querySelectorAll: () => [spNode]}});
+    vm.runInContext(src, tsxCtx);
+    const tsxRes = tsxCtx.browserAssistantInspectEditor('.sp-code-editor');
+    assert.equal(tsxRes.ok, true);
+    assert.equal(tsxRes.language, 'typescript');
 });

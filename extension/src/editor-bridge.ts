@@ -463,7 +463,7 @@ function browserAssistantInspectEditor(selector: string) {
                 let fiber = fiberKey ? (wrapper as any)[fiberKey] : null;
                 let foundFiles: Record<string, any> | null = null;
                 for (let depth = 0; fiber && depth < 35; depth++, fiber = fiber.return) {
-                    const candidate = fiber.memoizedProps?.files || fiber.memoizedProps?.value?.files;
+                    const candidate = fiber.memoizedProps?.files || fiber.memoizedProps?.value?.files || fiber.memoizedProps?.value?.sandpack?.files;
                     if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)
                         && Object.values(candidate).some(entry => typeof entry === 'string' || typeof (entry as any)?.code === 'string')) {
                         foundFiles = candidate;
@@ -546,9 +546,9 @@ function browserAssistantInspectEditor(selector: string) {
         if (typeof value !== 'string' || value.length > 60000) throw new Error('Editor source is unavailable or exceeds 60000 characters.');
         const wrapper = node.closest?.('.sp-wrapper') || (node.matches?.('.sp-wrapper') ? node : null);
         const workspace = readSandpackWorkspace(wrapper);
-        if (!language && workspace) {
-            language = languageFromFile(workspace.activeFile);
-            if (!language) {
+        if (workspace) {
+            if (!language) language = languageFromFile(workspace.activeFile);
+            if (!language || ['html', 'css'].includes(language)) {
                 const codeLanguages = [...new Set(workspace.projectFiles.map(languageFromFile).filter(Boolean))]
                     .filter(lang => !['html', 'css'].includes(lang));
                 if (codeLanguages.length === 1) language = codeLanguages[0];

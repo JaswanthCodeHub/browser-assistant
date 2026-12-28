@@ -211,5 +211,27 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"files":', generator.await_args.args[0][-1]['content'])
         self.assertEqual(json.loads(res['results'])[0]['files'], valid_files)
 
+    def test_tsx_and_css_files_validate_inside_typescript_multi_file_project(self):
+        ctx = context(
+            language='typescript',
+            language_label='TypeScript',
+            language_source='model',
+            editor_language='typescript',
+            starter_code='',
+            existing_code='',
+            answer_format='multiple_files',
+            editor_kind='sandpack',
+            active_file='src/App.tsx',
+            project_files=['index.html', 'src/App.tsx', 'src/App.css', 'package.json'],
+        )
+        files = {
+            'src/App.tsx': "export default function App() {\n  const props = { role: 'main' };\n  return <div {...props}>Hello</div>;\n}\n",
+            'src/App.css': ".box { color: #222; }\n",
+        }
+        payload = json.dumps([{'type': 'code', 'language': 'typescript', 'files': files, 'approach': 'React TSX component and CSS.'}])
+        validated = json.loads(main.validate_code_results(payload, 'typescript', True, ctx.starter_code, coding_context=ctx))
+        self.assertEqual(validated[0]['files'], files)
+        self.assertEqual(validated[0]['language'], 'typescript')
+
 
 if __name__ == '__main__': unittest.main()

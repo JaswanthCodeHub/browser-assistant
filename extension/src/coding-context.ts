@@ -135,7 +135,7 @@
     function languageError(message) { return Object.assign(new Error(message),{code:'coding_language_required'}); }
     function isMultiFileTask(problem, language, workspace = null) {
         if (language === 'web') return true;
-        if (!['javascript', 'typescript', 'python', 'java', 'go', 'php', 'ruby'].includes(language)) return false;
+        if (!['javascript', 'typescript', 'python', 'java', 'go', 'php', 'ruby', 'html', 'css'].includes(language)) return false;
         const files = Array.isArray(workspace?.projectFiles) ? workspace.projectFiles : [];
         if (files.length > 1) return true;
         const fileRefs = new Set((problem.match(/\b(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.(?:js|cjs|mjs|jsx|ts|tsx|py|java|go|php|rb)\b/gi) || [])

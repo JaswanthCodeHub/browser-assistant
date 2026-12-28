@@ -256,7 +256,7 @@ def _verify_main_mcp_oauth_token(token: str):
     return verify_oauth_access_token(token, get_agentic_orchestrator().store)
 
 
-app = FastAPI(title="Browser Assistant API", version="3.0.11", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="3.0.12", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,
@@ -759,6 +759,7 @@ def code_language_mismatch(code: str, language: str) -> str | None:
         "cpp": [r"#\s*include\s*<", r"\busing\s+namespace\s+std\b", r"\b(?:std::)?(?:cout|cin)\b", r"\bvector\s*<", r"\bint\s+main\s*\("],
         "java": [r"\bpublic\s+class\s+\w+", r"\bclass\s+\w+", r"\bSystem\.out\.print", r"\bpublic\s+static\s+void\s+main\s*\("],
         "javascript": [r"\b(?:const|let)\s+\w+\s*=", r"\bconsole\.log\s*\(", r"=>", r"\basync\s+function\b", r"\bfetch\s*\("],
+        "typescript": [r"\binterface\s+\w+", r"\btype\s+\w+\s*=", r":\s*(?:string|number|boolean|unknown|never|void)\b", r"\bimport\s+type\b"],
         "c": [r"#\s*include\s*<stdio\.h>", r"\bprintf\s*\(", r"\bscanf\s*\("],
         "csharp": [r"\busing\s+System\s*;", r"\bConsole\.Write(?:Line)?\s*\(", r"\bnamespace\s+\w+"],
         "go": [r"(?m)^\s*package\s+\w+", r"\bfunc\s+(?:main|\w+)\s*\(", r"\bfmt\.Print"],
@@ -782,10 +783,14 @@ def code_language_mismatch(code: str, language: str) -> str | None:
         cpp_only_markers = (r"\busing\s+namespace\s+std\b", r"\bstd::", r"\b(?:cout|cin)\b", r"\bvector\s*<")
         if language == "cpp" or not any(re.search(pattern, stripped) for pattern in cpp_only_markers):
             return None
+    if {detected, language} == {"javascript", "typescript"}:
+        ts_only_markers = (r"\binterface\s+\w+", r"\btype\s+\w+\s*=", r":\s*(?:string|number|boolean|unknown|never|void)\b", r"\bimport\s+type\b")
+        if language == "typescript" or not any(re.search(pattern, stripped) for pattern in ts_only_markers):
+            return None
     return detected
 
 
-def validate_code_syntax(code: str, language: str) -> None:
+def validate_code_syntax(code: str, language: str, *, parser_name: str | None = None) -> None:
     """Reject code that the requested language parser cannot parse."""
     if language == "python":
         try:
@@ -793,7 +798,7 @@ def validate_code_syntax(code: str, language: str) -> None:
         except SyntaxError as exc:
             raise ValueError(f"Generated Python code has a syntax error: {exc.msg}") from exc
     try:
-        syntax_tree = get_parser(language).parse(code.encode("utf-8"))
+        syntax_tree = get_parser(parser_name or language).parse(code.encode("utf-8"))
     except Exception as exc:
         raise ValueError(f"Could not validate {LANGUAGE_NAMES[language]} syntax: {exc}") from exc
     if syntax_tree.root_node.has_error:
@@ -823,13 +828,13 @@ def python_placeholder_ellipsis(code: str) -> bool:
     return False
 
 
-def js_placeholder_ellipsis(code: str, language: str) -> bool:
+def js_placeholder_ellipsis(code: str, language: str, *, parser_name: str | None = None) -> bool:
     """Allow JS/TS spread/rest syntax and strings, while rejecting stub ellipses."""
     if '...' not in code and '\u2026' not in code:
         return False
     try:
         data = code.encode('utf-8')
-        root = get_parser(language).parse(data).root_node
+        root = get_parser(parser_name or language).parse(data).root_node
     except Exception:
         return True
     if root.has_error:
@@ -857,14 +862,14 @@ def js_placeholder_ellipsis(code: str, language: str) -> bool:
     return '...' in cleaned or '\u2026' in cleaned
 
 
-def validate_code_completeness(code: str, allow_ellipsis: bool = False, *, language: str | None = None) -> None:
+def validate_code_completeness(code: str, allow_ellipsis: bool = False, *, language: str | None = None, parser_name: str | None = None) -> None:
     """Reject common signs that the model returned a truncated or placeholder solution."""
     if re.search(r"```|(?:^|\s)(?:TODO|FIXME|TBD)(?:\b|:)", code, flags=re.IGNORECASE):
         raise ValueError("Generated code contains a code fence or unfinished placeholder")
     if language == 'python':
         placeholder = python_placeholder_ellipsis(code)
     elif language in {'javascript', 'typescript'}:
-        placeholder = js_placeholder_ellipsis(code, language)
+        placeholder = js_placeholder_ellipsis(code, language, parser_name=parser_name)
     else:
         placeholder = '...' in code or '\u2026' in code
     if not allow_ellipsis and placeholder:
@@ -1074,9 +1079,10 @@ def validate_code_results(results_json: str, language: str, require_code: bool =
                     except ValueError as exc:
                         raise ValueError(f'Generated JSON file {path} is invalid: {exc}') from exc
                 elif file_lang in LANGUAGE_NAMES:
-                    validate_code_completeness(source, language=file_lang)
+                    parser_name = 'tsx' if path.lower().endswith('.tsx') else None
+                    validate_code_completeness(source, language=file_lang, parser_name=parser_name)
                     if file_lang in {'html', 'css', 'sql'} or file_lang in SUPPORTED:
-                        validate_code_syntax(source, file_lang)
+                        validate_code_syntax(source, file_lang, parser_name=parser_name)
                     mismatch = code_language_mismatch(source, file_lang)
                     if mismatch:
                         raise ValueError(
@@ -1838,7 +1844,7 @@ async def _solve_questions_impl(content: PageContent):
     errors = []
     code_review_failed = False
     strict_code_review = require_code and (content.review_before_submit or not FAST_CODE_MODE or STRICT_REPAIR_REVIEW)
-    samples = coding_samples(trimmed_text) if strict_code_review and language != 'web' else ()
+    samples = coding_samples(trimmed_text) if strict_code_review and language != 'web' and not (content.coding_context and content.coding_context.answer_format == 'multiple_files') else ()
     checkbox = multiple_choice is not None and not require_code
     verify_answers = not require_code and (checkbox or bool(sentence) or bool(writing) or content.verify_answer or content.require_answer_agreement or not FAST_SCAN_MODE)
     strict_single_choice = not require_code and content.require_answer_agreement and bool(displayed_single_choices(trimmed_text))

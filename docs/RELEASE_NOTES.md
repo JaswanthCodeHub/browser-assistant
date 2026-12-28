@@ -1,3 +1,8 @@
+# Browser Assistant 3.0.12
+
+- Support React `.tsx` syntax and JSX spread attributes (`{...props}`) inside multi-file TypeScript project validation, skip stdout-only sample matching for `multiple_files` projects, infer the primary JS/TS code language when markup/style tabs are active in Sandpack workspaces, and read `value.sandpack.files` from Sandpack React context when available.
+- Add regression coverage for TSX multi-file projects and Sandpack markup-tab language inference.
+
 # Browser Assistant 3.0.11
 
 - Support Sandpack and split-pane multi-file coding workspaces in read-only Text and Vision scans (`extension/src/coding-context.ts`, `extension/src/editor-bridge.ts`), preserving read-only Ace example snippets inside problem descriptions, resolving split-pane description panels, reading CodeMirror 6 `cmView` editors without global `window.EditorView`, and inspecting Sandpack file explorers and active file metadata.

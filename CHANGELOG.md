@@ -1,3 +1,8 @@
+# 3.0.12
+
+- Handle `.tsx` React syntax and spread attributes (`{...props}`) cleanly in multi-file project validation (`server/main.py`) via the `tsx` tree-sitter parser, skip stdout sample matching on `multiple_files` API/component tasks, infer the primary JS/TS code language when an `.html`/`.css` tab is active inside a Sandpack workspace (`extension/src/editor-bridge.ts`, `extension/src/coding-context.ts`), and inspect `value.sandpack.files` on Sandpack context providers.
+- Add regression tests in `extension/coding-context.test.cts` and `server/test_coding_context.py`.
+
 # 3.0.11
 
 - Support Sandpack and split-pane coding workspaces in read-only Text and Vision scans (`extension/src/coding-context.ts`, `extension/src/editor-bridge.ts`): preserve read-only Ace example blocks inside problem descriptions (stripping line-number gutters), locate split-pane description panels without `<main>`/`<article>` landmarks, read CodeMirror 6 `cmView` editors without requiring global `window.EditorView`, and extract Sandpack file lists, active tabs, and static read-only views.
