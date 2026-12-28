@@ -1,3 +1,8 @@
+# Browser Assistant 3.0.19
+
+- Restore the one-click **Paste** button next to **Copy** on generated code cards (`extension/src/content.ts`, `extension/src/background.ts`, `extension/src/editor-bridge.ts`): clicking **Paste** immediately inserts the card's code into the target CCBP IDE (`learning.ccbp.in` Ace/Monaco, same-origin `/ide/...` iframe, or matching `Open IDE` `ide.ccbp.in` tab), Sandpack file tab, or web-project editor without auto-submitting.
+- Add unit and Chromium browser regression coverage across `extension/coding-context.test.cts`, `extension/external-ide-routing.test.cts`, `extension/maintenance.test.cts`, `scripts/test_coding_context_browser.cjs`, and `scripts/test_external_ide_browser.cjs`.
+
 # Browser Assistant 3.0.18
 
 - Fix false-positive `TODO` placeholder rejections on SQL `todo` table queries (`Todo Application`), cut duplicate `problem_text` token bloat in `context_instructions` for long multi-file problems (`Movie Management System`), avoid JS syntax-parsing `.env`/config files (`Employee Management`), and normalize synthetic `app/` diagram prefixes to workspace-root paths in CCBP Node MVC outputs.

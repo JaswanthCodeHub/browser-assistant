@@ -41,7 +41,7 @@ the existing bounded correction and local Ollama fallback retain the contract.
 Metadata, parser syntax, completeness and supported starter interfaces are checked.
 The new scan contract also checks C++ parameter names exactly while retaining the
 legacy API's historical ABI comparison. Post-review output is checked again.
-Generated code is displayed for copying; manual scans do not insert, run or submit
+Generated code is displayed with `Paste` and `Copy` controls so the user can copy it or paste it directly into an active CCBP IDE, Sandpack, or page editor; manual scans do not run or submit
 it. Existing separately authorized QA automation remains separate.
 
 The backend echoes the scan ID and fingerprint. The frontend rereads the problem,

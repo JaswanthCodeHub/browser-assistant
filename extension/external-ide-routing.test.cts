@@ -50,3 +50,61 @@ test('IDE routing requires safe target and exact original-source field before ru
     assert.equal((await h.ask({action:'runOnlineIde',targetFile:'index.js',expected:'// starter',code:'console.log(1)'})).ok,true);
     assert.deepEqual(Array.from(h.executions[0].args).slice(4),['console.log(1)','index.js','// starter']);
 });
+
+test('pasteEditorCode validates sender/input, routes across frames, and falls back to matching CCBP IDE tab', async () => {
+    let listener;
+    const executions = [];
+    const activated = [];
+    const tabsList = [
+        {id: 9, active: true, url},
+        {id: 3, active: false, url: `https://learning.ccbp.in/ide/${workspace}?q_id=${id}`},
+    ];
+    let mode = 'direct';
+    const chrome = {
+        runtime: {id: 'assistant', onInstalled: {addListener() {}}, onMessage: {addListener(fn) { listener = fn; }}},
+        alarms: {create() {}, onAlarm: {addListener() {}}},
+        tabs: {
+            query: async () => tabsList,
+            update: async (tabId, opts) => { activated.push([tabId, opts.active]); tabsList.find(t => t.id === tabId).active = true; },
+        },
+        scripting: {
+            executeScript: async input => {
+                executions.push(input);
+                if (mode === 'direct') {
+                    return input.target.tabId === 9 ? [{result: null}, {result: {ok: true, editor: 'monaco'}}] : [{result: null}];
+                }
+                if (mode === 'ide-tab') {
+                    if (input.target.tabId === 9) return [{result: null}];
+                    return tabsList.find(t => t.id === 3).active
+                        ? [{result: null}, {result: {ok: true, editor: 'monaco', file: 'app.js'}}]
+                        : [{result: null}, {result: {ok: false, needsActiveTab: true, error: 'Keep IDE active'}}];
+                }
+                return [{result: null}];
+            },
+        },
+    };
+    const ctx = vm.createContext({chrome, URL, TextEncoder, importScripts() {}, browserAssistantPasteEditor() {}, setTimeout: fn => fn()});
+    vm.runInContext(fs.readFileSync(`${__dirname}/background.js`, 'utf8'), ctx);
+    const send = (msg, override = {}) => new Promise(resolve => listener(msg, {
+        id: 'assistant', url, frameId: 0, tab: {id: 9, windowId: 5, url}, ...override,
+    }, resolve));
+
+    // Security rejections
+    assert.equal((await send({action: 'pasteEditorCode', code: 'x'}, {id: 'evil'})).ok, false);
+    assert.equal((await send({action: 'pasteEditorCode', code: ''})).ok, false);
+    assert.equal((await send({action: 'pasteEditorCode', code: 'x', targetFile: '../a.js'})).ok, false);
+    assert.equal(executions.length, 0);
+
+    // Direct frame match on sender tab
+    const directRes = await send({action: 'pasteEditorCode', code: 'console.log(1);', targetFile: 'index.js', language: 'javascript'});
+    assert.equal(directRes.ok, true);
+    assert.equal(executions.length, 1);
+    assert.equal(executions[0].target.allFrames, true);
+
+    // Sibling CCBP Open IDE tab fallback activates background IDE tab when required
+    mode = 'ide-tab';
+    const ideRes = await send({action: 'pasteEditorCode', code: 'module.exports = app;', targetFile: 'app.js', language: 'javascript', workspace});
+    assert.equal(ideRes.ok, true);
+    assert.equal(ideRes.file, 'app.js');
+    assert.deepEqual(activated, [[3, true]]);
+});

@@ -54,8 +54,13 @@ test('a stationary collapsed-badge pointer press opens the panel despite root po
 });
 test('answer rendering escapes untrusted markup and code copy preserves the exact source',async()=>{
     const {document}=parseHTML('<html><body><div id="results"></div></body></html>');
-    let copied='';
-    const ctx=vm.createContext({document,navigator:{clipboard:{writeText:async value=>{copied=value;}}},setTimeout(){},console});
+    let copied='', pasted=null;
+    const ctx=vm.createContext({
+        document,location:{origin:'https://learning.ccbp.in'},
+        navigator:{clipboard:{writeText:async value=>{copied=value;}}},
+        safeSendMessage:async msg=>{pasted=msg;return {ok:true,editor:'monaco'};},
+        setTimeout(){},console,
+    });
     let start=content.indexOf('    function renderFullResults(');
     vm.runInContext(content.slice(start,content.indexOf('    async function resumeAuthorizedQaAfterNavigation(',start)),ctx);
     const source='<script>alert("code")</script>';
@@ -65,6 +70,8 @@ test('answer rendering escapes untrusted markup and code copy preserves the exac
     assert.equal(document.querySelectorAll('img,script').length,0);
     assert.ok(document.querySelector('#results').textContent.includes(source));
     await document.querySelector('#copy-btn-1').onclick();assert.equal(copied,source);
+    await document.querySelector('#paste-btn-1').onclick();
+    assert.equal(pasted.action,'pasteEditorCode');assert.equal(pasted.code,source);
 });
 test('Vision overviews render as readable instructions without an answer indicator',()=>{
     const {document}=parseHTML('<div id="results"></div>');

@@ -1,3 +1,8 @@
+# 3.0.19
+
+- Restore the one-click `Paste` button (`extension/src/content.ts`, `extension/src/background.ts`, `extension/src/editor-bridge.ts`, `extension/styles.css`) next to `Copy` on every scanned code card so clicking `Paste` inserts the code directly into the active CCBP IDE (`learning.ccbp.in` Ace/Monaco, same-origin `/ide/...` iframe, or matching `Open IDE` `ide.ccbp.in` tab), Sandpack CodeMirror 6 workspace, CCBP HTML/CSS/JS web project editor, CodeMirror 5, or focused code editor without running or submitting automatically.
+- Add regression tests in `extension/coding-context.test.cts`, `extension/external-ide-routing.test.cts`, `extension/maintenance.test.cts`, `scripts/test_coding_context_browser.cjs`, and `scripts/test_external_ide_browser.cjs`, and update `docs/CODING_ASSISTANCE.md`.
+
 # 3.0.18
 
 - Fix live QA failures discovered by running all 31/31 CCBP Backend exercises locally:

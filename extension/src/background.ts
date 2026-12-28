@@ -383,6 +383,79 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         })().then(sendResponse).catch(error=>sendResponse({ok:false,error:error.message}));
         return true;
     }
+    if (request.action === 'pasteEditorCode') {
+        let senderUrl: URL | null = null;
+        try { senderUrl = new URL(sender.url || sender.tab?.url || ''); } catch { /* Invalid sender rejected below. */ }
+        if (!sender.tab?.id || sender.id !== chrome.runtime.id || !senderUrl
+            || !['https:', 'http:'].includes(senderUrl.protocol)
+            || typeof request.code !== 'string' || !request.code || request.code.length > 100000
+            || (request.targetFile !== undefined && request.targetFile !== null && (typeof request.targetFile !== 'string' || request.targetFile.length > 200 || request.targetFile.includes('..')))
+            || (request.language !== undefined && request.language !== null && (typeof request.language !== 'string' || request.language.length > 40))
+            || (request.workspace !== undefined && request.workspace !== null && (typeof request.workspace !== 'string' || !/^[a-z0-9]{1,32}$/i.test(request.workspace)))) {
+            sendResponse({ ok: false, error: 'Invalid editor paste request.' });
+            return false;
+        }
+        const args: [string, string | null, string | null] = [
+            request.code,
+            request.targetFile ?? null,
+            request.language ?? null,
+        ];
+        const runPasteInTab = async (tabId: number): Promise<AssistantMessageResponse | null> => {
+            const results = await chrome.scripting.executeScript({
+                target: { tabId, allFrames: true },
+                world: 'MAIN',
+                func: browserAssistantPasteEditor,
+                args,
+            });
+            const frameResults = results.map(entry => entry.result as AssistantMessageResponse | null | undefined).filter((item): item is AssistantMessageResponse => Boolean(item));
+            return frameResults.find(item => item.ok) || frameResults[0] || null;
+        };
+        (async () => {
+            const direct = await runPasteInTab(sender.tab.id);
+            if (direct) return direct;
+            if (senderUrl.origin === 'https://learning.ccbp.in' && typeof chrome.tabs?.query === 'function') {
+                const questionId = senderUrl.pathname.match(/^\/question\/([a-f0-9-]{36})\/?$/i)?.[1];
+                const tabs = await chrome.tabs.query({ windowId: sender.tab.windowId });
+                const isCcbpIde = (tab: chrome.tabs.Tab) => {
+                    try {
+                        const url = new URL(tab.url || tab.pendingUrl || '');
+                        return (url.origin === 'https://learning.ccbp.in' && /^\/ide\/[a-z0-9]+\/?$/i.test(url.pathname))
+                            || (url.origin === 'https://ide.ccbp.in' && /^\/playground\/[a-z0-9]+\/?$/i.test(url.pathname));
+                    } catch { return false; }
+                };
+                let matches = tabs.filter(tab => {
+                    if (!tab.id || tab.id === sender.tab.id || !isCcbpIde(tab)) return false;
+                    try {
+                        const url = new URL(tab.url || tab.pendingUrl || '');
+                        if (questionId && url.searchParams.get('q_id') === questionId) return true;
+                        if (request.workspace && url.pathname.split('/')[2] === request.workspace) return true;
+                        return false;
+                    } catch { return false; }
+                });
+                if (!matches.length) {
+                    matches = tabs.filter(tab => tab.id && tab.id !== sender.tab.id && isCcbpIde(tab));
+                }
+                if (matches.length === 1) {
+                    const ideTab = matches[0];
+                    let res = await runPasteInTab(ideTab.id);
+                    if (res && !res.ok && res.needsActiveTab && typeof chrome.tabs?.update === 'function') {
+                        if (typeof ideTab.windowId === 'number') {
+                            await chrome.windows?.update?.(ideTab.windowId, { focused: true }).catch(() => {});
+                        }
+                        await chrome.tabs.update(ideTab.id, { active: true });
+                        await new Promise(resolve => setTimeout(resolve, 150));
+                        res = await runPasteInTab(ideTab.id);
+                    }
+                    return res || { ok: false, error: 'CCBP IDE editor is still loading. Switch to the IDE tab and try Paste.' };
+                }
+                if (matches.length > 1) {
+                    return { ok: false, error: 'Multiple CCBP IDE tabs are open. Focus the target IDE tab and press Paste.' };
+                }
+            }
+            return { ok: false, error: 'No active code editor or CCBP IDE found. Open the IDE or click the editor first.' };
+        })().then(sendResponse).catch(error => sendResponse({ ok: false, error: error.message }));
+        return true;
+    }
     if (request.action === 'codingEditor') {
         let protocol = '';
         try { protocol = new URL(sender.url).protocol; } catch { /* Invalid senders are rejected below. */ }

@@ -2,6 +2,8 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {createHash} = require('node:crypto');
 const fs = require('node:fs');
+const {mkdtemp, rm} = require('node:fs/promises');
+const {tmpdir} = require('node:os');
 const path = require('node:path');
 const {chromium} = require('playwright');
 
@@ -175,5 +177,139 @@ test('external IDE file discovery, edit and submission guards in actual Chrome',
             assert.ok(!state.events.some(event => /model edit|editor paste/.test(event)));
         } finally {await changed.page.close();}
         console.log('Verified: unique index.js, empty paste, undoable replacement, exact digest, mocked grading, ambiguity and changed-source guards.');
+
+        // One-click Paste across multi-file CCBP IDE Explorer (empty + non-empty bundled Monaco)
+        const pasteIde = await openFixture(browser, {source: '// initial\n', files: ['app.js', 'routes/users.js']});
+        try {
+            await pasteIde.page.evaluate(() => {
+                const editor = document.querySelector('.monaco-editor');
+                const input = editor.querySelector('textarea');
+                window.monaco = undefined;
+                window.__selected = false;
+                input.addEventListener('keydown', e => {
+                    if (e.ctrlKey && e.key.toLowerCase() === 'a') window.__selected = true;
+                });
+                const origPaste = input.onpaste;
+                document.querySelectorAll('#explorer div[title]').forEach(node => {
+                    node.addEventListener('click', () => {
+                        editor.setAttribute('data-uri', `file:///home/work/code/read-and-print-directory/${node.getAttribute('title')}`);
+                    });
+                });
+            });
+            const pasteRes = await pasteIde.page.evaluate(() =>
+                browserAssistantPasteEditor('const express = require("express");\nmodule.exports = express.Router();\n', 'routes/users.js', 'javascript'),
+            );
+            assert.equal(pasteRes.ok, true);
+            const afterPaste = await pasteIde.state();
+            assert.ok(afterPaste.events.includes('open routes/users.js'));
+            assert.equal(await pasteIde.page.evaluate(() => window.__selected), true);
+            assert.equal(afterPaste.source, 'const express = require("express");\nmodule.exports = express.Router();\n');
+        } finally { await pasteIde.page.close(); }
     } finally {await browser.close();}
+});
+
+test('loaded extension Paste button pastes scanned code directly into CCBP Open IDE iframe tab', {timeout: 90_000}, async () => {
+    const extension = path.join(root, 'extension');
+    const profile = await mkdtemp(path.join(tmpdir(), 'browser-assistant-paste-ide-'));
+    const playwrightChrome = (() => {
+        try { const exe = chromium.executablePath(); return exe && fs.existsSync(exe) ? exe : undefined; }
+        catch { return undefined; }
+    })();
+    const edgePath = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+    const extExe = process.env.ASSISTANT_TEST_CHROME_EXT
+        || playwrightChrome
+        || (fs.existsSync(edgePath) ? edgePath : undefined);
+    const context = await chromium.launchPersistentContext(profile, {
+        ...(extExe ? {executablePath: extExe} : {channel: 'chromium'}),
+        headless: true,
+        args: ['--disable-extensions-except=' + extension, '--load-extension=' + extension],
+    });
+    try {
+        context.setDefaultTimeout(10_000);
+        const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
+        const generated = 'const express = require("express");\nmodule.exports = express();\n';
+        await worker.evaluate(solution => {
+            globalThis.fetch = async (input, init) => {
+                const url = new URL(typeof input === 'string' ? input : input.url || input.href);
+                if (!['localhost', '127.0.0.1'].includes(url.hostname) || url.port !== '8000') {
+                    return new Response('blocked', {status: 403});
+                }
+                if (url.pathname === '/health') return Response.json({status: 'ok'});
+                if (url.pathname === '/history') return Response.json([]);
+                if (url.pathname === '/solve') {
+                    const body = JSON.parse(init.body);
+                    return Response.json({
+                        request_id: body.coding_context?.request_id,
+                        context_fingerprint: body.coding_context?.context_fingerprint,
+                        code_reviewed: true,
+                        provider: 'fixture',
+                        results: JSON.stringify([{type: 'code', language: 'javascript', title: 'app.js', code: solution}]),
+                    });
+                }
+                return Response.json({detail: 'unexpected'}, {status: 404});
+            };
+        }, generated);
+
+        const qUrl = `https://learning.ccbp.in/question/${questionId}`;
+        const idePageUrl = `https://learning.ccbp.in/ide/${workspace}?q_id=${questionId}`;
+        const playgroundUrl = `https://ide.ccbp.in/playground/${workspace}`;
+        await context.route(qUrl, route => route.fulfill({
+            contentType: 'text/html',
+            body: `<!doctype html><html><body>
+                <div id="codingQuestionInfoContainer"><div id="mark-down">
+                    <h2>Express Server</h2>
+                    <p>Write an Express app in app.js using CommonJS and export it with module.exports = app;.</p>
+                </div></div>
+                <div><code>ccbp submit ${workspace}</code><button type="button">Open IDE</button></div>
+            </body></html>`,
+        }));
+        await context.route(idePageUrl, route => route.fulfill({
+            contentType: 'text/html',
+            body: `<!doctype html><html><body><iframe src="${playgroundUrl}" style="width:700px;height:400px"></iframe></body></html>`,
+        }));
+        await context.route(playgroundUrl, route => route.fulfill({
+            contentType: 'text/html',
+            body: `<!doctype html><html><body>
+                <div title="app.js">app.js</div>
+                <div title="package.json">package.json</div>
+                <section class="monaco-editor" data-uri="file:///home/work/code/app/app.js">
+                    <div class="margin-view-overlays"><span class="line-numbers">1</span></div>
+                    <div class="view-lines"><div class="view-line"></div></div>
+                    <textarea class="inputarea" aria-label="Editor content"></textarea>
+                </section>
+                <script>
+                    window.__ideCode = '';
+                    const ed = document.querySelector('.monaco-editor');
+                    const input = ed.querySelector('textarea.inputarea');
+                    input.addEventListener('paste', event => {
+                        window.__ideCode = event.clipboardData.getData('text/plain');
+                        ed.querySelector('.view-line').textContent = window.__ideCode;
+                        event.preventDefault();
+                    });
+                </script>
+            </body></html>`,
+        }));
+
+        const ideTab = await context.newPage();
+        await ideTab.goto(idePageUrl);
+        await ideTab.frameLocator('iframe').locator('.monaco-editor').waitFor();
+
+        const questionTab = await context.newPage();
+        await questionTab.goto(qUrl);
+        await questionTab.locator('#assistant-trigger').waitFor();
+        await questionTab.keyboard.press('Backquote');
+        await questionTab.locator('#assistant-scan-btn').click();
+        await questionTab.locator('#paste-btn-0').waitFor();
+        await questionTab.locator('#paste-btn-0').click();
+        let pastedInIframe = '';
+        for (let attempt = 0; attempt < 40; attempt++) {
+            pastedInIframe = await ideTab.frameLocator('iframe').locator('.view-line').textContent();
+            if (pastedInIframe === generated) break;
+            await questionTab.waitForTimeout(100);
+        }
+        assert.equal(pastedInIframe, generated);
+    } finally {
+        await context.close();
+        await rm(profile, {recursive: true, force: true, maxRetries: 5, retryDelay: 150});
+    }
 });

@@ -588,3 +588,327 @@ function browserAssistantInspectEditor(selector: string) {
         };
     } catch (error) { return {ok:false,error:error.message}; }
 }
+
+// Executed in the page's MAIN world to paste reviewed/generated code into the
+// active CCBP IDE, Sandpack, Monaco, Ace, CodeMirror, or text editor.
+async function browserAssistantPasteEditor(code: string, targetFile?: string, language?: string) {
+    try {
+        if (typeof code !== 'string' || !code || code.length > 100000) {
+            return { ok: false, error: 'A valid non-empty code block up to 100 KB is required.' };
+        }
+        const normalized = code.replace(/\r\n?/g, '\n');
+        const cleanPath = (raw: unknown) => typeof raw === 'string' ? raw.trim().replace(/^\/+/, '') : '';
+        const cleanFile = cleanPath(targetFile);
+        if (cleanFile.includes('..')) {
+            return { ok: false, error: 'Unsupported target file path.' };
+        }
+        const hasFilename = Boolean(cleanFile && /\.[a-z0-9]{1,8}$/i.test(cleanFile) && !/\s/.test(cleanFile));
+        const basename = hasFilename ? cleanFile.split('/').pop() || '' : '';
+        const normalizedLang = typeof language === 'string' ? language.trim().toLowerCase() : '';
+        const excluded = '#assistant-root,#assistant-journal,#assistant-agentic-root,#assistant-automation-notice';
+        const snippetContainer = '#codingQuestionInfoContainer,#mark-down,[data-testid="markdown-codeblock"],.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="CodingQuestion" i]';
+
+        const tryInDoc = async (hostDoc: Document, hostWin: any): Promise<{ ok: boolean; editor?: string; file?: string; needsActiveTab?: boolean; error?: string } | null> => {
+            const visible = (node: Element) => !node.closest(excluded) && node.getClientRects().length > 0
+                && hostDoc.defaultView?.getComputedStyle?.(node)?.visibility !== 'hidden';
+            const isReadOnly = (node: Element) => Boolean(node.matches?.('[readonly],[disabled],[aria-readonly="true"],.ace_read-only,.cm-readonly'))
+                || Boolean(node.querySelector?.('textarea[readonly],textarea[disabled],[contenteditable="false"][role="textbox"]'));
+            const isUsable = (node: Element) => visible(node) && !isReadOnly(node) && !node.closest(snippetContainer);
+            const cm6View = (target: any) => {
+                const cmContent: any = target.querySelector?.('.cm-content');
+                return hostWin.EditorView?.findFromDOM?.(target)
+                    || hostWin.CodeMirror?.EditorView?.findFromDOM?.(target)
+                    || cmContent?.cmView?.view
+                    || cmContent?.cmView?.rootView?.view
+                    || target.cmView?.view;
+            };
+            const writeCm6 = async (cmNode: Element) => {
+                const view = cm6View(cmNode);
+                if (view?.state?.doc && typeof view.dispatch === 'function') {
+                    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: normalized } });
+                    if (view.state.doc.toString() === normalized) return { ok: true, editor: 'codemirror6', ...(cleanFile ? { file: cleanFile } : {}) };
+                }
+                const cmContent = cmNode.querySelector<HTMLElement>('.cm-content[contenteditable="true"]');
+                if (!cmContent) return null;
+                cmContent.focus();
+                if (hostDoc.activeElement !== cmContent) return { ok: false, needsActiveTab: hostDoc.visibilityState !== 'visible', error: 'Editor focus unavailable.' };
+                const sel = hostWin.getSelection?.() || hostDoc.getSelection?.();
+                const range = hostDoc.createRange();
+                range.selectNodeContents(cmContent);
+                sel?.removeAllRanges();
+                sel?.addRange(range);
+                const pasteData = new DataTransfer();
+                pasteData.setData('text/plain', normalized);
+                cmContent.dispatchEvent(new ClipboardEvent('paste', { clipboardData: pasteData, bubbles: true, cancelable: true, composed: true }));
+                await new Promise(resolve => setTimeout(resolve, 60));
+                if ((cmContent.innerText || cmContent.textContent || '').replace(/\r\n?/g, '\n').trim() === normalized.trim()
+                    || view?.state?.doc?.toString() === normalized) {
+                    return { ok: true, editor: 'codemirror6', ...(cleanFile ? { file: cleanFile } : {}) };
+                }
+                if (typeof hostDoc.execCommand === 'function' && hostDoc.execCommand('insertText', false, normalized)) {
+                    return { ok: true, editor: 'codemirror6', ...(cleanFile ? { file: cleanFile } : {}) };
+                }
+                return { ok: false, error: 'CodeMirror 6 editor did not accept pasted code.' };
+            };
+            const writeAce = (node: any, fileLabel?: string) => {
+                const ed = node.env?.editor || hostWin.ace?.edit?.(node);
+                if (!ed || ed.getReadOnly?.()) return { ok: false, error: 'Ace editor is unavailable or read-only.' };
+                ed.setValue(normalized, -1);
+                return ed.getValue() === normalized
+                    ? { ok: true, editor: 'ace', ...(fileLabel ? { file: fileLabel } : {}) }
+                    : { ok: false, error: 'Ace editor did not retain the pasted code.' };
+            };
+            const writeCodeMirror5 = (node: any) => {
+                const cm = node.CodeMirror;
+                if (!cm || cm.getOption?.('readOnly')) return { ok: false, error: 'CodeMirror editor is unavailable or read-only.' };
+                cm.setValue(normalized);
+                return cm.getValue() === normalized
+                    ? { ok: true, editor: 'codemirror5' }
+                    : { ok: false, error: 'CodeMirror did not retain the pasted code.' };
+            };
+            const writeMonaco = async (monacoNode: Element, fileLabel?: string) => {
+                const editors = hostWin.monaco?.editor?.getEditors?.() || [];
+                const instance = editors.find((item: any) => item.getDomNode?.() === monacoNode);
+                const model = instance?.getModel?.();
+                const readOnlyOpt = hostWin.monaco?.editor?.EditorOption?.readOnly;
+                if (instance && readOnlyOpt !== undefined && instance.getOption?.(readOnlyOpt)) {
+                    return { ok: false, error: 'The IDE editor is read-only.' };
+                }
+                if (instance && model) {
+                    const domUri = monacoNode.getAttribute('data-uri');
+                    if (domUri && model.uri?.toString && model.uri.toString() !== domUri) {
+                        return { ok: false, error: 'The active editor model does not match the selected file.' };
+                    }
+                    instance.pushUndoStop?.();
+                    instance.executeEdits('browser-assistant', [{ range: model.getFullModelRange(), text: normalized }]);
+                    instance.pushUndoStop?.();
+                    if (model.getValue() === normalized) {
+                        return { ok: true, editor: 'monaco', ...(fileLabel ? { file: fileLabel } : {}) };
+                    }
+                }
+                // Bundled Monaco (such as ide.ccbp.in) receives synthetic paste on its inputarea.
+                const editorInput = monacoNode.querySelector<HTMLTextAreaElement>('textarea.inputarea');
+                const renderedCode = monacoNode.querySelector('.view-lines');
+                if (!editorInput || editorInput.readOnly || editorInput.disabled) {
+                    return { ok: false, error: 'Monaco editor input is unavailable or read-only.' };
+                }
+                if (hostDoc.visibilityState !== 'visible') {
+                    return { ok: false, needsActiveTab: true, error: 'Keep the IDE tab active to paste.' };
+                }
+                editorInput.focus();
+                if (hostDoc.activeElement !== editorInput) {
+                    return { ok: false, needsActiveTab: true, error: 'The IDE editor could not be focused.' };
+                }
+                const lineNumbers = monacoNode.querySelectorAll('.margin-view-overlays .line-numbers');
+                const isBlank = lineNumbers.length <= 1
+                    && (!lineNumbers.length || lineNumbers[0].textContent?.trim() === '1')
+                    && !(renderedCode?.textContent || '').trim();
+                const beforeRendered = renderedCode?.textContent || '';
+                if (!isBlank) {
+                    const isMac = typeof navigator !== 'undefined' && /Mac|iPod|iPhone|iPad/i.test(navigator.platform || '');
+                    editorInput.dispatchEvent(new KeyboardEvent('keydown', {
+                        key: 'a', code: 'KeyA', keyCode: 65, which: 65,
+                        ctrlKey: !isMac, metaKey: isMac, bubbles: true, cancelable: true, composed: true,
+                    }));
+                    editorInput.dispatchEvent(new KeyboardEvent('keyup', {
+                        key: 'a', code: 'KeyA', keyCode: 65, which: 65,
+                        ctrlKey: !isMac, metaKey: isMac, bubbles: true, cancelable: true, composed: true,
+                    }));
+                    await new Promise(resolve => setTimeout(resolve, 60));
+                }
+                const pasteData = new DataTransfer();
+                pasteData.setData('text/plain', normalized);
+                editorInput.dispatchEvent(new ClipboardEvent('paste', {
+                    clipboardData: pasteData, bubbles: true, cancelable: true, composed: true,
+                }));
+                const firstLine = normalized.split('\n').map(line => line.trim()).find(Boolean) || '';
+                const deadline = Date.now() + 1200;
+                const confirmed = () => {
+                    if (model) return model.getValue() === normalized;
+                    const textNow = renderedCode?.textContent || '';
+                    if (!textNow.trim()) return false;
+                    if (isBlank) return true;
+                    return textNow !== beforeRendered || (Boolean(firstLine) && textNow.includes(firstLine));
+                };
+                while (!confirmed() && Date.now() < deadline) {
+                    await new Promise(resolve => setTimeout(resolve, 50));
+                }
+                if (confirmed()) {
+                    return { ok: true, editor: 'monaco', ...(fileLabel ? { file: fileLabel } : {}) };
+                }
+                return { ok: false, error: 'The IDE did not confirm the paste. Click inside the editor and try again.' };
+            };
+
+            // 1. CCBP Web Coding project (#htmlEditor, #cssEditor, #javascriptEditor)
+            const webMap: Record<string, string> = { html: '#htmlEditor', css: '#cssEditor', javascript: '#javascriptEditor' };
+            const webEditorsPresent = Object.values(webMap).filter(sel => hostDoc.querySelector(sel)?.matches('.ace_editor'));
+            if (webEditorsPresent.length >= 2) {
+                let webKey: string | null = null;
+                const ext = cleanFile.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] || '';
+                if (ext === 'html' || ext === 'htm' || normalizedLang === 'html') webKey = 'html';
+                else if (ext === 'css' || normalizedLang === 'css') webKey = 'css';
+                else if (['js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx'].includes(ext) || ['javascript', 'typescript'].includes(normalizedLang)) webKey = 'javascript';
+                if (webKey) {
+                    const node = hostDoc.querySelector(webMap[webKey]);
+                    if (node && !node.closest(excluded) && node.matches('.ace_editor')) {
+                        return writeAce(node, cleanFile || webKey);
+                    }
+                }
+            }
+
+            // 2. Sandpack workspace (.sp-wrapper + .cm-editor)
+            const spWrappers = [...hostDoc.querySelectorAll('.sp-wrapper')].filter(visible);
+            if (spWrappers.length === 1) {
+                const sp = spWrappers[0];
+                const fileItems = [...sp.querySelectorAll<HTMLElement>('.sp-file-explorer button[title], .sp-tab-button[title]')];
+                const fileEntries = fileItems.map(el => ({ el, path: cleanPath(el.getAttribute('title')) })).filter(item => item.path);
+                const uniqueFiles = new Set(fileEntries.map(item => item.path));
+                if (hasFilename && uniqueFiles.size) {
+                    let targetEntry = fileEntries.find(item => item.path.toLowerCase() === cleanFile.toLowerCase());
+                    if (!targetEntry) {
+                        const byBase = fileEntries.filter(item => (item.path.split('/').pop() || '').toLowerCase() === basename.toLowerCase());
+                        const basePaths = new Set(byBase.map(item => item.path.toLowerCase()));
+                        if (basePaths.size === 1) targetEntry = byBase[0];
+                    }
+                    if (targetEntry) {
+                        if (targetEntry.el.getAttribute('data-active') !== 'true') {
+                            targetEntry.el.click();
+                            await new Promise(resolve => setTimeout(resolve, 180));
+                        }
+                    } else if (uniqueFiles.size > 1) {
+                        return { ok: false, error: `File ${cleanFile} was not found in the workspace.` };
+                    }
+                }
+                const cmNode = [...sp.querySelectorAll('.cm-editor')].find(isUsable);
+                if (cmNode) return writeCm6(cmNode);
+            }
+
+            // 3. CCBP Online IDE / Monaco workbench (.monaco-editor + optional Explorer div[title])
+            const monacoNodes = [...hostDoc.querySelectorAll('.monaco-editor')].filter(isUsable);
+            const matchUri = (node: Element, target: string, base: string) => {
+                const uri = (node.getAttribute('data-uri') || '').toLowerCase();
+                if (!uri) return false;
+                return uri.endsWith('/' + target.toLowerCase()) || (Boolean(base) && uri.endsWith('/' + base.toLowerCase()));
+            };
+            const explorerSelector = 'div[title],[role="treeitem"][title]';
+            const listExplorer = () => [...hostDoc.querySelectorAll<HTMLElement>(explorerSelector)]
+                .filter(node => visible(node) && !node.closest('.monaco-editor'))
+                .map(node => ({ node, title: cleanPath(node.getAttribute('title')) }))
+                .filter(entry => entry.title && !entry.title.includes('..'));
+            let explorerEntries = listExplorer();
+            const codeFileEntries = () => explorerEntries.filter(entry => /\.[a-z0-9]{1,8}$/i.test(entry.title));
+            if (hasFilename && (monacoNodes.length || codeFileEntries().length)) {
+                const findExplorerMatch = () => {
+                    const files = codeFileEntries();
+                    const exact = files.filter(entry => entry.title.toLowerCase() === cleanFile.toLowerCase());
+                    if (exact.length === 1) return exact[0];
+                    const byBase = files.filter(entry => (entry.title.split('/').pop() || '').toLowerCase() === basename.toLowerCase());
+                    const uniqueNames = new Set(byBase.map(entry => entry.title.toLowerCase()));
+                    return uniqueNames.size === 1 ? byBase[0] : null;
+                };
+                let match = findExplorerMatch();
+                if (!match && cleanFile.includes('/')) {
+                    for (const part of cleanFile.split('/').slice(0, -1)) {
+                        const folder = explorerEntries.find(entry => entry.title.toLowerCase() === part.toLowerCase())
+                            || [...hostDoc.querySelectorAll<HTMLElement>('div[title=""] span, [role="treeitem"] span')]
+                                .filter(visible).map(span => ({ node: span, title: span.textContent?.trim() || '' }))
+                                .find(entry => entry.title.toLowerCase() === part.toLowerCase());
+                        if (folder && folder.node.getAttribute('aria-expanded') !== 'true') {
+                            folder.node.click();
+                            await new Promise(resolve => setTimeout(resolve, 150));
+                            explorerEntries = listExplorer();
+                            match = findExplorerMatch();
+                            if (match) break;
+                        }
+                    }
+                }
+                let matchedMonaco = monacoNodes.find(node => matchUri(node, cleanFile, basename));
+                if (!matchedMonaco && match) {
+                    match.node.click();
+                    const openDeadline = Date.now() + 800;
+                    while (Date.now() < openDeadline) {
+                        await new Promise(resolve => setTimeout(resolve, 60));
+                        const currentMonacos = [...hostDoc.querySelectorAll('.monaco-editor')].filter(isUsable);
+                        matchedMonaco = currentMonacos.find(node => matchUri(node, cleanFile, basename))
+                            || (currentMonacos.length === 1 ? currentMonacos[0] : undefined);
+                        if (matchedMonaco && matchUri(matchedMonaco, cleanFile, basename)) break;
+                    }
+                }
+                if (matchedMonaco) {
+                    const uri = matchedMonaco.getAttribute('data-uri');
+                    if (uri && !matchUri(matchedMonaco, cleanFile, basename)) {
+                        return { ok: false, error: `Could not switch IDE tab to ${cleanFile}. Open ${cleanFile} in the IDE and try Paste again.` };
+                    }
+                    return writeMonaco(matchedMonaco, cleanFile);
+                }
+                const filesCount = new Set(codeFileEntries().map(entry => entry.title.toLowerCase())).size;
+                if (filesCount > 1 && !match) {
+                    return { ok: false, error: `File ${cleanFile} was not found in the IDE Explorer.` };
+                }
+            }
+
+            // 4. Explicit last-focused editor or unique visible editable editor
+            const rawMarked = hostDoc.querySelector('[data-browser-assistant-paste-target="1"]');
+            const marked = rawMarked?.closest('.monaco-editor,.ace_editor,.CodeMirror,.cm-editor') || rawMarked;
+            const genericSelector = '.monaco-editor,.ace_editor,.CodeMirror,.cm-editor,textarea[data-code-editor],textarea[name="code"],textarea[id="code"],textarea[name="source"],textarea[aria-label*="code" i],[contenteditable="true"][role="textbox"]';
+            const candidates = [...hostDoc.querySelectorAll(genericSelector)]
+                .filter(node => !node.parentElement?.closest(genericSelector) && isUsable(node));
+            let targetNode: Element | null = null;
+            if (marked && isUsable(marked)) {
+                targetNode = marked;
+            } else if (candidates.length === 1) {
+                targetNode = candidates[0];
+            } else if (candidates.length > 1) {
+                const active = candidates.find(node => node === hostDoc.activeElement || node.contains(hostDoc.activeElement));
+                if (active) targetNode = active;
+                else return { ok: false, error: 'Multiple code editors are visible. Click inside the target editor, then press Paste.' };
+            }
+
+            if (targetNode) {
+                if (targetNode.matches('.monaco-editor')) return writeMonaco(targetNode, cleanFile || undefined);
+                if (targetNode.matches('.ace_editor')) return writeAce(targetNode, cleanFile || undefined);
+                if (targetNode.matches('.CodeMirror')) return writeCodeMirror5(targetNode);
+                if (targetNode.matches('.cm-editor')) return writeCm6(targetNode);
+                if (targetNode instanceof HTMLTextAreaElement || targetNode.matches('textarea')) {
+                    const ta = targetNode as HTMLTextAreaElement;
+                    if (ta.readOnly || ta.disabled) return { ok: false, error: 'Textarea editor is read-only.' };
+                    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+                    if (setter) setter.call(ta, normalized);
+                    else ta.value = normalized;
+                    ta.dispatchEvent(new Event('input', { bubbles: true }));
+                    ta.dispatchEvent(new Event('change', { bubbles: true }));
+                    return { ok: true, editor: 'textarea' };
+                }
+                if ((targetNode as HTMLElement).isContentEditable || targetNode.matches('[contenteditable="true"]')) {
+                    const ce = targetNode as HTMLElement;
+                    ce.focus();
+                    const sel = hostWin.getSelection?.() || hostDoc.getSelection?.();
+                    const range = hostDoc.createRange();
+                    range.selectNodeContents(ce);
+                    sel?.removeAllRanges();
+                    sel?.addRange(range);
+                    if (typeof hostDoc.execCommand === 'function') hostDoc.execCommand('insertText', false, normalized);
+                    else ce.textContent = normalized;
+                    ce.dispatchEvent(new Event('input', { bubbles: true }));
+                    return { ok: true, editor: 'contenteditable' };
+                }
+            }
+
+            // 5. Same-origin iframes (e.g. CCBP Open IDE embedded /ide/... iframe)
+            for (const frame of hostDoc.querySelectorAll('iframe')) {
+                try {
+                    const frameDoc = frame.contentDocument;
+                    const frameWin = frame.contentWindow;
+                    if (!frameDoc || !frameWin || !visible(frame)) continue;
+                    const nested = await tryInDoc(frameDoc, frameWin);
+                    if (nested) return nested;
+                } catch { /* Cross-origin iframes are handled by allFrames: true. */ }
+            }
+            return null;
+        };
+
+        return await tryInDoc(document, window);
+    } catch (error) {
+        return { ok: false, error: error.message };
+    }
+}

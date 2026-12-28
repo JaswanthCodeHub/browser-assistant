@@ -28,6 +28,7 @@ interface AssistantMessage {
     token?: string;
     code?: string;
     targetFile?: string;
+    language?: string;
     origins?: string[];
     origin?: string;
     tokenRequired?: boolean;
@@ -41,6 +42,9 @@ interface AssistantMessageResponse {
     projectFiles?: string[];
     workspaceFiles?: Record<string, string>;
     ok?: boolean;
+    editor?: string;
+    file?: string;
+    needsActiveTab?: boolean;
     status?: number;
     error?: string;
     dataUrl?: string;
@@ -285,6 +289,9 @@ interface Window {
         unmount(): void;
         getSnapshot(): {mounted: boolean; state: string; originAllowed: boolean};
     };
+    ace?: { edit?(node: Element): AssistantAceEditor };
+    EditorView?: { findFromDOM?(node: Element): { state?: { doc?: { length: number; toString(): string } }; dispatch?(tr: unknown): void } };
+    CodeMirror?: { EditorView?: { findFromDOM?(node: Element): { state?: { doc?: { length: number; toString(): string } }; dispatch?(tr: unknown): void } } };
     monaco?: { editor?: {
         getEditors?(): AssistantMonacoEditor[];
         getModels?(): AssistantMonacoModel[];

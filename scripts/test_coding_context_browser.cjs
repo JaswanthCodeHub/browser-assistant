@@ -70,14 +70,19 @@ test('Chromium: text/vision language contract, stale edits, selection prompt, na
         await page.addScriptTag({path:path.join(root,'extension/coding-context.js')});
         await page.evaluate(()=>{
             globalThis.copied=[];
+            globalThis.pasted=[];
             globalThis.copyToClipboard=(value)=>copied.push(value);
+            globalThis.pasteIntoEditor=(value,_btn,file,lang)=>pasted.push({value,file,lang});
             globalThis.escapeHtml=value=>{const node=document.createElement('div');node.textContent=value;return node.innerHTML;};
         });
         await page.addScriptTag({content:section('    function renderFullResults(','    function escapeHtml(')+section('    function formatLanguageName(','    async function copyToClipboard(')});
         await page.evaluate(()=>renderFullResults(document.getElementById('results'),[{type:'code',language:'web',files:{'view.html':'<h1>Hello</h1>','style.css':'h1 { color: red; }','app.js':'console.log(1);'}}],'fixture'));
         assert.equal(await page.locator('.assistant-copy-btn').count(),3);
+        assert.equal(await page.locator('.assistant-paste-btn').count(),3);
         await page.locator('.assistant-copy-btn').nth(2).click();
         assert.deepEqual(await page.evaluate(()=>copied),['console.log(1);']);
+        await page.locator('.assistant-paste-btn').nth(1).click();
+        assert.deepEqual(await page.evaluate(()=>pasted),[{value:'h1 { color: red; }',file:'style.css',lang:'css'}]);
         assert.match(await page.locator('.assistant-code-header').nth(2).innerText(),/JavaScript/);
         await page.close();
 
@@ -128,6 +133,13 @@ test('Chromium: text/vision language contract, stale edits, selection prompt, na
                 globalThis.detectPracticeType = () => 'auto';
                 globalThis.escapeHtml = value => { const node = document.createElement('div'); node.textContent = value; return node.innerHTML; };
                 globalThis.copyToClipboard = value => qa.copied.push(value);
+                globalThis.pasteIntoEditor = async (value, btnId, file, lang) => {
+                    const res = await safeSendMessage({action: 'pasteEditorCode', code: value, targetFile: file, language: lang});
+                    qa.pasted = qa.pasted || [];
+                    qa.pasted.push({res, file, lang});
+                    const btn = document.getElementById(btnId);
+                    if (btn && res?.ok) btn.innerText = 'Pasted ✓';
+                };
                 globalThis.displayResults = (results, provider) => {
                     qa.displayed.push(results);
                     renderFullResults(document.getElementById('assistant-results'), results, provider);
@@ -136,7 +148,9 @@ test('Chromium: text/vision language contract, stale edits, selection prompt, na
                 globalThis.showCodingLanguageChoice = message => qa.errors.push(message);
                 globalThis.safeSendMessage = async request => request.action === 'codingEditor'
                     ? browserAssistantInspectEditor(request.selector)
-                    : {dataUrl: 'data:image/png;base64,fixture'};
+                    : request.action === 'pasteEditorCode'
+                        ? browserAssistantPasteEditor(request.code, request.targetFile, request.language)
+                        : {dataUrl: 'data:image/png;base64,fixture'};
                 globalThis.apiRequest = async (endpoint, _method, body) => {
                     qa.requests.push({endpoint, body});
                     return {
@@ -178,9 +192,14 @@ test('Chromium: text/vision language contract, stale edits, selection prompt, na
             assert.deepEqual(sentCtx.project_files, ['app.js', 'package.json']);
             assert.match(sentCtx.problem_text, /\{"book_id":1\}/);
             assert.equal(await sandpackPage.locator('.assistant-copy-btn').count(), 2);
+            assert.equal(await sandpackPage.locator('.assistant-paste-btn').count(), 2);
             assert.equal(await sandpackPage.locator('.assistant-code-approach').count(), 1);
             await sandpackPage.locator('.assistant-copy-btn').nth(1).click();
             assert.deepEqual(await sandpackPage.evaluate(() => qa.copied), ['const express = require("express");']);
+            await sandpackPage.locator('.assistant-paste-btn').nth(0).click();
+            await sandpackPage.waitForFunction(() => (qa.pasted || []).length === 1);
+            assert.equal(await sandpackPage.evaluate(() => qa.pasted[0].res.ok), false);
+            assert.match(await sandpackPage.evaluate(() => qa.pasted[0].res.error), /not found/);
 
             // Also verify Scan (Vision) returns neat per-file cards and independent Copy controls.
             const visionResult = await sandpackPage.evaluate(async () => {

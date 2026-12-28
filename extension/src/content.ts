@@ -284,6 +284,19 @@ function mountJournalCountdown(signal: AbortSignal) {
     let extensionAlive = true; // false after extension reload invalidates context
     let historyItems = [];
     let isHistoryOpen = false;
+    let lastFocusedEditor: HTMLElement | null = null;
+    const richEditorSelector = '.monaco-editor,.ace_editor,.CodeMirror,.cm-editor';
+    const plainEditorSelector = 'textarea,[contenteditable="true"]';
+    const trackFocusedEditor = (event: Event) => {
+        const raw = event.target;
+        if (!(raw instanceof Element) || raw.closest('#assistant-root,#assistant-journal,#assistant-agentic-root,#assistant-automation-notice')) return;
+        const editor = raw.closest(richEditorSelector) || raw.closest(plainEditorSelector);
+        if (editor instanceof HTMLElement && !editor.closest('#codingQuestionInfoContainer,#mark-down,[data-testid="markdown-codeblock"],.problem-statement,.problem-description')) {
+            lastFocusedEditor = editor;
+        }
+    };
+    document.addEventListener('focusin', trackFocusedEditor, { capture: true, signal: lifecycle.signal });
+    document.addEventListener('pointerdown', trackFocusedEditor, { capture: true, signal: lifecycle.signal });
     const automationPolicy = window.BrowserAssistantAutomationPolicy;
     const automation: AssistantAutomationState = {
         state: 'IDLE', running: false, paused: false, runId: 0,
@@ -3207,12 +3220,16 @@ function mountJournalCountdown(signal: AbortSignal) {
                 codeBox.innerHTML = `
                     <div class="assistant-code-header">
                         <span>${escapeHtml(res.title || 'Solution')} — Language: ${escapeHtml(res.language_label || formatLanguageName(res.language))}</span>
-                        <button class="assistant-copy-btn" id="copy-btn-${index}">Copy</button>
+                        <div class="assistant-code-actions">
+                            <button class="assistant-paste-btn" id="paste-btn-${index}" type="button">Paste</button>
+                            <button class="assistant-copy-btn" id="copy-btn-${index}" type="button">Copy</button>
+                        </div>
                     </div>
                     ${notice}${approach}${complexityHtml}
                     <pre class="assistant-code-block"><code class="language-${language}">${escapeHtml(codeContent)}</code></pre>
                 `;
                 container.appendChild(codeBox);
+                document.getElementById(`paste-btn-${index}`).onclick = event => { if (typeof isTrustedPanelGesture === 'function' ? isTrustedPanelGesture(event) : (!event || event.isTrusted !== false)) void pasteIntoEditor(codeContent, `paste-btn-${index}`, res.title, res.language); };
                 document.getElementById(`copy-btn-${index}`).onclick = event => { if (typeof isTrustedPanelGesture === 'function' ? isTrustedPanelGesture(event) : (!event || event.isTrusted !== false)) void copyToClipboard(codeContent, `copy-btn-${index}`); };
             } else if (res.type === 'overview') {
                 const item = document.createElement('div');
@@ -3290,6 +3307,73 @@ function mountJournalCountdown(signal: AbortSignal) {
             }, 2000);
         } catch (err) {
             console.error('Clipboard error:', err);
+        }
+    }
+
+    async function pasteIntoEditor(code: string, btnId: string, targetFile?: string, language?: string) {
+        const setButtonState = (label: string, state: 'idle' | 'pasted' | 'error' = 'idle', title = '') => {
+            const btn = document.getElementById(btnId) as HTMLButtonElement | null;
+            if (!btn) return;
+            btn.disabled = false;
+            btn.innerText = label;
+            btn.classList.toggle('pasted', state === 'pasted');
+            btn.classList.toggle('paste-error', state === 'error');
+            if (title) btn.setAttribute('title', title);
+            else btn.removeAttribute('title');
+        };
+        const btn = document.getElementById(btnId) as HTMLButtonElement | null;
+        if (btn) {
+            btn.disabled = true;
+            btn.innerText = 'Pasting…';
+        }
+        for (const stale of document.querySelectorAll('[data-browser-assistant-paste-target]')) {
+            stale.removeAttribute('data-browser-assistant-paste-target');
+        }
+        const focusedTarget = typeof lastFocusedEditor !== 'undefined' && lastFocusedEditor && document.contains(lastFocusedEditor)
+            ? lastFocusedEditor : null;
+        if (focusedTarget) focusedTarget.setAttribute('data-browser-assistant-paste-target', '1');
+        try {
+            let workspace: string | undefined;
+            if (location.origin === 'https://learning.ccbp.in') {
+                for (const node of document.querySelectorAll('code,span,div,p,input,pre')) {
+                    const text = ((node as HTMLInputElement).value || node.textContent || '').trim();
+                    const match = text.match(/^ccbp\s+submit\s+([a-z0-9]{6,24})$/i);
+                    if (match) { workspace = match[1]; break; }
+                }
+            }
+            const cleanTarget = targetFile && !/^solution$/i.test(targetFile.trim()) ? targetFile.trim() : undefined;
+            const result = await safeSendMessage({
+                action: 'pasteEditorCode',
+                code,
+                ...(cleanTarget ? { targetFile: cleanTarget } : {}),
+                ...(language ? { language } : {}),
+                ...(workspace ? { workspace } : {}),
+            });
+            if (result?.ok) {
+                setButtonState('Pasted ✓', 'pasted');
+                setTimeout(() => {
+                    if (document.getElementById(btnId)) setButtonState('Paste', 'idle');
+                }, 2000);
+                return;
+            }
+            const reason = result?.error || 'Could not paste into editor.';
+            const shortLabel = /not found/i.test(reason) ? 'File missing'
+                : /read-only/i.test(reason) ? 'Read-only'
+                : /Open the IDE|IDE/i.test(reason) ? 'Open IDE'
+                : /Click inside/i.test(reason) ? 'Click editor'
+                : 'Paste failed';
+            setButtonState(shortLabel, 'error', reason);
+            setTimeout(() => {
+                if (document.getElementById(btnId)) setButtonState('Paste', 'idle');
+            }, 2500);
+        } catch (err) {
+            const reason = (err as Error)?.message || 'Paste failed.';
+            setButtonState('Paste failed', 'error', reason);
+            setTimeout(() => {
+                if (document.getElementById(btnId)) setButtonState('Paste', 'idle');
+            }, 2500);
+        } finally {
+            focusedTarget?.removeAttribute('data-browser-assistant-paste-target');
         }
     }
 

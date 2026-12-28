@@ -276,3 +276,181 @@ test('CCBP UTF-8 script prompt resolves to full_program rather than unknown', as
     assert.equal(utf8Ctx.language, 'javascript');
     assert.equal(utf8Ctx.answer_format, 'full_program');
 });
+
+test('browserAssistantPasteEditor pastes into Web Project, Sandpack, Monaco IDE, same-origin iframe, and excludes snippet previews', async () => {
+    const src = fs.readFileSync(`${__dirname}/editor-bridge.js`, 'utf8');
+
+    // 1. CCBP Web Project (#htmlEditor, #cssEditor, #javascriptEditor)
+    const aceValues = {html: '', css: '', javascript: ''};
+    const makeAceNode = key => ({
+        matches: s => s === '.ace_editor',
+        closest: () => null,
+        getClientRects: () => [1],
+        env: {editor: {getReadOnly: () => false, getValue: () => aceValues[key], setValue: v => { aceValues[key] = v; }}},
+    });
+    const webNodes = {'#htmlEditor': makeAceNode('html'), '#cssEditor': makeAceNode('css'), '#javascriptEditor': makeAceNode('javascript')};
+    const webCtx = vm.createContext({
+        window: {},
+        document: {
+            querySelector: s => webNodes[s] || null,
+            querySelectorAll: () => [],
+        },
+    });
+    vm.runInContext(src, webCtx);
+    assert.equal((await webCtx.browserAssistantPasteEditor('h1 { color: red; }\r\n', 'style.css', 'css')).ok, true);
+    assert.equal(aceValues.css, 'h1 { color: red; }\n');
+    assert.equal(aceValues.html, '');
+
+    // 2. Sandpack multi-file CodeMirror 6 workspace
+    let activeSpFile = 'models/game.js';
+    let cmDoc = '// old';
+    const spTabs = ['models/game.js', 'routes/gameRoutes.js'].map(name => ({
+        getAttribute: attr => attr === 'title' ? name : (attr === 'data-active' ? String(activeSpFile === name) : null),
+        click() { activeSpFile = name; cmDoc = ''; },
+    }));
+    const spWrapper = {
+        closest: () => null,
+        getClientRects: () => [1],
+        querySelectorAll: sel => sel.includes('sp-file-explorer') ? spTabs : sel === '.cm-editor' ? [cmNode] : [],
+    };
+    const cmNode = {
+        closest: () => null,
+        getClientRects: () => [1],
+        matches: () => false,
+        querySelector: () => null,
+    };
+    const spCtx = vm.createContext({
+        window: {
+            EditorView: {
+                findFromDOM: () => ({
+                    state: {doc: {get length() { return cmDoc.length; }, toString: () => cmDoc}},
+                    dispatch: ({changes}) => { cmDoc = cmDoc.slice(0, changes.from) + changes.insert + cmDoc.slice(changes.to); },
+                }),
+            },
+        },
+        document: {
+            querySelector: () => null,
+            querySelectorAll: sel => sel === '.sp-wrapper' ? [spWrapper] : [],
+        },
+        setTimeout,
+    });
+    vm.runInContext(src, spCtx);
+    const spRes = await spCtx.browserAssistantPasteEditor('module.exports = router;', 'routes/gameRoutes.js', 'javascript');
+    assert.equal(spRes.ok, true);
+    assert.equal(activeSpFile, 'routes/gameRoutes.js');
+    assert.equal(cmDoc, 'module.exports = router;');
+    const spMissing = await spCtx.browserAssistantPasteEditor('x', 'unknown.js', 'javascript');
+    assert.equal(spMissing.ok, false);
+    assert.match(spMissing.error, /not found/);
+
+    // 3. Bundled Monaco IDE (no window.monaco) switches file, selects non-empty starter, and dispatches composed paste
+    let ideActiveFile = 'app.js';
+    let ideSource = '// starter';
+    const ideEvents = [];
+    const ideInput = {
+        readOnly: false, disabled: false,
+        focus() { ideDoc.activeElement = ideInput; },
+        dispatchEvent(event) {
+            if (event.type === 'keydown' && event.key === 'a' && event.ctrlKey) ideEvents.push('ctrl-a');
+            if (event.type === 'paste') {
+                assert.equal(event.composed, true);
+                ideEvents.push('paste');
+                ideSource = event.clipboardData.value;
+            }
+        },
+    };
+    const ideMonaco = {
+        closest: () => null,
+        getClientRects: () => [1],
+        matches: s => s === '.monaco-editor',
+        getAttribute: attr => attr === 'data-uri' ? `file:///workspace/${ideActiveFile}` : null,
+        querySelector: sel => sel === 'textarea.inputarea' ? ideInput : sel === '.view-lines' ? {get textContent() { return ideSource; }} : null,
+        querySelectorAll: () => [{textContent: '1'}],
+    };
+    const ideExplorer = ['app.js', 'routes/auth.js'].map(name => ({
+        closest: () => null,
+        getClientRects: () => [1],
+        getAttribute: () => name,
+        click() { ideActiveFile = name; ideEvents.push(`open:${name}`); },
+    }));
+    const ideDoc = {
+        visibilityState: 'visible',
+        activeElement: null,
+        querySelector: () => null,
+        querySelectorAll: sel => sel === '.ace_editor' ? []
+            : sel === '.sp-wrapper' ? []
+            : sel === '.monaco-editor' ? [ideMonaco]
+            : sel.includes('div[title]') ? ideExplorer
+            : [],
+    };
+    const ideCtx = vm.createContext({
+        window: {},
+        document: ideDoc,
+        navigator: {platform: 'Win32'},
+        DataTransfer: class { setData(_t, v) { this.value = v; } },
+        ClipboardEvent: class { constructor(type, opts) { Object.assign(this, {type}, opts); } },
+        KeyboardEvent: class { constructor(type, opts) { Object.assign(this, {type}, opts); } },
+        setTimeout,
+    });
+    vm.runInContext(src, ideCtx);
+    const ideRes = await ideCtx.browserAssistantPasteEditor('const router = require("express").Router();', 'routes/auth.js', 'javascript');
+    assert.equal(ideRes.ok, true);
+    assert.equal(ideActiveFile, 'routes/auth.js');
+    assert.equal(ideSource, 'const router = require("express").Router();');
+    assert.deepEqual(ideEvents, ['open:routes/auth.js', 'ctrl-a', 'paste']);
+
+    // Background tab requests tab activation instead of failing silently
+    ideDoc.visibilityState = 'hidden';
+    const bgRes = await ideCtx.browserAssistantPasteEditor('console.log(1);', 'routes/auth.js', 'javascript');
+    assert.equal(bgRes.ok, false);
+    assert.equal(bgRes.needsActiveTab, true);
+
+    // 4. Same-origin IDE iframe paste while excluding read-only snippet .ace_editor in question pane
+    let iframeSource = '';
+    const snippetAce = {
+        closest: s => s.includes('#mark-down') ? {} : null,
+        getClientRects: () => [1],
+        matches: s => s === '.ace_editor',
+    };
+    const iframeMonaco = {
+        closest: () => null,
+        getClientRects: () => [1],
+        matches: s => s === '.monaco-editor',
+        getAttribute: () => 'file:///workspace/index.js',
+    };
+    const frameDoc = {
+        querySelector: () => null,
+        querySelectorAll: sel => sel === '.monaco-editor' ? [iframeMonaco] : [],
+    };
+    const frameWin = {
+        monaco: {
+            editor: {
+                EditorOption: {readOnly: 1},
+                getEditors: () => [{
+                    getDomNode: () => iframeMonaco,
+                    getOption: () => false,
+                    pushUndoStop() {},
+                    executeEdits(_src, edits) { iframeSource = edits[0].text; },
+                    getModel: () => ({uri: {toString: () => 'file:///workspace/index.js'}, getFullModelRange: () => ({}), getValue: () => iframeSource}),
+                }],
+            },
+        },
+    };
+    const iframeCtx = vm.createContext({
+        window: {},
+        document: {
+            querySelector: () => null,
+            querySelectorAll: sel => sel.includes('.ace_editor') ? [snippetAce]
+                : sel === 'iframe' ? [{closest: () => null, getClientRects: () => [1], contentDocument: frameDoc, contentWindow: frameWin}]
+                : [],
+        },
+        setTimeout,
+    });
+    vm.runInContext(src, iframeCtx);
+    const iframeRes = await iframeCtx.browserAssistantPasteEditor('console.log("ok");', 'index.js', 'javascript');
+    assert.equal(iframeRes.ok, true);
+    assert.equal(iframeSource, 'console.log("ok");');
+
+    // Reject traversal path
+    assert.equal((await iframeCtx.browserAssistantPasteEditor('x', '../secret.js')).ok, false);
+});
