@@ -1,3 +1,9 @@
+# 3.0.17
+
+- Preserve offscreen `SOURCE COMPLETENESS` in `Scan (Vision)` primary and reviewer prompts (`server/main.py`) when complete extracted `coding_context.problem_text` accompanies a tall multi-file coding screenshot (and raise multi-file Vision token budget to `6144`), preventing false rejection when long CCBP Backend or Topin split-pane problems span multiple scroll viewports.
+- Clean up per-file multi-file card rendering (`extension/src/content.ts`): show `approach`/complexity once on the first file card instead of repeating on every file card, and format `TypeScript`/`HTML`/`CSS` labels cleanly alongside JavaScript.
+- Add `test_vision_multi_file_nodejs_preserves_source_completeness_and_files_schema` in `server/test_coding_context.py`.
+
 # 3.0.16
 
 - Complete coverage across all 31 CCBP Backend Development coding exercises and 10 modules' Reading Materials inside `server/main.py` prompts (`build_system_prompt`, `_multiple_files_prompt`): note Mongoose `5.x` vs `7.x` connection options (`useNewUrlParser`/`useUnifiedTopology` per `package.json`), direct `authenticateToken` exports, `$or` `_id`/custom-ID fallback queries, `fs.stat` (`isDirectory()`/`isFile()`), word-boundary `\bWord\b` regex stream counts, SQLite `SELECT DISTINCT` joins + `|| 0` null aggregate defaults, date padding (`dd/MM/yyyy` vs unpadded), and `index.js` entry files even when `package.json` `"main"` states `app.js` or `server.js`.

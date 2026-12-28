@@ -293,5 +293,43 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('stream.Transform', single_fs_prompt)
         self.assertIn('without module.exports', single_fs_prompt)
 
+    async def test_vision_multi_file_nodejs_preserves_source_completeness_and_files_schema(self):
+        ctx = context(
+            problem_title='User Management',
+            problem_text='API Overview: User Authentication System. Leave server.js and models/User.js unmodified. Implement controllers/authController.js, routes/authRoutes.js, and middlewares/authenticateToken.js. ccbp submit NJSCPQQI13',
+            language='javascript',
+            language_label='Node.js',
+            language_source='syntax',
+            confidence='inferred',
+            editor_language=None,
+            starter_code='',
+            existing_code='',
+            answer_format='multiple_files',
+            editor_kind='none',
+            extraction_complete=False,
+        )
+        mvc_files = {
+            'controllers/authController.js': "const User = require('../models/User');\nconst registerUser = async (req, res) => res.status(201).json({});\nmodule.exports = { registerUser };\n",
+            'routes/authRoutes.js': "const express = require('express');\nconst router = express.Router();\nmodule.exports = router;\n",
+            'middlewares/authenticateToken.js': "const authenticateToken = (req, res, next) => next();\nmodule.exports = authenticateToken;\n",
+        }
+        calls = []
+        def complete(**kwargs):
+            calls.append(kwargs)
+            content = json.dumps([{'type': 'code', 'language': 'javascript', 'files': mvc_files, 'approach': 'JWT auth controller, router, and middleware.'}]) if len(calls) == 1 else '{"verdict":"pass","issues":[]}'
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=complete)))
+        buffer = BytesIO(); Image.new('RGB', (2, 2)).save(buffer, format='PNG')
+        encoded = 'data:image/png;base64,' + base64.b64encode(buffer.getvalue()).decode()
+        with patch.object(main, 'VISION_MODELS', ['fixture-vision']), patch.object(main, 'get_groq_client', return_value=client), patch.object(main, '_groq_clients', [client]):
+            res = await main.solve_vision(main.VisionContent(
+                image=encoded, text=ctx.problem_text, url=ctx.page_url, coding_context=ctx, verify_answer=True,
+            ))
+        self.assertTrue(res['code_reviewed'])
+        self.assertEqual(calls[0]['max_completion_tokens'], 6144)
+        self.assertIn('SOURCE COMPLETENESS', calls[0]['messages'][0]['content'])
+        self.assertIn('scrolled offscreen when it is fully present in the extracted problem text', calls[1]['messages'][1]['content'][0]['text'])
+        self.assertEqual(json.loads(res['results'])[0]['files'], mvc_files)
+
 
 if __name__ == '__main__': unittest.main()

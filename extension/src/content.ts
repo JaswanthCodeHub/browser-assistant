@@ -3167,8 +3167,15 @@ function mountJournalCountdown(signal: AbortSignal) {
     function renderFullResults(container, results, provider) {
         // Use the existing copy control independently for each named source file.
         results = results.flatMap(result => result.type === 'code' && result.files && typeof result.files === 'object'
-            ? Object.entries(result.files).map(([name,code]) => ({...result,files:undefined,code,
-                title:name,language_label:undefined,language:window.BrowserAssistantCodingContext?.normalize(name.replace(/^.*\./,''))?.language || result.language}))
+            ? Object.entries(result.files).map(([name,code], fileIndex) => ({
+                ...result,
+                files:undefined,
+                code,
+                title:name,
+                language_label:undefined,
+                ...(fileIndex > 0 ? {approach:'',time_complexity:'',space_complexity:''} : {}),
+                language:window.BrowserAssistantCodingContext?.normalize(name.replace(/^.*\./,''))?.language || result.language,
+            }))
             : [result]);
         // Show provider with verified badge if applicable
         provider = provider || "unknown";
@@ -3249,13 +3256,22 @@ function mountJournalCountdown(signal: AbortSignal) {
             cpp: 'C++',
             java: 'Java',
             javascript: 'JavaScript',
+            typescript: 'TypeScript',
             c: 'C',
             csharp: 'C#',
             go: 'Go',
             rust: 'Rust',
             kotlin: 'Kotlin',
             php: 'PHP',
-            sql: 'SQL'
+            sql: 'SQL',
+            ruby: 'Ruby',
+            swift: 'Swift',
+            scala: 'Scala',
+            r: 'R',
+            dart: 'Dart',
+            bash: 'Bash',
+            html: 'HTML',
+            css: 'CSS'
         };
         const key = (language || '').toLowerCase();
         return names[key] || language || 'code';

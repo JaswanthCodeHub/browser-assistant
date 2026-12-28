@@ -170,6 +170,7 @@ test('Chromium: text/vision language contract, stale edits, selection prompt, na
             });
             assert.equal(sandpackResult.errors.length, 0, sandpackResult.errors.join(';'));
             assert.equal(sandpackResult.requests.length, 1);
+            assert.equal(sandpackResult.requests[0].endpoint, '/solve');
             const sentCtx = sandpackResult.requests[0].body.coding_context;
             assert.equal(sentCtx.language, 'javascript');
             assert.equal(sentCtx.answer_format, 'multiple_files');
@@ -177,8 +178,24 @@ test('Chromium: text/vision language contract, stale edits, selection prompt, na
             assert.deepEqual(sentCtx.project_files, ['app.js', 'package.json']);
             assert.match(sentCtx.problem_text, /\{"book_id":1\}/);
             assert.equal(await sandpackPage.locator('.assistant-copy-btn').count(), 2);
+            assert.equal(await sandpackPage.locator('.assistant-code-approach').count(), 1);
             await sandpackPage.locator('.assistant-copy-btn').nth(1).click();
             assert.deepEqual(await sandpackPage.evaluate(() => qa.copied), ['const express = require("express");']);
+
+            // Also verify Scan (Vision) returns neat per-file cards and independent Copy controls.
+            const visionResult = await sandpackPage.evaluate(async () => {
+                qa.requests.length = 0; qa.copied.length = 0; qa.errors.length = 0;
+                await visionScan();
+                return qa;
+            });
+            assert.equal(visionResult.errors.length, 0, visionResult.errors.join(';'));
+            assert.equal(visionResult.requests.length, 1);
+            assert.equal(visionResult.requests[0].endpoint, '/solve-vision');
+            assert.equal(visionResult.requests[0].body.coding_context.answer_format, 'multiple_files');
+            assert.equal(await sandpackPage.locator('.assistant-copy-btn').count(), 2);
+            assert.equal(await sandpackPage.locator('.assistant-code-approach').count(), 1);
+            await sandpackPage.locator('.assistant-copy-btn').nth(0).click();
+            assert.deepEqual(await sandpackPage.evaluate(() => qa.copied), ['const mongoose = require("mongoose");']);
         } finally {
             await sandpackPage.close();
         }

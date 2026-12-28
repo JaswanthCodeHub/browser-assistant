@@ -1,3 +1,9 @@
+# Browser Assistant 3.0.17
+
+- Fix `Scan (Vision)` reliability on long scrollable multi-file backend and split-pane coding pages by preserving offscreen `SOURCE COMPLETENESS` across both primary generation and Vision code review when full `coding_context.problem_text` is supplied, and expanding the initial Vision token ceiling to `6144` for `multiple_files` tasks.
+- Polish multi-file card rendering in the extension UI (`extension/src/content.ts`) so each named file card displays clean code and an independent Copy button without repeating the approach header across every file, and properly labels `TypeScript`, `HTML`, and `CSS` tabs.
+- Add Vision multi-file regression coverage in `server/test_coding_context.py`.
+
 # Browser Assistant 3.0.16
 
 - Finalize CCBP Backend Development prompt guidance across all 31 Coding Practice workspaces (Modules 1–10): Mongoose `5.x` vs `7.x` handling, direct vs destructured middleware exports, `_id`/custom-ID `$or` lookups, `fs.stat`, `\bWord\b` word-boundary stream counts, SQLite `SELECT DISTINCT` / `|| 0` aggregates, and `index.js` / `server.js` entry-point mismatches against `package.json` `"main"`.
