@@ -3205,18 +3205,47 @@ function mountJournalCountdown(signal: AbortSignal) {
     }
 
     function renderFullResults(container, results, provider) {
-        // Use the existing copy control independently for each named source file.
-        results = results.flatMap(result => result.type === 'code' && result.files && typeof result.files === 'object'
-            ? Object.entries(result.files).map(([name,code], fileIndex) => ({
-                ...result,
-                files:undefined,
-                code,
-                title:name,
-                language_label:undefined,
-                ...(fileIndex > 0 ? {approach:'',time_complexity:'',space_complexity:''} : {}),
-                language:window.BrowserAssistantCodingContext?.normalize(name.replace(/^.*\./,''))?.language || result.language,
-            }))
-            : [result]);
+        const flatResults = [];
+        for (const result of results) {
+            if (result.type === 'code' && result.files && typeof result.files === 'object') {
+                const entries = Object.entries(result.files);
+                entries.forEach(([name, code], fileIndex) => {
+                    flatResults.push({
+                        ...result,
+                        files: undefined,
+                        commands: undefined,
+                        setup_note: undefined,
+                        code,
+                        title: name,
+                        language_label: undefined,
+                        ...(fileIndex > 0 ? { approach: '', time_complexity: '', space_complexity: '' } : {}),
+                        language: window.BrowserAssistantCodingContext?.normalize(name.replace(/^.*\./, ''))?.language || result.language,
+                    });
+                });
+                const cmds = Array.isArray(result.commands) ? result.commands.filter(c => typeof c === 'string' && c.trim()) : [];
+                if (cmds.length) {
+                    flatResults.push({
+                        type: 'commands',
+                        title: 'Terminal Commands — Setup & Run',
+                        commands: cmds,
+                        setup_note: typeof result.setup_note === 'string' ? result.setup_note.trim() : '',
+                    });
+                }
+            } else {
+                flatResults.push(result);
+                const cmds = result.type === 'code' && Array.isArray(result.commands)
+                    ? result.commands.filter(c => typeof c === 'string' && c.trim()) : [];
+                if (cmds.length) {
+                    flatResults.push({
+                        type: 'commands',
+                        title: 'Terminal Commands — Setup & Run',
+                        commands: cmds,
+                        setup_note: typeof result.setup_note === 'string' ? result.setup_note.trim() : '',
+                    });
+                }
+            }
+        }
+        results = flatResults;
         // Show provider with verified badge if applicable
         provider = provider || "unknown";
         const isVerified = provider.includes('[verified]');
@@ -3258,6 +3287,26 @@ function mountJournalCountdown(signal: AbortSignal) {
                 container.appendChild(codeBox);
                 document.getElementById(`paste-btn-${index}`).onclick = event => { if (typeof isTrustedPanelGesture === 'function' ? isTrustedPanelGesture(event) : (!event || event.isTrusted !== false)) void pasteIntoEditor(codeContent, `paste-btn-${index}`, res.title, res.language); };
                 document.getElementById(`copy-btn-${index}`).onclick = event => { if (typeof isTrustedPanelGesture === 'function' ? isTrustedPanelGesture(event) : (!event || event.isTrusted !== false)) void copyToClipboard(codeContent, `copy-btn-${index}`); };
+            } else if (res.type === 'commands') {
+                const cmdText = (res.commands || []).join('\n');
+                if (!cmdText) return;
+                const cmdBox = document.createElement('div');
+                cmdBox.className = 'assistant-code-container assistant-commands-container';
+                const noteHtml = res.setup_note
+                    ? `<div class="assistant-commands-note">${escapeHtml(res.setup_note)}</div>`
+                    : '';
+                cmdBox.innerHTML = `
+                    <div class="assistant-code-header">
+                        <span>${escapeHtml(res.title || 'Terminal Commands — Setup & Run')}</span>
+                        <div class="assistant-code-actions">
+                            <button class="assistant-commands-copy-btn" id="cmd-copy-btn-${index}" type="button">Copy</button>
+                        </div>
+                    </div>
+                    ${noteHtml}
+                    <pre class="assistant-code-block"><code class="language-bash">${escapeHtml(cmdText)}</code></pre>
+                `;
+                container.appendChild(cmdBox);
+                document.getElementById(`cmd-copy-btn-${index}`).onclick = event => { if (typeof isTrustedPanelGesture === 'function' ? isTrustedPanelGesture(event) : (!event || event.isTrusted !== false)) void copyToClipboard(cmdText, `cmd-copy-btn-${index}`); };
             } else if (res.type === 'overview') {
                 const item = document.createElement('div');
                 item.className = 'assistant-answer';
@@ -3377,6 +3426,8 @@ function mountJournalCountdown(signal: AbortSignal) {
                 ...(workspace ? { workspace } : {}),
             });
             if (result?.ok) {
+                const card = document.getElementById(btnId)?.closest('.assistant-code-container');
+                card?.querySelector('.assistant-paste-hint')?.remove();
                 setButtonState('Pasted ✓', 'pasted');
                 setTimeout(() => {
                     if (document.getElementById(btnId)) setButtonState('Paste', 'idle');
@@ -3389,6 +3440,25 @@ function mountJournalCountdown(signal: AbortSignal) {
                 : /No active code editor|Open the IDE|CCBP IDE/i.test(reason) ? 'Open IDE'
                 : /Click inside|could not be focused/i.test(reason) ? 'Click editor'
                 : 'Paste failed';
+            if (/not found/i.test(reason) && cleanTarget) {
+                const card = document.getElementById(btnId)?.closest('.assistant-code-container');
+                const safeRel = cleanTarget.replace(/\\/g, '/').replace(/^\/+/, '');
+                const slash = safeRel.lastIndexOf('/');
+                const cmd = (!safeRel.includes('..') && /^[A-Za-z0-9][A-Za-z0-9_./-]{0,180}$/.test(safeRel))
+                    ? (slash > 0 ? `mkdir -p ${safeRel.slice(0, slash)} && touch ${safeRel}` : `touch ${safeRel}`)
+                    : '';
+                if (card && cmd) {
+                    card.querySelector('.assistant-paste-hint')?.remove();
+                    const hint = document.createElement('div');
+                    hint.className = 'assistant-paste-hint';
+                    const cmdBtnId = `${btnId}-create-cmd`;
+                    hint.innerHTML = `<span>Create <strong>${escapeHtml(cleanTarget)}</strong> first (IDE Explorer "New File" or terminal): <code>${escapeHtml(cmd)}</code>, then click Paste again.</span>`
+                        + `<button class="assistant-commands-copy-btn" id="${cmdBtnId}" type="button">Copy cmd</button>`;
+                    card.appendChild(hint);
+                    const copyCmdBtn = document.getElementById(cmdBtnId);
+                    if (copyCmdBtn) copyCmdBtn.onclick = event => { if (typeof isTrustedPanelGesture === 'function' ? isTrustedPanelGesture(event) : (!event || event.isTrusted !== false)) void copyToClipboard(cmd, cmdBtnId); };
+                }
+            }
             setButtonState(shortLabel, 'error', reason);
             setTimeout(() => {
                 if (document.getElementById(btnId)) setButtonState('Paste', 'idle');

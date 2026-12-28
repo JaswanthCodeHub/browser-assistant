@@ -379,5 +379,55 @@ test('Chromium: text/vision language contract, stale edits, selection prompt, na
         } finally {
             await ccbpPage.close();
         }
+
+        // Verify Terminal Commands card rendering, copy button, and missing-file Paste hint
+        const cmdPage = await browser.newPage();
+        try {
+            await cmdPage.setContent('<div id="assistant-results"></div>');
+            await cmdPage.addScriptTag({path: path.join(root, 'extension/coding-context.js')});
+            await cmdPage.evaluate(() => {
+                globalThis.copied = [];
+                globalThis.lastFocusedEditor = null;
+                globalThis.escapeHtml = value => { const node = document.createElement('div'); node.textContent = value; return node.innerHTML; };
+                globalThis.copyToClipboard = (value, btnId) => {
+                    copied.push(value);
+                    const btn = document.getElementById(btnId);
+                    if (btn) btn.innerText = 'Copied!';
+                };
+                globalThis.safeSendMessage = async () => ({ok: false, error: 'File routes/gameRoutes.js was not found in the workspace.'});
+            });
+            await cmdPage.addScriptTag({
+                content: section('    function renderFullResults(', '    function escapeHtml(')
+                    + section('    function formatLanguageName(', '    async function copyToClipboard(')
+                    + section('    async function pasteIntoEditor(', '    async function resumeAuthorizedQaAfterNavigation('),
+            });
+            await cmdPage.evaluate(() => {
+                renderFullResults(document.getElementById('assistant-results'), [{
+                    type: 'code',
+                    language: 'javascript',
+                    approach: 'Define Mongoose model and Express router.',
+                    setup_note: '1. Create missing files via terminal. 2. Paste each file.',
+                    commands: ['mkdir -p models routes && touch models/game.js routes/gameRoutes.js', 'npm install', 'node server.js'],
+                    files: {
+                        'routes/gameRoutes.js': 'const express = require("express");\nmodule.exports = express.Router();\n',
+                    },
+                }], 'fixture');
+            });
+            assert.equal(await cmdPage.locator('.assistant-copy-btn').count(), 1);
+            assert.equal(await cmdPage.locator('.assistant-paste-btn').count(), 1);
+            assert.equal(await cmdPage.locator('.assistant-commands-container').count(), 1);
+            assert.match(await cmdPage.locator('.assistant-commands-note').innerText(), /Create missing files/);
+            await cmdPage.locator('.assistant-commands-copy-btn').click();
+            assert.deepEqual(await cmdPage.evaluate(() => copied), [
+                'mkdir -p models routes && touch models/game.js routes/gameRoutes.js\nnpm install\nnode server.js',
+            ]);
+            await cmdPage.locator('#paste-btn-0').click();
+            await cmdPage.waitForFunction(() => document.querySelectorAll('.assistant-paste-hint').length === 1);
+            assert.match(await cmdPage.locator('.assistant-paste-hint').innerText(), /mkdir -p routes && touch routes\/gameRoutes\.js/);
+            await cmdPage.locator('.assistant-paste-hint .assistant-commands-copy-btn').click();
+            assert.equal(await cmdPage.evaluate(() => copied[1]), 'mkdir -p routes && touch routes/gameRoutes.js');
+        } finally {
+            await cmdPage.close();
+        }
     } finally {await browser.close();}
 });

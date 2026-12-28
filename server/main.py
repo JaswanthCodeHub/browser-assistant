@@ -256,7 +256,7 @@ def _verify_main_mcp_oauth_token(token: str):
     return verify_oauth_access_token(token, get_agentic_orchestrator().store)
 
 
-app = FastAPI(title="Browser Assistant API", version="3.0.21", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="3.0.22", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,
@@ -1025,7 +1025,7 @@ Read the problem requirements, Readme/schema instructions, package.json dependen
 Leave existing unmodified scaffold files (such as server.js, db.js, or package.json when instructed) unchanged and omit them from your output.
 Preserve exact file paths, module exports, database schemas/tables, route paths, HTTP status codes, JSON payload keys, and required console messages.{backend_notes}
 Return ONLY one JSON array item with all created or edited files (no Markdown fences):
-[{{"type":"code","title":"Solution","language":"{language}","files":{{"relative/path":"complete file source"}},"approach":"brief description","time_complexity":"N/A","space_complexity":"N/A"}}]'''
+[{{"type":"code","title":"Solution","language":"{language}","files":{{"relative/path":"complete file source"}},"commands":["optional setup/run commands"],"approach":"brief description","time_complexity":"N/A","space_complexity":"N/A"}}]'''
 
 
 def is_displayable_overview(item: dict) -> bool:
@@ -1080,6 +1080,19 @@ def validate_code_results(results_json: str, language: str, require_code: bool =
     for item in code_items:
         if item.get('language') and normalize_language(item['language']) != language:
             raise ValueError('Response language metadata disagrees with the requested language')
+        if 'commands' in item:
+            raw_cmds = item.get('commands')
+            if not isinstance(raw_cmds, list) or not all(isinstance(c, str) for c in raw_cmds):
+                raise ValueError('Generated commands must be a list of strings')
+            clean_cmds = [c.strip().strip('`').strip() for c in raw_cmds if c.strip() and len(c.strip()) <= 400]
+            if clean_cmds:
+                item['commands'] = clean_cmds[:12]
+            else:
+                item.pop('commands', None)
+        if 'setup_note' in item:
+            if not isinstance(item.get('setup_note'), str):
+                raise ValueError('Generated setup_note must be text')
+            item['setup_note'] = item['setup_note'].strip()[:500]
         if language == 'web':
             files = item.get('files')
             if not isinstance(files, dict) or set(files) != {'html', 'css', 'javascript'}:

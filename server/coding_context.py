@@ -135,6 +135,153 @@ def context_instructions(context, *, include_problem_text: bool = True):
             + json.dumps(payload, ensure_ascii=False))
 
 
+_SAFE_SHELL_PATH_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_./-]{0,180}$')
+_SAFE_NODE_ENTRY_RE = re.compile(r'^(?:app|server|index)\.(?:js|cjs|mjs)$', re.I)
+
+
+def _normalize_rel_path(raw: str | None) -> str:
+    if not isinstance(raw, str):
+        return ''
+    cleaned = raw.strip().replace('\\', '/').lstrip('./')
+    if cleaned.startswith('/'):
+        cleaned = cleaned.lstrip('/')
+    return '' if '..' in cleaned else cleaned
+
+
+def _safe_shell_quote(value: str) -> str:
+    if re.fullmatch(r'[A-Za-z0-9_./-]+', value):
+        return value
+    return "'" + value.replace("'", "'\"'\"'") + "'"
+
+
+def _parse_package_json(context: CodingContext) -> dict:
+    files = context.workspace_files or {}
+    for key, content in files.items():
+        if _normalize_rel_path(key).lower() == 'package.json':
+            try:
+                data = json.loads(content)
+                return data if isinstance(data, dict) else {}
+            except Exception:
+                return {}
+    return {}
+
+
+def build_terminal_commands(context: CodingContext, item: dict) -> tuple[list[str], str]:
+    """Build deterministic setup/run/submit terminal commands and clear user guidance."""
+    if not context or context.language == 'web':
+        existing = [c.strip() for c in (item.get('commands') or []) if isinstance(c, str) and c.strip()]
+        return existing, str(item.get('setup_note') or '').strip()
+
+    known_paths: set[str] = set()
+    known_basenames: set[str] = set()
+    for p in (context.project_files or []):
+        norm = _normalize_rel_path(p)
+        if norm:
+            known_paths.add(norm.lower())
+            known_basenames.add(norm.rsplit('/', 1)[-1].lower())
+    for p in (context.workspace_files or {}).keys():
+        norm = _normalize_rel_path(p)
+        if norm:
+            known_paths.add(norm.lower())
+            known_basenames.add(norm.rsplit('/', 1)[-1].lower())
+
+    files_map = item.get('files') if isinstance(item.get('files'), dict) else {}
+    target_paths = [_normalize_rel_path(k) for k in files_map.keys()]
+    target_paths = [p for p in target_paths if p and _SAFE_SHELL_PATH_RE.match(p)]
+
+    has_workspace_inventory = bool(known_paths)
+    missing_targets: list[str] = []
+    if has_workspace_inventory:
+        for rel in target_paths:
+            low = rel.lower()
+            if low in known_paths:
+                continue
+            if '/' not in rel and low in known_basenames:
+                continue
+            missing_targets.append(rel)
+    elif len(target_paths) > 1 or any('/' in rel for rel in target_paths):
+        missing_targets = list(target_paths)
+
+    commands: list[str] = []
+    seen_lower: set[str] = set()
+
+    def add_cmd(cmd: str) -> None:
+        clean = ' '.join(cmd.strip().splitlines()).strip()
+        if not clean or clean.lower() in seen_lower:
+            return
+        seen_lower.add(clean.lower())
+        commands.append(clean)
+
+    # 1. File / folder creation command (idempotent: mkdir -p & touch never overwrite files)
+    if missing_targets:
+        dirs = sorted({rel.rsplit('/', 1)[0] for rel in missing_targets if '/' in rel})
+        files_q = ' '.join(_safe_shell_quote(rel) for rel in missing_targets)
+        if dirs:
+            dirs_q = ' '.join(_safe_shell_quote(d) for d in dirs)
+            add_cmd(f'mkdir -p {dirs_q} && touch {files_q}')
+        else:
+            add_cmd(f'touch {files_q}')
+
+    # 2. Dependency installation when Node workspace has package dependencies or asks for npm install
+    pkg = _parse_package_json(context)
+    deps = pkg.get('dependencies') if isinstance(pkg.get('dependencies'), dict) else {}
+    problem_lower = (context.problem_text or '').lower()
+    readme_text = ''
+    for k, v in (context.workspace_files or {}).items():
+        if _normalize_rel_path(k).lower() == 'readme.md' and isinstance(v, str):
+            readme_text = v
+            break
+    mentions_npm_install = bool(re.search(r'\bnpm\s+(?:install|i)\b', f'{context.problem_text}\n{readme_text}', re.I))
+    if context.language == 'javascript' and (mentions_npm_install or (context.answer_format == 'multiple_files' and bool(deps))):
+        add_cmd('npm install')
+
+    # 3. Any model-provided safe commands (deduplicated)
+    for raw_cmd in (item.get('commands') or []):
+        if isinstance(raw_cmd, str) and raw_cmd.strip():
+            add_cmd(raw_cmd)
+
+    # 4. Run entry file for Node.js scripts / Express apps when unambiguous
+    if context.language == 'javascript':
+        all_candidates = list(dict.fromkeys([
+            *target_paths,
+            *([_normalize_rel_path(context.active_file)] if context.active_file else []),
+            *[_normalize_rel_path(p) for p in (context.project_files or [])],
+            *[_normalize_rel_path(p) for p in (context.workspace_files or {}).keys()],
+        ]))
+        node_entry = None
+        if any(p.lower() == 'index.js' for p in all_candidates) and (
+            context.answer_format == 'full_program'
+            or re.search(r'\b(?:fs\.|fs\s+module|createReadStream|createWriteStream|writeFile|readFile|stream)\b', problem_lower)
+        ):
+            node_entry = 'index.js'
+        else:
+            for preferred in ('server.js', 'app.js', 'index.js'):
+                if any(p.lower() == preferred for p in all_candidates):
+                    node_entry = preferred
+                    break
+        if node_entry and _SAFE_NODE_ENTRY_RE.match(node_entry) and not any(
+            re.search(rf'\bnode\s+{re.escape(node_entry)}\b', c, re.I) for c in commands
+        ):
+            add_cmd(f'node {node_entry}')
+
+    # 5. Exact CCBP submit command if present on the page
+    submit_match = re.search(r'\bccbp\s+submit\s+(NJS[A-Za-z0-9]+)\b', f'{context.problem_text}\n{readme_text}', re.I)
+    if submit_match:
+        add_cmd(f'ccbp submit {submit_match.group(1).upper()}')
+
+    note = str(item.get('setup_note') or '').strip()
+    if not note and commands:
+        if missing_targets:
+            missing_preview = ', '.join(missing_targets[:4]) + (f' (+{len(missing_targets) - 4} more)' if len(missing_targets) > 4 else '')
+            note = (
+                f'1. Create missing workspace files ({missing_preview}) via the terminal command below or Explorer New File '
+                '(safe: touch never overwrites existing code). 2. Click Paste on each file card above. 3. Run/submit using the terminal commands below.'
+            )
+        else:
+            note = 'Click Paste on each file card above, then run these commands in the IDE terminal to install, test, or submit.'
+    return commands, note
+
+
 def response_context(content, result):
     context = content.coding_context
     if context:
@@ -147,6 +294,11 @@ def response_context(content, result):
                 item['language_label'] = context.language_label
                 if context.language_source == 'explicit' and context.editor_language and normalize_language(context.editor_language) != context.language:
                     item['language_notice'] = f'Requested {context.language_label}; editor is {context.editor_language}.'
+                cmds, setup_note = build_terminal_commands(context, item)
+                if cmds:
+                    item['commands'] = cmds
+                if setup_note:
+                    item['setup_note'] = setup_note
         result['results'] = json.dumps(items, ensure_ascii=False)
     return result
 

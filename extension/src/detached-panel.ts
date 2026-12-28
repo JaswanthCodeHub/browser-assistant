@@ -114,12 +114,13 @@
         if (!control?.matches('button,summary') || control.matches(':disabled')) return;
         event.preventDefault();
         if (control.id === 'assistant-close-btn') {returnToFloating(); return;}
-        if (control.classList.contains('assistant-copy-btn')) {
-            const code = control.closest('.assistant-code-container')?.querySelector('code')?.textContent;
+        if (control.classList.contains('assistant-copy-btn') || control.classList.contains('assistant-commands-copy-btn')) {
+            const code = (control.closest('.assistant-paste-hint') || control.closest('.assistant-code-container'))?.querySelector('code')?.textContent;
             if (code === undefined) return;
+            const prevLabel = control.textContent || 'Copy';
             void navigator.clipboard.writeText(code).then(() => {
-                control.textContent = 'Copied';
-                setTimeout(() => {control.textContent = 'Copy';}, 2000);
+                control.textContent = 'Copied!';
+                setTimeout(() => {control.textContent = prevLabel;}, 2000);
             }).catch(error => {status.textContent = error.message;});
             return;
         }

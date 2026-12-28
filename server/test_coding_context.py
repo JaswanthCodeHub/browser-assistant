@@ -609,5 +609,87 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(caught.exception.status_code, 429)
         self.assertEqual(caught.exception.detail['code'], 'vision_rate_limited')
 
+    def test_terminal_commands_and_setup_note_for_missing_files_and_ccbp(self):
+        ctx = context(
+            problem_title='Board Game Collection',
+            problem_text='Implement models/game.js and routes/gameRoutes.js. Run npm install. ccbp submit NJSCPGAME1',
+            language='javascript',
+            language_label='JavaScript',
+            language_source='selected',
+            confidence='certain',
+            editor_language='javascript',
+            starter_code='',
+            existing_code='',
+            answer_format='multiple_files',
+            editor_kind='sandpack',
+            extraction_complete=True,
+            active_file='server.js',
+            project_files=['server.js', 'db.js', 'package.json'],
+            workspace_files={'package.json': '{"dependencies":{"express":"^4.18.2","mongoose":"^7.8.7"}}'},
+        )
+        payload = json.dumps([{
+            'type': 'code',
+            'language': 'javascript',
+            'title': 'Solution',
+            'files': {
+                'models/game.js': 'const mongoose = require("mongoose");\nmodule.exports = mongoose.model("Game", new mongoose.Schema({}));\n',
+                'routes/gameRoutes.js': 'const express = require("express");\nmodule.exports = express.Router();\n',
+            },
+            'commands': ['node server.js'],
+            'approach': 'Define Mongoose model and Express router.',
+            'time_complexity': 'N/A',
+            'space_complexity': 'N/A',
+        }])
+        validated = json.loads(main.validate_code_results(payload, 'javascript', True, '', coding_context=ctx))
+        out = main.response_context(
+            main.PageContent(text=ctx.problem_text, url=ctx.page_url, practice_type='code', language='javascript', coding_context=ctx),
+            {'results': json.dumps(validated), 'provider': 'fixture'},
+        )
+        item = json.loads(out['results'])[0]
+        self.assertIn('mkdir -p models routes && touch models/game.js routes/gameRoutes.js', item['commands'])
+        self.assertIn('npm install', item['commands'])
+        self.assertIn('node server.js', item['commands'])
+        self.assertIn('ccbp submit NJSCPGAME1', item['commands'])
+        self.assertIn('Create missing workspace files', item['setup_note'])
+
+        # When every target file already exists in project_files, do not emit mkdir/touch
+        existing_ctx = context(
+            problem_title='Movies',
+            problem_text='Edit app.js. ccbp submit NJSCPMOV1',
+            language='javascript',
+            language_label='Node.js',
+            language_source='selected',
+            confidence='certain',
+            editor_language='javascript',
+            starter_code='',
+            existing_code='',
+            answer_format='multiple_files',
+            editor_kind='monaco',
+            extraction_complete=True,
+            active_file='app.js',
+            project_files=['app.js', 'package.json'],
+            workspace_files={'package.json': '{"dependencies":{"express":"4.17.1"}}'},
+        )
+        existing_payload = json.dumps([{
+            'type': 'code',
+            'language': 'javascript',
+            'title': 'Solution',
+            'files': {'app.js': 'const express = require("express");\nmodule.exports = express();\n'},
+            'approach': 'Express app.',
+        }])
+        out2 = main.response_context(
+            main.PageContent(text=existing_ctx.problem_text, url=existing_ctx.page_url, practice_type='code', language='javascript', coding_context=existing_ctx),
+            {'results': existing_payload, 'provider': 'fixture'},
+        )
+        item2 = json.loads(out2['results'])[0]
+        self.assertFalse(any('touch ' in c for c in item2['commands']))
+        self.assertEqual(item2['commands'], ['npm install', 'node app.js', 'ccbp submit NJSCPMOV1'])
+
+        with self.assertRaises(ValueError):
+            main.validate_code_results(json.dumps([{
+                'type': 'code', 'language': 'javascript', 'files': {'app.js': 'const x = 1;'},
+                'commands': 'npm install', 'approach': 'Bad commands type.',
+            }]), 'javascript', True, '', coding_context=existing_ctx)
+
 
 if __name__ == '__main__': unittest.main()

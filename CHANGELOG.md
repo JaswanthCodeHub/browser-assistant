@@ -1,3 +1,10 @@
+# 3.0.22
+
+- Add deterministic **Terminal Commands — Setup & Run** synthesis (`server/coding_context.py`, `server/main.py`) and UI rendering (`extension/src/content.ts`, `extension/src/detached-panel.ts`, `extension/styles.css`):
+  - Generate idempotent setup commands (`mkdir -p ... && touch ...`) for target project files not yet present in `project_files`/`workspace_files`, plus `npm install`, `node <entry>` (`index.js` / `server.js` / `app.js`), and `ccbp submit NJS...` when applicable, accompanied by a concise step-by-step `setup_note` telling the user what to create/run before pasting.
+  - Render a dedicated **Terminal Commands — Setup & Run** card with a one-click `Copy` button (both in the floating panel and popped-out `detached-panel`), and show an inline file-creation command + `Copy cmd` hint directly under any file card whose `Paste` action reports `File missing`.
+- Add unit and Chromium browser regression coverage in `server/test_coding_context.py` and `scripts/test_coding_context_browser.cjs`.
+
 # 3.0.21
 
 - Fix direct coding editor discovery, Sandpack folder pasting, Vision rate-limit/cropped recovery, and tough backend Node.js/Express/SQLite/MongoDB generation:

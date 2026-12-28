@@ -1,3 +1,10 @@
+# Browser Assistant 3.0.22
+
+- Add **Terminal Commands — Setup & Run** generation and missing-file guidance (`server/coding_context.py`, `server/main.py`, `extension/src/content.ts`, `extension/src/detached-panel.ts`, `extension/styles.css`):
+  - Automatically generate idempotent terminal commands (`mkdir -p ... && touch ...` for missing workspace files/folders, `npm install`, `node index.js` / `server.js` / `app.js`, and `ccbp submit NJS...`) plus clear step-by-step setup instructions whenever scanning multi-file or Node.js coding workspaces.
+  - Display a copyable **Terminal Commands — Setup & Run** card inside both the floating assistant and separate workspace window, plus an inline missing-file creation command (`Copy cmd`) below any file card when **Paste** reports that the target file does not yet exist in the IDE Explorer.
+- Add regression tests in `server/test_coding_context.py` and `scripts/test_coding_context_browser.cjs`.
+
 # Browser Assistant 3.0.21
 
 - Fix direct coding editor discovery, Sandpack nested-folder **Paste**, Vision rate-limit recovery, and tough Backend Node.js/Express/SQLite/MongoDB code generation:
