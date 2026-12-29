@@ -4,7 +4,7 @@ function checkPopupHealth() {
     if (!el) return;
     el.textContent = 'Checking…';
     el.className = '';
-    new Promise<{ groq_configured?: boolean }>((resolve, reject) => {
+    new Promise<{ groq_configured?: boolean; gemini_configured?: boolean; version?: string }>((resolve, reject) => {
         chrome.runtime.sendMessage(
             { action: 'apiRequest', path: '/health', method: 'GET' },
             (response) => {
@@ -17,7 +17,12 @@ function checkPopupHealth() {
         );
     })
         .then(d => {
-            el.textContent = d.groq_configured ? 'online (Groq ✓)' : 'online (no Groq key)';
+            const versionTag = typeof d.version === 'string' && d.version.trim() ? ` · v${d.version.trim()}` : '';
+            const groqPart = d.groq_configured ? 'Groq ✓' : 'no Groq key';
+            const geminiPart = typeof d.gemini_configured === 'boolean'
+                ? ` · Gemini ${d.gemini_configured ? '✓' : '—'}`
+                : '';
+            el.textContent = `online${versionTag} (${groqPart}${geminiPart})`;
             el.className = 'online';
         })
         .catch(() => {

@@ -562,7 +562,7 @@ def _verify_main_mcp_oauth_token(token: str):
 
 
 _shared_agentic_orchestrator = None
-app = FastAPI(title="Browser Assistant API", version="3.1.1", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="3.1.2", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,

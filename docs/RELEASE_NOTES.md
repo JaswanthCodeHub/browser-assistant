@@ -1,3 +1,8 @@
+# Browser Assistant 3.1.2
+
+- Updated the toolbar popup (`extension/src/popup.ts`) to display the connected backend version and Gemini backup status (`online · v3.1.2 (Groq ✓ · Gemini ✓)` or `Gemini —`) when reported by `/health`, while preserving compatibility with minimal mocks.
+- Cleaned up popup form layout (`extension/styles.css`) so `Server URL`, `API password`, and `Agentic API token` labels and inputs stack cleanly full-width.
+
 # Browser Assistant 3.1.1
 
 - Fixed `Vision Error: HTTP 422: No answer was confirmed from the supplied question and evidence` (`qwen/qwen3.8-27b: no confirmed answer from the supplied evidence`) in `server/main.py`:

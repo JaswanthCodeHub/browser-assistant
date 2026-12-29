@@ -1,3 +1,8 @@
+# 3.1.2
+
+- Show backend `version` and `Gemini` configuration status in the toolbar popup (`extension/src/popup.ts`), e.g. `online · v3.1.2 (Groq ✓ · Gemini ✓)`, while keeping backward compatibility with minimal `/health` mocks.
+- Stack popup **Backend connection** and **Agentic V3** labels/inputs full-width (`extension/styles.css`) so labels never wrap beside the URL input on narrow popups.
+
 # 3.1.1
 
 - Fix `Vision Error: HTTP 422` (`no confirmed answer from the supplied evidence`) on `/solve-vision` (`server/main.py`):
