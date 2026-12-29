@@ -782,6 +782,9 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             ('500 catch only', {'models/Book.js': good_model, 'controllers/bookController.js': good_ctrl.replace("    if (err.name === 'ValidationError' || err.code === 11000) return res.status(400).json({ message: err.message });\n", ''), 'routes/bookRoutes.js': good_routes, 'server.js': good_server}),
             ('missing runValidators', {'models/Book.js': good_model, 'controllers/bookController.js': good_ctrl.replace('{ new: true, runValidators: true }', '{ new: true }'), 'routes/bookRoutes.js': good_routes, 'server.js': good_server}),
             ('bare findById with domain id', {'models/Book.js': good_model, 'controllers/bookController.js': good_ctrl.replace('findOneAndUpdate(buildIdQuery(id),', 'findByIdAndUpdate(id,').replace('const buildIdQuery = (id) => (mongoose.Types.ObjectId.isValid(id) ? { $or: [{ _id: id }, { bookId: id }] } : { bookId: id });\n', ''), 'routes/bookRoutes.js': good_routes, 'server.js': good_server}),
+            ('cross-file export mismatch', {'models/Book.js': good_model, 'controllers/bookController.js': good_ctrl, 'routes/bookRoutes.js': good_routes.replace('updateBook }', 'missingBook }'), 'server.js': good_server}),
+            ('middleware object passed as callback', {'models/Book.js': good_model, 'controllers/bookController.js': good_ctrl, 'middlewares/auth.js': 'const auth = (_req, _res, next) => next();\nmodule.exports = { auth };\n', 'routes/bookRoutes.js': "const express = require('express');\nconst auth = require('../middlewares/auth');\nconst { createBook } = require('../controllers/bookController');\nconst router = express.Router();\nrouter.post('/', auth, createBook);\nmodule.exports = router;\n", 'server.js': good_server}),
+            ('route shadowing', {'models/Book.js': good_model, 'controllers/bookController.js': good_ctrl, 'routes/bookRoutes.js': "const express = require('express');\nconst { createBook, updateBook } = require('../controllers/bookController');\nconst router = express.Router();\nrouter.get('/:id', createBook);\nrouter.get('/stats', updateBook);\nrouter.put('/:id', updateBook);\nmodule.exports = router;\n", 'server.js': good_server}),
         ]
         for label, bad_map in bad_cases:
             with self.subTest(label=label), self.assertRaises(ValueError):
@@ -789,6 +792,91 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
                     json.dumps([{'type': 'code', 'language': 'javascript', 'files': bad_map, 'approach': 'Bad MVC.'}]),
                     'javascript', True, '', coding_context=ctx,
                 )
+
+        m7_ctx = context(
+            problem_title='Product Management',
+            problem_text='Export Express app from server.js.',
+            language='javascript', language_label='Node.js', language_source='selected', confidence='certain',
+            editor_language='javascript', starter_code='', existing_code='', answer_format='multiple_files',
+            editor_kind='monaco', extraction_complete=True,
+            workspace_files={'package.json': '{"dependencies":{"express":"^4.18.2","mongoose":"^7.8.7"}}'},
+        )
+        with self.assertRaises(ValueError):
+            main.validate_code_results(json.dumps([{
+                'type': 'code', 'language': 'javascript',
+                'files': {'server.js': "const express = require('express');\nconst mongoose = require('mongoose');\nmongoose.connect(process.env.MONGODB_URL, { useNewUrlParser: true });\nconst app = express();\nmodule.exports = app;\n"},
+                'approach': 'Bad mongoose 7 option.',
+            }]), 'javascript', True, '', coding_context=m7_ctx)
+
+        single_ctx = context(
+            problem_title='Covid-19 India Portal',
+            problem_text='Create app.js APIs and export with module.exports = app. ccbp submit NJSCPIKNGV',
+            language='javascript', language_label='Node.js', language_source='selected', confidence='certain',
+            editor_language='javascript', starter_code='', existing_code='', answer_format='full_program',
+            editor_kind='monaco', extraction_complete=True, active_file='app.js',
+        )
+        good_single = (
+            "const express = require('express');\nconst bcrypt = require('bcrypt');\n"
+            "const app = express();\napp.use(express.json());\n"
+            "const authenticateToken = (req, res, next) => next();\n"
+            "app.post('/login/', async (req, res) => {\n"
+            "  const { password } = req.body;\n"
+            "  const ok = await bcrypt.compare(password, 'hash');\n"
+            "  res.send({ ok });\n"
+            "});\n"
+            "app.get('/states/', authenticateToken, (_req, res) => res.send([]));\n"
+            "module.exports = app;\n"
+        )
+        self.assertEqual(
+            json.loads(main.validate_code_results(
+                json.dumps([{'type': 'code', 'language': 'javascript', 'title': 'App', 'approach': 'SQLite API', 'time_complexity': 'O(1)', 'space_complexity': 'O(1)', 'code': good_single}]),
+                'javascript', True, '', coding_context=single_ctx,
+            ))[0]['language'],
+            'javascript',
+        )
+        for bad_single in (
+            good_single.replace('app.use(express.json());\n', ''),
+            good_single.replace('module.exports = app;\n', ''),
+            good_single.replace('module.exports = app;\n', 'app.listen(3000);\nmodule.exports = app;\n'),
+            "const express = require('express');\nconst app = express();\napp.use(authenticateToken);\napp.post('/login/', (_req, res) => res.send('ok'));\nmodule.exports = app;\n",
+            good_single.replace("const ok = await bcrypt.compare(password, 'hash');", "const ok = user.password === password;"),
+            "const express = require('express');\nconst app = express();\napp.get('/players/:id', (_req, res) => res.send('id'));\napp.get('/players/stats', (_req, res) => res.send('stats'));\nmodule.exports = app;\n",
+            "const express = require('express');\nconst app = express();\napp.get('/all', async (_req, res) => { await db.run('SELECT * FROM todo'); res.send([]); });\nmodule.exports = app;\n",
+            "const express = require('express');\nconst { open } = require('sqlite');\nconst app = express();\nlet db = null;\n(async () => { db = await open({ filename: 'data.db' }); })();\nmodule.exports = app;\n",
+            "const express = require('express');\nconst bodyParser = require('body-parser');\nconst app = express();\napp.use(bodyParser.json());\nmodule.exports = app;\n",
+        ):
+            with self.subTest(bad_single=bad_single[:48]), self.assertRaises(ValueError):
+                main.validate_code_results(
+                    json.dumps([{'type': 'code', 'language': 'javascript', 'title': 'Bad', 'approach': 'Bad', 'time_complexity': 'O(1)', 'space_complexity': 'O(1)', 'code': bad_single}]),
+                    'javascript', True, '', coding_context=single_ctx,
+                )
+
+        good_sqlite = (
+            "const express = require('express');\nconst path = require('path');\n"
+            "const { open } = require('sqlite');\nconst sqlite3 = require('sqlite3');\n"
+            "const app = express();\napp.use(express.json());\n"
+            "let db = null;\nconst dbPromise = open({ filename: path.join(__dirname, 'data.db'), driver: sqlite3.Database });\n"
+            "app.use(async (_req, _res, next) => { if (!db) db = await dbPromise; next(); });\n"
+            "app.get('/states/', async (_req, res) => res.send(await db.all('SELECT * FROM state')));\n"
+            "module.exports = app;\n"
+        )
+        self.assertEqual(
+            json.loads(main.validate_code_results(
+                json.dumps([{'type': 'code', 'language': 'javascript', 'title': 'SQLite', 'approach': 'SQLite', 'time_complexity': 'O(1)', 'space_complexity': 'O(1)', 'code': good_sqlite}]),
+                'javascript', True, '', coding_context=single_ctx,
+            ))[0]['language'],
+            'javascript',
+        )
+        es6_stream = (
+            "const { Transform } = require('stream');\n"
+            "class WordReplacer extends Transform {\n"
+            "  constructor() { super(); this.buf = ''; }\n"
+            "  _transform(c, _e, cb) { cb(); }\n"
+            "}\n"
+            "module.exports = { WordReplacer };\n"
+        )
+        self.assertIsNone(main.code_language_mismatch(es6_stream, 'javascript'))
+        self.assertEqual(main.code_language_mismatch('public class Main { public static void main(String[] args) { System.out.println(1); } }', 'javascript'), 'java')
 
 
 if __name__ == '__main__': unittest.main()

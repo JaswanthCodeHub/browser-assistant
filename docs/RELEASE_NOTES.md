@@ -1,3 +1,11 @@
+# Browser Assistant 3.0.24
+
+- Prevent additional Express, SQLite, Mongoose, and Node Stream runtime failures (`server/main.py`):
+  - Fixed a language-detection false positive in `code_language_mismatch` that could reject ES6 Node classes (`class ... extends Transform`) as Java.
+  - Added cross-file CommonJS `require()`/`module.exports` compatibility checks (`_validate_js_cross_file_exports`), route-shadowing checks (`_check_route_shadowing`), Mongoose 7+/8+ deprecated connection option checks, and `require('body-parser')` guards.
+  - Added single-file Node/Express/SQLite validation (`_validate_node_single_file`) to catch missing `express.json()`, unguarded `app.listen()`/`process.exit()`, global `app.use(authenticateToken)`, `db.run('SELECT ...')`, plain-text `/login` password checks, and bare relative SQLite DB paths.
+- Added regression coverage in `server/test_coding_context.py`.
+
 # Browser Assistant 3.0.23
 
 - Harden Node.js/Express/Mongoose MVC backend generation (`server/main.py`, `server/coding_context.py`):

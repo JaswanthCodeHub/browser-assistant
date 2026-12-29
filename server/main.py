@@ -256,7 +256,7 @@ def _verify_main_mcp_oauth_token(token: str):
     return verify_oauth_access_token(token, get_agentic_orchestrator().store)
 
 
-app = FastAPI(title="Browser Assistant API", version="3.0.23", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="3.0.24", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,
@@ -757,8 +757,8 @@ def code_language_mismatch(code: str, language: str) -> str | None:
             r"\bprint\s*\(",
         ],
         "cpp": [r"#\s*include\s*<", r"\busing\s+namespace\s+std\b", r"\b(?:std::)?(?:cout|cin)\b", r"\bvector\s*<", r"\bint\s+main\s*\("],
-        "java": [r"\bpublic\s+class\s+\w+", r"\bclass\s+\w+", r"\bSystem\.out\.print", r"\bpublic\s+static\s+void\s+main\s*\("],
-        "javascript": [r"\b(?:const|let)\s+\w+\s*=", r"\bconsole\.log\s*\(", r"=>", r"\basync\s+function\b", r"\bfetch\s*\("],
+        "java": [r"\bpublic\s+class\s+\w+", r"\b(?:private|protected)\s+(?:static\s+)?[\w<>\[\]]+\s+\w+", r"\bSystem\.out\.print", r"\bpublic\s+static\s+void\s+main\s*\(", r"\bimport\s+java\.", r"@Override\b"],
+        "javascript": [r"\b(?:const|let|var)\s+[{\[\w]", r"\brequire\s*\(", r"\bmodule\.exports\b", r"\bconsole\.log\s*\(", r"=>", r"\basync\s+function\b", r"\bfetch\s*\("],
         "typescript": [r"\binterface\s+\w+", r"\btype\s+\w+\s*=", r":\s*(?:string|number|boolean|unknown|never|void)\b", r"\bimport\s+type\b"],
         "c": [r"#\s*include\s*<stdio\.h>", r"\bprintf\s*\(", r"\bscanf\s*\("],
         "csharp": [r"\busing\s+System\s*;", r"\bConsole\.Write(?:Line)?\s*\(", r"\bnamespace\s+\w+"],
@@ -777,7 +777,7 @@ def code_language_mismatch(code: str, language: str) -> str | None:
     if not scores:
         return None
     detected = max(scores, key=scores.get)
-    if detected == language:
+    if detected == language or scores.get(language, 0) >= scores[detected]:
         return None
     if {detected, language} == {"c", "cpp"}:
         cpp_only_markers = (r"\busing\s+namespace\s+std\b", r"\bstd::", r"\b(?:cout|cin)\b", r"\bvector\s*<")
@@ -1041,6 +1041,153 @@ def _normalize_js_rel(path_str: str) -> str:
     return clean
 
 
+def _check_route_shadowing(src: str, filename: str) -> None:
+    """Reject a parametrized Express route declared before a static sibling of the same depth and method."""
+    seen: list[tuple[str, str, list[str]]] = []
+    for method, route_path in re.findall(
+        r"\b(?:router|app)\.(get|post|put|patch|delete)\s*\(\s*['\"]([^'\"]+)['\"]",
+        src,
+    ):
+        segs = [s for s in route_path.strip('/').split('/') if s]
+        for prev_method, prev_path, prev_segs in seen:
+            if prev_method != method or len(prev_segs) != len(segs) or not segs:
+                continue
+            for idx, (p_seg, c_seg) in enumerate(zip(prev_segs, segs)):
+                if p_seg.startswith(':') and not c_seg.startswith(':') and prev_segs[:idx] == segs[:idx]:
+                    raise ValueError(
+                        f"Route shadowing in {filename}: `{method.upper()} {route_path}` is shadowed by earlier "
+                        f"`{method.upper()} {prev_path}`. Place static routes before parametrized `/:param` routes."
+                    )
+        seen.append((method, route_path, segs))
+
+
+def _extract_js_exports(src: str) -> tuple[str | None, set[str]]:
+    """Return ('default' | 'object' | None, {exported_names}) for a CommonJS module."""
+    named: set[str] = set()
+    named.update(re.findall(r"\b(?:module\.)?exports\.([A-Za-z_$][\w$]*)\s*=", src))
+    obj_match = re.search(r"\bmodule\.exports\s*=\s*\{([\s\S]*?)\}\s*;?", src)
+    if obj_match:
+        for raw_part in obj_match.group(1).split(','):
+            part = re.sub(r"//.*|/\*[\s\S]*?\*/", "", raw_part).strip()
+            if not part or part.startswith('...'):
+                continue
+            key = part.split(':', 1)[0].strip()
+            if re.fullmatch(r"[A-Za-z_$][\w$]*", key):
+                named.add(key)
+    has_non_object_default = bool(
+        re.search(r"\bmodule\.exports\s*=\s*(?!\{)[A-Za-z_$({\[]", src)
+        or re.search(r"\bexport\s+default\b", src)
+    )
+    if has_non_object_default:
+        return 'default', named
+    if named or obj_match:
+        return 'object', named
+    return None, named
+
+
+def _resolve_js_rel(caller_path: str, req_mod: str, js_files: dict[str, str]) -> str | None:
+    if not req_mod.startswith('.'):
+        return None
+    import posixpath
+    base_dir = caller_path.rsplit('/', 1)[0] if '/' in caller_path else ''
+    joined = posixpath.normpath(f"{base_dir}/{req_mod}" if base_dir else req_mod).lstrip('./')
+    target_norm = _normalize_js_rel(joined)
+    return next((p for p in js_files if _normalize_js_rel(p) == target_norm), None)
+
+
+def _validate_js_cross_file_exports(js_files: dict[str, str]) -> None:
+    """Verify relative CommonJS require() destructuring/property/default usage matches target exports."""
+    exports_by_file = {p: _extract_js_exports(s) for p, s in js_files.items()}
+    for caller_path, caller_src in js_files.items():
+        # Destructured requires: const { a, b } = require('../controllers/foo')
+        for inner, req_mod in re.findall(
+            r"(?:const|let|var)\s*\{([^}]+)\}\s*=\s*require\s*\(\s*['\"]([^'\"]+)['\"]\s*\)",
+            caller_src,
+        ):
+            target = _resolve_js_rel(caller_path, req_mod, js_files)
+            if not target:
+                continue
+            kind, exported_names = exports_by_file[target]
+            if kind is None:
+                continue
+            for part in inner.split(','):
+                name = part.strip().split(':')[0].split('=')[0].strip()
+                if not name:
+                    continue
+                if kind == 'default':
+                    raise ValueError(
+                        f"Export mismatch: {caller_path} destructures `{{ {name} }}` from {target}, "
+                        f"but {target} exports a default value via `module.exports = ...` instead of `{{ {name} }}`."
+                    )
+                if name not in exported_names:
+                    raise ValueError(
+                        f"Export mismatch: {caller_path} imports `{name}` from {target}, which only exports {sorted(exported_names)}."
+                    )
+
+        # Identifier requires: const auth = require('../middlewares/auth')
+        for var, req_mod in re.findall(
+            r"(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*['\"]([^'\"]+)['\"]\s*\)",
+            caller_src,
+        ):
+            target = _resolve_js_rel(caller_path, req_mod, js_files)
+            if not target:
+                continue
+            kind, exported_names = exports_by_file[target]
+            if kind is None:
+                continue
+            props = set(re.findall(rf"\b{re.escape(var)}\.([A-Za-z_$][\w$]*)", caller_src))
+            if props:
+                if kind == 'object':
+                    missing = sorted(p for p in props if p not in exported_names)
+                    if missing:
+                        raise ValueError(
+                            f"Export mismatch: {caller_path} reads `{var}.{missing[0]}` from {target}, which only exports {sorted(exported_names)}."
+                        )
+            elif kind == 'object' and re.search(
+                rf"\b(?:app|router)\.(?:use|get|post|put|patch|delete)\s*\([^;\n]*\b{re.escape(var)}\b",
+                caller_src,
+            ):
+                raise ValueError(
+                    f"Export mismatch: {caller_path} passes `{var}` directly to Express router/app, "
+                    f"but {target} exports an object `module.exports = {{ ... }}` instead of `module.exports = {var}`."
+                )
+
+
+def _validate_node_single_file(code: str, coding_context: CodingContext | None) -> None:
+    """Reject high-impact runtime bugs in single-file Express/SQLite/Node solutions."""
+    problem_text = f"{coding_context.problem_title or ''}\n{coding_context.problem_text or ''}" if coding_context else ''
+    pkg_src = str((coding_context.workspace_files or {}).get('package.json') or '') if coding_context else ''
+    if re.search(r"\brequire\s*\(\s*['\"]body-parser['\"]\s*\)", code) and 'body-parser' not in pkg_src:
+        raise ValueError("Use built-in `app.use(express.json())` instead of `require('body-parser')`, which may not be in package.json.")
+    has_express = bool(re.search(r"\bexpress\s*\(\s*\)", code))
+    if has_express:
+        if re.search(r"\b(?:req|request)\.body\b", code) and not re.search(r"\bexpress\.json\s*\(|bodyParser\.json\s*\(", code):
+            raise ValueError("Express app accesses req.body/request.body without registering `app.use(express.json())`.")
+        asks_export = bool(re.search(
+            r"\bexport(?:\s+the)?\s+(?:Express\s+)?app\b|\bmodule\.exports\s*=\s*app\b|\bdefault\s+export\s+syntax\b|\bccbp\s+submit\s+NJSCP",
+            problem_text, re.I,
+        ))
+        has_export = bool(re.search(r"\bmodule\.exports\s*=|\bexport\s+default\b", code))
+        if asks_export and not has_export:
+            raise ValueError("Export the Express app instance using `module.exports = app`.")
+        if has_export and re.search(r"\.listen\s*\(", code):
+            if not re.search(r"require\.main\s*===?\s*module|NODE_ENV\s*!==?\s*['\"]test['\"]", code):
+                raise ValueError("Wrap app.listen() inside `if (require.main === module)` when exporting app with `module.exports = app`.")
+        if has_export and re.search(r"\bprocess\.exit\s*\(", code) and not re.search(r"require\.main\s*===?\s*module", code):
+            raise ValueError("Do not call process.exit() unconditionally at module top level while exporting app.")
+        _check_route_shadowing(code, coding_context.active_file if coding_context and coding_context.active_file else 'app.js')
+        global_auth = re.search(r"\bapp\.use\s*\(\s*authenticateToken\s*\)", code)
+        if global_auth:
+            raise ValueError("Do not register `app.use(authenticateToken)` globally; pass `authenticateToken` directly per protected route.")
+        if re.search(r"\bsqlite\b", code) and re.search(r"\bopen\s*\(\s*\{", code):
+            if not re.search(r"path\.join\s*\(\s*__dirname\b|path\.resolve\s*\(\s*__dirname\b", code):
+                raise ValueError("Resolve the SQLite database path with `path.join(__dirname, '<name>.db')` instead of a bare relative filename.")
+    if re.search(r"\bdb\.run\s*\(\s*[`'\"][^`'\"]*\bSELECT\b", code, re.I):
+        raise ValueError("Use `db.all()` or `db.get()` instead of `db.run()` for SQLite SELECT queries.")
+    if re.search(r"\bapp\.post\s*\(\s*['\"]/login/?['\"]", code) and re.search(r"\b(?:dbUser|user)\.password\s*===?\s*", code) and not re.search(r"\bbcrypt\.compare\b", code):
+        raise ValueError("Verify hashed passwords on /login using `await bcrypt.compare(...)` instead of plain-text `===`.")
+
+
 def _validate_node_backend_files(files_map: dict[str, str], coding_context: CodingContext | None) -> None:
     """Reject high-impact Node/Express/Mongoose wiring and status-code mistakes."""
     js_files = {p: s for p, s in files_map.items() if p.lower().endswith(('.js', '.cjs', '.mjs'))}
@@ -1083,7 +1230,28 @@ def _validate_node_backend_files(files_map: dict[str, str], coding_context: Codi
                 "Include server.js unless explicitly instructed to leave server.js unmodified."
             )
 
+    _validate_js_cross_file_exports(js_files)
+
+    pkg_src = str(files_map.get('package.json') or ws_files.get('package.json') or '')
+    mongoose_major = None
+    if pkg_src:
+        m_ver = re.search(r'"mongoose"\s*:\s*"[^0-9]*([0-9]+)\.', pkg_src)
+        if m_ver:
+            mongoose_major = int(m_ver.group(1))
+    if mongoose_major is not None and mongoose_major >= 7:
+        for path, src in js_files.items():
+            if re.search(r"\bmongoose\.connect\s*\(", src) and re.search(r"\b(?:useNewUrlParser|useUnifiedTopology)\b", src):
+                raise ValueError(
+                    f"{path} passes deprecated `useNewUrlParser`/`useUnifiedTopology` to mongoose.connect() with mongoose v{mongoose_major}+; remove those options."
+                )
+
     for path, src in js_files.items():
+        _check_route_shadowing(src, path)
+        if re.search(r"\brequire\s*\(\s*['\"]body-parser['\"]\s*\)", src) and 'body-parser' not in pkg_src:
+            raise ValueError(f"{path} imports `body-parser`; use built-in `app.use(express.json())` instead.")
+        if path in ('server.js', 'app.js') and re.search(r"\bexpress\s*\(\s*\)", src) and re.search(r"\b(?:req|request)\.body\b", src):
+            if not re.search(r"\bexpress\.json\s*\(|bodyParser\.json\s*\(", src):
+                raise ValueError(f"{path} creates an Express app accessing req.body without registering `app.use(express.json())`.")
         if re.search(r"\bmodule\.exports\s*=|\bexport\s+default\b", src) and re.search(r"\.listen\s*\(", src):
             if not re.search(r"require\.main\s*===?\s*module|NODE_ENV\s*!==?\s*['\"]test['\"]", src):
                 raise ValueError(
@@ -1195,9 +1363,9 @@ def _multiple_files_prompt(language: str) -> str:
         'tokens at the last whitespace (`/\\s/`) BEFORE regex replacement (never slice replaced text by raw lengths) and '
         'flush leftover in `_flush`; MongoDB uses `bcryptjs`+`mongoose`+`dotenv` (`mongoose.connect(process.env.MONGODB_URL)` '
         'without overriding an explicit URL database path with hardcoded `dbName` unless needed, or `mongodb-memory-server` if '
-        '`db.js` uses it), Mongoose 5 vs 7 options, when `server.js` is not explicitly marked unmodified include `server.js` '
+        '`db.js` uses it), Mongoose 5 vs 7+ options (omit deprecated `useNewUrlParser`/`useUnifiedTopology` on 7+), when `server.js` is not explicitly marked unmodified include `server.js` '
         'connecting DB safely (`readyState === 0`, defaulting `MONGODB_URL` to localhost instead of `process.exit(1)`), wrapping `.listen()` inside `if (require.main === module)`, and exporting '
-        '`module.exports = app`; controllers return `400` on Mongoose `ValidationError`/`11000` duplicates (`err.keyPattern || {}`), pass '
+        '`module.exports = app`; register static routes before `/:param` routes; controllers return `400` on Mongoose `ValidationError`/`11000` duplicates (`err.keyPattern || {}`), pass '
         '`{ new: true, runValidators: true }` to `findByIdAndUpdate`/`findOneAndUpdate`, and build `$or` queries checking '
         '`mongoose.Types.ObjectId.isValid(id)` plus domain ID (`bookId`/`gameId`/`movieId`) on `findOne`/`findOneAndUpdate`/'
         '`findOneAndDelete` (never bare `findById*` throwing `CastError` 500); `aggregate`, `$elemMatch`, `countDocuments()` '
@@ -1346,6 +1514,8 @@ def validate_code_results(results_json: str, language: str, require_code: bool =
         validate_code_completeness(code, language=language)
         validate_code_syntax(code, language)
         validate_starter_interface(code, starter_code, language)
+        if language == 'javascript':
+            _validate_node_single_file(code, coding_context)
         validate_answer_format(code, coding_context)
         if coding_context:
             validate_starter_interface(code, starter_code, language, exact_names=True)
@@ -1393,8 +1563,8 @@ Return ONLY one JSON array item with this structure (no Markdown):
             "app.listen, and handle Mongoose ValidationError/11000 duplicates with 400 + CastError/missing with 404 + { new: true, runValidators: true }), whereas standalone fs/stream scripts (in `index.js`, even when `package.json` "
             "\"main\" says `app.js` or `server.js`) run directly without module.exports; for Express/date-fns respect "
             "specified padding (`date-fns` `dd/MM/yyyy` vs unpadded `D-M-YYYY` if shown); for SQLite use `bcrypt` + "
-            "`sqlite` ({ open }) + `sqlite3` + `path.join(__dirname, ...)` (`db.all`/`db.get`/`db.run`, camelCase JSON keys, "
-            "`SELECT DISTINCT` joins and `|| 0` null aggregate defaults, ALWAYS verify/hash user passwords with `await bcrypt.compare` "
+            "`sqlite` ({ open }) + `sqlite3` + `path.join(__dirname, ...)` (await `dbPromise = open(...)` inside an early `app.use(async (_req, _res, next) => { if (!db) db = await dbPromise; next(); })` before routes so `db` is never `null` on test import; `db.all`/`db.get`/`db.run`, camelCase JSON keys, "
+            "`SELECT DISTINCT` joins and `|| 0` null aggregate defaults, register static routes before `/:param` siblings, ALWAYS verify/hash user passwords with `await bcrypt.compare` "
             "and `await bcrypt.hash` on `/register`, `/login`, `/change-password`, and `Covid-19 India Portal` rather than plain-text "
             "`===`, attach `request.<field>` in auth middleware, apply `authenticateToken` only to protected routes rather than "
             "above `/login`, and ALWAYS place SQL clauses in order `WHERE ... GROUP BY ... HAVING ... ORDER BY ... LIMIT ? OFFSET ?`); "

@@ -1,3 +1,11 @@
+# 3.0.24
+
+- Harden Node.js single-file (`Express`/`SQLite`/`Transform` streams) and cross-file CommonJS validation (`server/main.py`):
+  - Fix `code_language_mismatch` false positives on ES6/Node classes (such as `class WordReplacer extends Transform`) by replacing bare `\bclass\s+\w+` in Java detection with strong Java signatures, expanding JavaScript signatures (`require(`, `module.exports`, destructured `const { ... } =`), and preventing ties from overriding the requested language.
+  - Extend `_validate_node_backend_files` with `_validate_js_cross_file_exports` (catching destructured/object/default `require()` <-> `module.exports` mismatches), `_check_route_shadowing` (preventing `/:param` routes placed before static sibling routes like `/stats`), Mongoose 7+/8+ deprecated `useNewUrlParser`/`useUnifiedTopology` guards, and rejecting `require('body-parser')` when absent from `package.json`.
+  - Add `_validate_node_single_file` inside `validate_code_results` to reject missing `app.use(express.json())` when reading `req.body`, unguarded `app.listen()` / `process.exit()` when exporting `module.exports = app`, global `app.use(authenticateToken)`, `db.run('SELECT ...')`, plain-text `password ===` on `/login`, missing `path.join(__dirname, ...)` on SQLite `open()`, and route shadowing.
+- Add unit tests in `server/test_coding_context.py`.
+
 # 3.0.23
 
 - Harden Node.js/Express/Mongoose MVC backend generation and add deterministic post-generation validation (`server/main.py`, `server/coding_context.py`):
