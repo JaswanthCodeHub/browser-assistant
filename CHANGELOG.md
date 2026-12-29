@@ -1,3 +1,12 @@
+# 3.1.1
+
+- Fix `Vision Error: HTTP 422` (`no confirmed answer from the supplied evidence`) on `/solve-vision` (`server/main.py`):
+  - Recover strict valid JSON from `choice.message.reasoning` / `choice.message.reasoning_content` when Groq reasoning models (such as `qwen/qwen3.8-27b`) return an empty `choice.message.content`, while ignoring non-JSON reasoning prose.
+  - Fall back to `TEXT_MODELS` (`GROQ_TEXT_MODEL`) on `general_scan` (`allow_overview=True`, `verify_answer=False`) when vision returns an empty non-refusal result and readable page text (`>= 20` chars) is supplied, and preserve fallback failure details on coding scans.
+  - Allow configured Google Gemini multimodal backup to run when Groq vision returns an empty non-refusal result (skipping genuine `VisionUnconfirmedError` disagreements, explicit `{"readable":false}` verdicts, and strict-agreement MCQs), and cross-check Gemini MCQ answers when `verify_answer=True`.
+  - Log safe diagnostic flags (`raw_len`, `raw_blank`, `explicit_unreadable`, `general_scan`, `is_code_scan`) on empty vision responses.
+- Add regression tests in `server/test_vision_recovery.py`.
+
 # 3.1.0
 
 - Sync extension and backend capabilities from `bharathwajverse/browser-assistant` (`v3.1.9`, commit `c0da416`) while keeping repository metadata, CI/release workflows, `tools/dev_agent`, `SECURITY.md`, `.gitignore`, `docker-compose.yml`, and OmniMind read-only safeguards intact:

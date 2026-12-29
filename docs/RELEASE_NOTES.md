@@ -1,3 +1,12 @@
+# Browser Assistant 3.1.1
+
+- Fixed `Vision Error: HTTP 422: No answer was confirmed from the supplied question and evidence` (`qwen/qwen3.8-27b: no confirmed answer from the supplied evidence`) in `server/main.py`:
+  - Recovers strict structured JSON from `message.reasoning` / `message.reasoning_content` when `message.content` is empty (never treating free-form prose as an answer).
+  - Adds Groq text-model fallback for `general_scan` (`verify_answer=False`, `allow_overview=True`) when vision returns empty `[]` on readable page text without an explicit unreadable verdict, and surfaces text-fallback errors on coding scans.
+  - Allows configured Google Gemini multimodal backup to handle empty non-refusal vision replies (still never overriding `VisionUnconfirmedError` disagreements, explicit unreadable verdicts, or strict-agreement MCQs) and cross-checks Gemini MCQ results when `verify_answer=True`.
+  - Logs safe diagnostic metadata on empty vision replies for faster troubleshooting.
+- Added regression coverage in `server/test_vision_recovery.py`.
+
 # Browser Assistant 3.1.0
 
 - Synced extension and backend features from `bharathwajverse/browser-assistant` (`v3.1.9`, commit `c0da416`) while keeping `JaswanthCodeHub/browser-assistant` metadata, CI/release workflows, `tools/dev_agent`, `SECURITY.md`, `.gitignore`, `docker-compose.yml`, and OmniMind read-only safeguards intact:

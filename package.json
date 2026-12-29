@@ -1,6 +1,6 @@
 {
   "name": "browser-assistant",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "description": "Chrome extension and local Python backend for exploring webpage questions and coding exercises",
   "license": "MIT",
   "repository": {

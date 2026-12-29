@@ -562,7 +562,7 @@ def _verify_main_mcp_oauth_token(token: str):
 
 
 _shared_agentic_orchestrator = None
-app = FastAPI(title="Browser Assistant API", version="3.1.0", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="3.1.1", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,
@@ -2712,6 +2712,62 @@ def starter_interface_instructions(starter_code: str | None, language: str) -> s
     return instructions
 
 
+def _is_explicit_unreadable(raw: str) -> bool:
+    candidate = str(raw or '').strip()
+    fence = re.fullmatch(r'```(?:json)?\s*(.*?)\s*```', candidate, flags=re.I | re.S)
+    try:
+        payload = json.loads(fence[1] if fence else candidate)
+    except ValueError:
+        return False
+    if isinstance(payload, list) and len(payload) == 1:
+        payload = payload[0]
+    return isinstance(payload, dict) and payload.get('readable') is False and payload.get('answers') == []
+
+
+def _extract_completion_text(message) -> str:
+    """Return message.content, or strict JSON recovered from reasoning when content is empty."""
+    content = getattr(message, "content", None)
+    if isinstance(content, str) and content.strip():
+        return content
+    decoder = json.JSONDecoder()
+    for attr in ("reasoning", "reasoning_content"):
+        raw = getattr(message, attr, None)
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        last_valid: str | None = None
+        idx = 0
+        while idx < len(raw):
+            ch = raw[idx]
+            if ch not in "[{":
+                idx += 1
+                continue
+            try:
+                parsed, end = decoder.raw_decode(raw, idx)
+            except (ValueError, TypeError):
+                idx += 1
+                continue
+            if isinstance(parsed, list) and parsed and all(
+                isinstance(item, dict) and item.get("type") in {"mcq", "code", "theory"}
+                for item in parsed
+            ):
+                last_valid = raw[idx:end]
+                idx = end
+                continue
+            if isinstance(parsed, dict) and (
+                parsed.get("type") in {"mcq", "code", "theory"}
+                or isinstance(parsed.get("results"), list)
+                or "verdict" in parsed
+                or "readable" in parsed
+            ):
+                last_valid = raw[idx:end]
+                idx = end
+                continue
+            idx += 1
+        if last_valid is not None:
+            return last_valid
+    return content or ""
+
+
 async def generate_validated_result(
     generator,
     messages: list,
@@ -2728,18 +2784,8 @@ async def generate_validated_result(
     backend_project: bool = False,
 ) -> str:
     """Generate, repair syntax/language/completeness errors, independently review, then return."""
-    def explicit_unreadable(raw):
-        candidate = str(raw or '').strip()
-        fence = re.fullmatch(r'```(?:json)?\s*(.*?)\s*```', candidate, flags=re.I | re.S)
-        try:
-            payload = json.loads(fence[1] if fence else candidate)
-        except ValueError:
-            return False
-        if isinstance(payload, list) and len(payload) == 1:
-            payload = payload[0]
-        return isinstance(payload, dict) and payload.get('readable') is False and payload.get('answers') == []
     raw_result = await generator(messages)
-    if not require_code and explicit_unreadable(raw_result):
+    if not require_code and _is_explicit_unreadable(raw_result):
         return "[]"
     cleaned = clean_json(raw_result)
     def malformed_answer_fallback(raw, cleaned_result):
@@ -2790,7 +2836,7 @@ async def generate_validated_result(
             },
         ]
         retry_result = await generator(retry_messages)
-        if not require_code and explicit_unreadable(retry_result):
+        if not require_code and _is_explicit_unreadable(retry_result):
             return "[]"
         retry_cleaned = clean_json(retry_result)
         if not require_code and malformed_answer_fallback(retry_result, retry_cleaned):
@@ -3941,6 +3987,7 @@ async def _solve_vision(content: VisionContent):
     rate_limit_resets = []
     comparison = None if is_code_scan or checkbox_question is not None else relative_percentage_question(content.text)
     unconfirmed = False
+    hard_unconfirmed = False
     vision_token_limit = (
         6144 if (is_code_scan and content.coding_context and content.coding_context.answer_format == 'multiple_files')
         else (max(VISION_MAX_TOKENS, 4096) if is_code_scan else VISION_MAX_TOKENS)
@@ -4038,7 +4085,7 @@ async def _solve_vision(content: VisionContent):
                         logger.info('Vision response reached its output limit; retrying once with %d tokens.', current_max_tokens)
                         continue
                     raise RuntimeError(f"{vision_model} stopped at the output token limit")
-                return choice.message.content or ""
+                return _extract_completion_text(choice.message)
             except Exception as exc:
                 error_text = str(exc)
                 error_lower = error_text.lower()
@@ -4247,12 +4294,18 @@ async def _solve_vision(content: VisionContent):
                 or len(content.text.strip()) >= 20
             )
 
+            primary_raw_results: list[str] = []
+
             async def vision_generator(prompt_messages):
                 try:
-                    return await complete_vision(prompt_messages, vision_model)
+                    raw_out = await complete_vision(prompt_messages, vision_model)
+                    primary_raw_results.append(raw_out)
+                    return raw_out
                 except VisionRateLimitError:
                     if evidence:
-                        return await try_groq_resilient(strip_images(prompt_messages), model=GROQ_TEXT_MODEL, temperature=0.0, structured=False)
+                        raw_out = await try_groq_resilient(strip_images(prompt_messages), model=GROQ_TEXT_MODEL, temperature=0.0, structured=False)
+                        primary_raw_results.append(raw_out)
+                        return raw_out
                     raise
 
             use_vision_reviewer = bool(solution_images) and (
@@ -4348,6 +4401,7 @@ async def _solve_vision(content: VisionContent):
                     raise
                 cleaned = "[]"
                 vision_code_error = vision_val_exc
+            explicit_unreadable_reply = any(_is_explicit_unreadable(raw) for raw in primary_raw_results)
             if cleaned == "[]" and is_code_scan and len(content.text.strip()) >= 20 and TEXT_MODELS:
                 try:
                     fallback_msgs = [
@@ -4367,9 +4421,36 @@ async def _solve_vision(content: VisionContent):
                         used_text_fallback = True
                         logger.info("Vision code scan returned no code; recovered via Groq text solver (%s).", language)
                 except Exception as fallback_exc:
+                    errors.append(f"text-fallback ({GROQ_TEXT_MODEL}): {type(fallback_exc).__name__}")
                     logger.warning("Vision-to-text code fallback failed: %s", type(fallback_exc).__name__)
                 if cleaned == "[]" and vision_code_error is not None:
                     raise vision_code_error
+            elif (
+                cleaned == "[]"
+                and not is_code_scan
+                and content.general_scan
+                and allow_overview
+                and not content.verify_answer
+                and not explicit_unreadable_reply
+                and len(content.text.strip()) >= 20
+                and TEXT_MODELS
+            ):
+                try:
+                    fallback_msgs = [
+                        {"role": "system", "content": build_system_prompt("auto", language, allow_overview=True)},
+                        {"role": "user", "content": build_user_prompt(content.text, content.url, language)},
+                    ]
+                    text_gen = lambda pm: try_groq_resilient(pm, model=GROQ_TEXT_MODEL, temperature=0.0, structured=False, _reasoning_effort="low")
+                    cleaned = await generate_validated_result(
+                        text_gen, fallback_msgs, language, require_code=False,
+                        review_code=False, allow_overview=True,
+                    )
+                    if cleaned != "[]":
+                        used_text_fallback = True
+                        logger.info("Vision general scan returned empty; recovered via Groq text solver (%s).", GROQ_TEXT_MODEL)
+                except Exception as fallback_exc:
+                    errors.append(f"text-fallback ({GROQ_TEXT_MODEL}): {type(fallback_exc).__name__}")
+                    logger.warning("Vision-to-text general fallback failed: %s", type(fallback_exc).__name__)
             if cleaned != "[]":
                 items = json.loads(cleaned)
                 has_mcq = any(item.get('type') == 'mcq' for item in items)
@@ -4487,12 +4568,21 @@ async def _solve_vision(content: VisionContent):
                 _cache_set(vision_cache_key, vision_payload)
                 return response_context(content, vision_payload)
             errors.append(f"{vision_model}: no confirmed answer from the supplied evidence")
-            logger.warning("%s (is_code_scan=%s, text_len=%d, lang=%s)", errors[-1], is_code_scan, len(content.text), language)
+            raw_len = len(primary_raw_results[-1]) if primary_raw_results else 0
+            raw_blank = bool(primary_raw_results) and not primary_raw_results[-1].strip()
+            logger.warning(
+                "%s (is_code_scan=%s, general_scan=%s, text_len=%d, lang=%s, raw_len=%d, raw_blank=%s, explicit_unreadable=%s)",
+                errors[-1], is_code_scan, content.general_scan, len(content.text), language,
+                raw_len, raw_blank, explicit_unreadable_reply,
+            )
             unconfirmed = True
+            if explicit_unreadable_reply or (content.require_answer_agreement and not is_code_scan):
+                hard_unconfirmed = True
         except VisionRateLimitError as exc:
             rate_limit_resets.append(loop.time() + exc.retry_after)
         except VisionUnconfirmedError as exc:
             unconfirmed = True
+            hard_unconfirmed = True
             errors.append(f"{vision_model}: {exc}")
             logger.warning(errors[-1])
         except HTTPException as http_exc:
@@ -4516,9 +4606,9 @@ async def _solve_vision(content: VisionContent):
             errors.append(f"{vision_model}: {exc}")
             logger.warning(errors[-1])
 
-    # Google Gemini multimodal backup for /solve-vision when Groq vision hits 402/429/budget/transport failure.
-    # Never override genuine VisionUnconfirmedError / disagreement / unreadable-image verdicts.
-    if gemini_client.is_configured() and not unconfirmed and last_vision_messages is not None:
+    # Google Gemini multimodal backup for /solve-vision when Groq vision fails or returns an empty non-refusal result.
+    # Never override genuine VisionUnconfirmedError / disagreement / unreadable-image / strict-agreement verdicts.
+    if gemini_client.is_configured() and not hard_unconfirmed and last_vision_messages is not None:
         try:
             gemini_model = gemini_client.configured_model()
             logger.info("Attempting Gemini multimodal backup (%s) for /solve-vision...", gemini_model)
@@ -4543,11 +4633,23 @@ async def _solve_vision(content: VisionContent):
                 coding_context=content.coding_context,
             )
             if cleaned != "[]":
+                gemini_items = json.loads(cleaned)
+                gemini_has_mcq = any(isinstance(item, dict) and item.get('type') == 'mcq' for item in gemini_items)
+                gemini_verified = False
+                if gemini_has_mcq and not last_vision_is_code_scan and content.verify_answer and not (content.general_scan and allow_overview):
+                    async def gemini_vision_verifier(prompt_messages, _model):
+                        return await gemini_vision_generator(prompt_messages)
+
+                    cleaned = await cross_check_visual_answers(
+                        last_vision_messages, cleaned, gemini_model, gemini_vision_verifier, comparison,
+                        require_agreement=content.verify_answer, question_text=content.text,
+                    )
+                    gemini_verified = True
                 vision_payload = {
                     "results": cleaned,
-                    "provider": f"gemini-vision ({gemini_model})",
-                    "answer_verified": False,
-                    "answer_agreement": False,
+                    "provider": f"gemini-vision ({gemini_model})" + (' [cross-checked]' if gemini_verified else ''),
+                    "answer_verified": gemini_verified,
+                    "answer_agreement": gemini_verified and (bool(sentence) or content.require_answer_agreement),
                     "selection_set_verified": False,
                     "code_reviewed": last_vision_is_code_scan and content.verify_answer,
                     "language": last_vision_language or CODE_DEFAULT_LANGUAGE,
@@ -4555,6 +4657,11 @@ async def _solve_vision(content: VisionContent):
                 _cache_set(vision_cache_key, vision_payload)
                 return response_context(content, vision_payload)
             errors.append(f"Gemini ({gemini_model}): no confirmed answer from the supplied evidence")
+        except VisionUnconfirmedError as gemini_exc:
+            unconfirmed = True
+            hard_unconfirmed = True
+            errors.append(f"Gemini ({gemini_client.configured_model()}): {gemini_exc}")
+            logger.warning("Gemini /solve-vision backup unconfirmed: %s", gemini_exc)
         except Exception as gemini_exc:
             errors.append(f"Gemini vision backup failed: {gemini_exc}")
             logger.warning("Gemini /solve-vision backup failed: %s", type(gemini_exc).__name__)

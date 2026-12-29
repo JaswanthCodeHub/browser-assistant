@@ -191,3 +191,116 @@ class VisionRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(detail['reason'], 'rate_limited')
         self.assertEqual(detail['action'], 'retry_after_cooldown')
         self.assertIn('rate-limited', detail['message'].lower())
+
+    async def test_vision_recovers_strict_json_from_reasoning_when_content_is_empty(self):
+        msg = SimpleNamespace(
+            content='',
+            reasoning='Let me check the diagram carefully. Final JSON: [{"type":"mcq","answer":"Option A: 4"}]',
+        )
+        create = Mock(side_effect=[
+            SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop', message=msg)]),
+            response(CHECK),
+        ])
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        with patch.object(main, '_groq_clients', [client]), \
+             patch.object(main, 'VISION_MODELS', ['qwen/qwen3.8-27b']), \
+             patch.object(main, 'VISION_MAX_TOKENS', 1200), \
+             patch.object(main, '_groq_key_index', 0), \
+             patch.object(main, '_vision_key_cooldowns', {}), \
+             patch.object(main, 'compress_image_base64', return_value='fixture-image'):
+            result = await self.solve()
+        self.assertTrue(result['answer_agreement'])
+        self.assertEqual(json.loads(result['results']), ANSWER)
+        self.assertEqual(create.call_count, 2)
+
+    def test_extract_completion_text_ignores_plain_reasoning_prose(self):
+        msg = SimpleNamespace(content='', reasoning='I think the answer might be Option B because it looks bigger.')
+        self.assertEqual(main._extract_completion_text(msg), '')
+        rc_msg = SimpleNamespace(content=None, reasoning_content='[{"type":"theory","answer":"42"}]')
+        self.assertEqual(main._extract_completion_text(rc_msg), '[{"type":"theory","answer":"42"}]')
+
+    async def test_general_vision_empty_result_falls_back_to_text_solver_unless_unreadable(self):
+        from unittest.mock import AsyncMock
+
+        empty_msg = SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop', message=SimpleNamespace(content='[]'))])
+        unreadable_msg = SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop', message=SimpleNamespace(content='{"readable":false,"answers":[]}'))])
+        fallback = AsyncMock(return_value='[{"type":"theory","question":"Capital of France?","answer":"Paris"}]')
+        req = main.VisionContent(
+            image='fixture-image',
+            text='[USER QUESTION]\nCapital of France?\n\n[FULL PAGE CONTENT]\nGeography quiz page text.',
+            url='https://example.test',
+            practice_type='auto',
+            verify_answer=False,
+            allow_overview=True,
+            general_scan=True,
+        )
+        create = Mock(return_value=empty_msg)
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        with patch.object(main, '_groq_clients', [client]), \
+             patch.object(main, 'VISION_MODELS', ['qwen/qwen3.8-27b']), \
+             patch.object(main, 'TEXT_MODELS', ['openai/gpt-oss-120b']), \
+             patch.object(main, '_vision_key_cooldowns', {}), \
+             patch.object(main, 'compress_image_base64', return_value='fixture-image'), \
+             patch.object(main, 'try_groq_resilient', fallback):
+            result = await main.solve_vision(req)
+        self.assertIn('Paris', result['results'])
+        self.assertTrue(result['provider'].startswith('groq-text-fallback'))
+        fallback.assert_awaited_once()
+
+        fallback.reset_mock()
+        create = Mock(return_value=unreadable_msg)
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        with patch.object(main, '_groq_clients', [client]), \
+             patch.object(main, 'VISION_MODELS', ['qwen/qwen3.8-27b']), \
+             patch.object(main, 'TEXT_MODELS', ['openai/gpt-oss-120b']), \
+             patch.object(main, '_vision_key_cooldowns', {}), \
+             patch.object(main, 'compress_image_base64', return_value='fixture-image'), \
+             patch.object(main, 'try_groq_resilient', fallback):
+            with self.assertRaises(HTTPException) as caught:
+                await main.solve_vision(req)
+        self.assertEqual(caught.exception.status_code, 422)
+        fallback.assert_not_awaited()
+
+    async def test_gemini_backup_runs_on_empty_non_refusal_and_skips_unreadable(self):
+        from unittest.mock import AsyncMock
+
+        empty_msg = SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop', message=SimpleNamespace(content='[]'))])
+        unreadable_msg = SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop', message=SimpleNamespace(content='{"readable":false,"answers":[]}'))])
+        req = main.VisionContent(
+            image='fixture-image',
+            text='Which number is shown?\nA. 4\nB. 5',
+            url='https://example.test',
+            practice_type='mcq',
+            verify_answer=True,
+            require_answer_agreement=False,
+        )
+        gemini_try = AsyncMock(side_effect=[json.dumps(ANSWER), json.dumps(CHECK)])
+        create = Mock(return_value=empty_msg)
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        with patch.object(main, '_groq_clients', [client]), \
+             patch.object(main, 'VISION_MODELS', ['qwen/qwen3.8-27b']), \
+             patch.object(main, '_vision_key_cooldowns', {}), \
+             patch.object(main, 'compress_image_base64', return_value='fixture-image'), \
+             patch.object(main.gemini_client, 'is_configured', return_value=True), \
+             patch.object(main.gemini_client, 'configured_model', return_value='gemini-test'), \
+             patch.object(main.gemini_client, 'try_gemini', gemini_try):
+            result = await main.solve_vision(req)
+        self.assertTrue(result['answer_verified'])
+        self.assertIn('gemini-vision', result['provider'])
+        self.assertEqual(gemini_try.await_count, 2)
+
+        gemini_try.reset_mock()
+        gemini_try.side_effect = None
+        create = Mock(return_value=unreadable_msg)
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        with patch.object(main, '_groq_clients', [client]), \
+             patch.object(main, 'VISION_MODELS', ['qwen/qwen3.8-27b']), \
+             patch.object(main, '_vision_key_cooldowns', {}), \
+             patch.object(main, 'compress_image_base64', return_value='fixture-image'), \
+             patch.object(main.gemini_client, 'is_configured', return_value=True), \
+             patch.object(main.gemini_client, 'configured_model', return_value='gemini-test'), \
+             patch.object(main.gemini_client, 'try_gemini', gemini_try):
+            with self.assertRaises(HTTPException) as caught:
+                await main.solve_vision(req)
+        self.assertEqual(caught.exception.status_code, 422)
+        gemini_try.assert_not_awaited()
