@@ -256,7 +256,7 @@ def _verify_main_mcp_oauth_token(token: str):
     return verify_oauth_access_token(token, get_agentic_orchestrator().store)
 
 
-app = FastAPI(title="Browser Assistant API", version="3.0.22", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="3.0.23", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,
@@ -1001,28 +1001,213 @@ def _project_file_language(filename: str, fallback: str) -> str | None:
     return _EXT_LANGUAGE.get(ext, fallback)
 
 
+def _extract_js_mounts(src: str) -> list[tuple[str, str]]:
+    """Return [(mount_prefix, module_ref)] for Express app/router mounts in an entry JS file."""
+    imports: dict[str, str] = {}
+    for var, mod in re.findall(
+        r"(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*['\"]([^'\"]+)['\"]\s*\)",
+        src,
+    ):
+        imports[var] = mod
+    for var, mod in re.findall(
+        r"import\s+([A-Za-z_$][\w$]*)\s+from\s+['\"]([^'\"]+)['\"]",
+        src,
+    ):
+        imports[var] = mod
+    mounts: list[tuple[str, str]] = []
+    for match in re.finditer(
+        r"\b(?:app|router)\.use\s*\(\s*['\"]([^'\"]+)['\"]\s*,([^;)\n]+(?:\([^)]*\))?[^;)\n]*)\)",
+        src,
+    ):
+        prefix = '/' + match.group(1).strip('/')
+        if prefix == '/':
+            continue
+        args_tail = match.group(2)
+        inline_req = re.search(r"require\s*\(\s*['\"]([^'\"]+)['\"]\s*\)", args_tail)
+        if inline_req:
+            mounts.append((prefix, inline_req.group(1)))
+            continue
+        ident = args_tail.split(',')[-1].strip()
+        if ident in imports:
+            mounts.append((prefix, imports[ident]))
+    return mounts
+
+
+def _normalize_js_rel(path_str: str) -> str:
+    clean = path_str.strip().lstrip('./').lstrip('/').lower()
+    for ext in ('.js', '.cjs', '.mjs'):
+        if clean.endswith(ext):
+            return clean[:-len(ext)]
+    return clean
+
+
+def _validate_node_backend_files(files_map: dict[str, str], coding_context: CodingContext | None) -> None:
+    """Reject high-impact Node/Express/Mongoose wiring and status-code mistakes."""
+    js_files = {p: s for p, s in files_map.items() if p.lower().endswith(('.js', '.cjs', '.mjs'))}
+    if not js_files:
+        return
+    problem_text = f"{coding_context.problem_title or ''}\n{coding_context.problem_text or ''}" if coding_context else ''
+    ws_files = coding_context.workspace_files if (coding_context and isinstance(coding_context.workspace_files, dict)) else {}
+    known_paths = {str(p).lstrip('/') for p in ((coding_context.project_files or []) if coding_context else [])}
+
+    server_unmodified = bool(re.search(
+        r"(?:leave|keep|do\s+not\s+modify|don't\s+modify|unmodified|pre[- ]?(?:filled|configured|provided)|no\s+changes\s+needed)"
+        r"[^\n.]{0,80}\b(?:server|app)\.js\b"
+        r"|\b(?:server|app)\.js\b[^\n.]{0,80}"
+        r"(?:unmodified|pre[- ]?(?:filled|configured|provided)|do\s+not\s+modify|no\s+changes\s+needed)",
+        problem_text, re.I,
+    ))
+    for entry_path in ('server.js', 'app.js'):
+        if entry_path in js_files and re.search(r"\bexpress\s*\(\s*\)|require\s*\(\s*['\"]express['\"]\s*\)", js_files[entry_path]):
+            if not re.search(r"\bmodule\.exports\s*=|\bexport\s+default\b", js_files[entry_path]):
+                raise ValueError(f"{entry_path} creates an Express app without exporting it (`module.exports = app`).")
+
+    if 'server.js' not in files_map and 'app.js' not in files_map and not server_unmodified:
+        ws_entry_src = str(ws_files.get('server.js') or ws_files.get('app.js') or '')
+        ws_has_export = bool(re.search(r"\bmodule\.exports\s*=|\bexport\s+default\b", ws_entry_src))
+        asks_entry = bool(re.search(
+            r"\bexport(?:\s+the)?\s+(?:Express\s+)?app\b|\bmodule\.exports\s*=\s*app\b|\bExpress\s+app\b[^\n.]{0,40}\bexport",
+            problem_text, re.I,
+        ))
+        ws_needs_export = bool(('server.js' in ws_files or 'app.js' in ws_files) and 'express(' in ws_entry_src and not ws_has_export)
+        full_mvc_without_entry = (
+            any(p.startswith('models/') for p in files_map)
+            and any(p.startswith('controllers/') for p in files_map)
+            and any(p.startswith('routes/') for p in files_map)
+            and 'server.js' not in known_paths
+            and 'app.js' not in known_paths
+        )
+        if not ws_has_export and (asks_entry or ws_needs_export or full_mvc_without_entry):
+            raise ValueError(
+                "Missing server.js (or app.js) exporting the Express app (`module.exports = app`). "
+                "Include server.js unless explicitly instructed to leave server.js unmodified."
+            )
+
+    for path, src in js_files.items():
+        if re.search(r"\bmodule\.exports\s*=|\bexport\s+default\b", src) and re.search(r"\.listen\s*\(", src):
+            if not re.search(r"require\.main\s*===?\s*module|NODE_ENV\s*!==?\s*['\"]test['\"]", src):
+                raise ValueError(
+                    f"{path} calls .listen() at module top level while exporting app; "
+                    "wrap .listen() inside `if (require.main === module)` so importing the app in tests never hangs or conflicts."
+                )
+        if path in ('server.js', 'app.js') and re.search(r"\bmodule\.exports\s*=|\bexport\s+default\b", src):
+            if re.search(r"\bprocess\.exit\s*\(", src):
+                raise ValueError(
+                    f"{path} calls process.exit() while exporting app; provide a fallback MONGODB_URL string instead of exiting so importing {path} in tests never terminates the runner."
+                )
+
+    entry_sources = {
+        p: str(files_map.get(p) or ws_files.get(p) or '')
+        for p in ('server.js', 'app.js', 'index.js')
+        if (files_map.get(p) or ws_files.get(p))
+    }
+    for entry_path, entry_src in entry_sources.items():
+        for prefix, mod_ref in _extract_js_mounts(entry_src):
+            mod_norm = _normalize_js_rel(mod_ref)
+            matched_route = next((p for p in js_files if _normalize_js_rel(p) == mod_norm), None)
+            if not matched_route:
+                continue
+            route_paths = re.findall(
+                r"\brouter\.(?:get|post|put|patch|delete|all|route)\s*\(\s*['\"]([^'\"]+)['\"]",
+                js_files[matched_route],
+            )
+            if route_paths and all(rp == prefix or rp.startswith(prefix + '/') for rp in route_paths):
+                raise ValueError(
+                    f"Double mount prefix between {entry_path} (`app.use('{prefix}', ...)`) and {matched_route} "
+                    f"(`{route_paths[0]}`). Mount at '/' or strip '{prefix}' from routes in {matched_route}."
+                )
+
+    route_js = {p: s for p, s in js_files.items() if p.startswith('routes/') or 'routes' in p.lower()}
+    declared_params: set[str] = set()
+    for r_src in route_js.values():
+        for rp in re.findall(r"\b(?:router|app)\.(?:get|post|put|patch|delete|all|route)\s*\(\s*['\"`]([^'\"`]+)['\"`]", r_src):
+            declared_params.update(re.findall(r":([A-Za-z_][A-Za-z0-9_]*)", rp))
+    if declared_params and route_js:
+        for ctrl_path, ctrl_src in js_files.items():
+            if not ctrl_path.startswith('controllers/'):
+                continue
+            for inner in re.findall(r"const\s*\{([^}]+)\}\s*=\s*req\.params\b", ctrl_src):
+                keys = [part.strip().split(':')[0].split('=')[0].strip() for part in inner.split(',') if part.strip()]
+                if keys and not any(k in declared_params for k in keys):
+                    raise ValueError(
+                        f"{ctrl_path} destructures {keys} from req.params, which mismatches declared route param(s) {sorted(declared_params)}."
+                    )
+            for line in ctrl_src.splitlines():
+                dotted = re.findall(r"\breq\.params\.([A-Za-z_][A-Za-z0-9_]*)", line)
+                if dotted and not any(name in declared_params for name in dotted):
+                    raise ValueError(
+                        f"{ctrl_path} reads req.params.{dotted[0]}, which mismatches declared route param(s) {sorted(declared_params)}."
+                    )
+
+    model_chunks = [s for p, s in js_files.items() if p.startswith('models/') or 'mongoose.Schema' in s]
+    model_chunks.extend(str(s) for p, s in ws_files.items() if str(p).lstrip('/').startswith('models/') and isinstance(s, str))
+    model_src = '\n'.join(model_chunks)
+    has_schema_constraints = bool(
+        re.search(r"\bmongoose\.Schema\b|\bmongoose\.model\s*\(", model_src)
+        and re.search(r"\b(?:required|unique)\s*:", model_src)
+    )
+    custom_domain_ids = {
+        m.group(1)
+        for m in re.finditer(r"\b([a-z][A-Za-z0-9]*Id)\s*:\s*\{([^}]{0,260})\}", model_src)
+        if re.search(r"\b(?:unique|required)\s*:\s*(?:true|\[)", m.group(2)) and not re.search(r"\bref\s*:", m.group(2))
+    }
+    if has_schema_constraints:
+        for ctrl_path, ctrl_src in js_files.items():
+            if not ctrl_path.startswith('controllers/'):
+                continue
+            has_write = bool(re.search(r"\.(?:create|save|findByIdAndUpdate|findOneAndUpdate)\s*\(", ctrl_src))
+            if has_write and not re.search(r"\.status\s*\(\s*400\b|\bstatus\s*=\s*400\b|res\.sendStatus\s*\(\s*400\b", ctrl_src):
+                raise ValueError(
+                    f"{ctrl_path} writes to a constrained Mongoose schema without returning HTTP 400 for validation or duplicate errors."
+                )
+            if has_write and re.search(r"\bunique\s*:\s*(?:true|\[)", model_src) and re.search(r"\bcatch\s*\([^)]*\)\s*\{[^}]*\b500\b", ctrl_src, re.S):
+                if not re.search(r"11000|ValidationError|CastError|duplicate", ctrl_src, re.I):
+                    raise ValueError(
+                        f"{ctrl_path} catch block must return HTTP 400 on Mongoose ValidationError or duplicate-key code 11000 instead of 500."
+                    )
+            if re.search(r"\b(?:findByIdAndUpdate|findOneAndUpdate)\s*\(", ctrl_src):
+                if not (re.search(r"\bnew\s*:\s*true\b|\breturnDocument\s*:\s*['\"]after['\"]", ctrl_src) and re.search(r"\brunValidators\s*:\s*true\b", ctrl_src)):
+                    raise ValueError(
+                        f"{ctrl_path} must pass {{ new: true, runValidators: true }} to Mongoose update calls."
+                    )
+            if re.search(r"\b(?:findById|findByIdAndUpdate|findByIdAndDelete)\s*\(", ctrl_src):
+                if custom_domain_ids and not re.search(r"isValid|\$or", ctrl_src):
+                    domain_id = sorted(custom_domain_ids)[0]
+                    raise ValueError(
+                        f"{ctrl_path} calls findById* directly even though schema defines `{domain_id}`; "
+                        f"query `$or` with `mongoose.Types.ObjectId.isValid(id)` and `{domain_id}` via findOne/findOneAndUpdate/findOneAndDelete."
+                    )
+                if not re.search(r"isValid|CastError|\$or", ctrl_src):
+                    raise ValueError(
+                        f"{ctrl_path} calls findById* without validating ObjectId or handling CastError so invalid IDs return 400/404 instead of 500."
+                    )
+
+
 def _multiple_files_prompt(language: str) -> str:
     language_name = LANGUAGE_NAMES[language]
     backend_notes = (
         '\nNode/Express/SQLite/Mongoose/MVC rules: use CommonJS (require/module.exports) unless package.json has '
         '"type":"module"; match route imports (`module.exports = app|router|fn` or `{ handlers }`); keep root paths '
-        '(no `app/` prefix unless `app/` exists in workspace); keep `routes/*` relative to pre-filled `server.js` mount '
-        'prefixes; `authorizeRoles(...r)` accepts `r.flat()`; SQLite uses `bcrypt`+`sqlite`({open})+`sqlite3`+'
-        '`path.join(__dirname,...)`, `?` params, `COALESCE(...,0)`/`||0`, whitelisted `ORDER BY`, and exact clause order '
+        '(no `app/` prefix unless `app/` exists in workspace); match `routes/*` relative to `server.js` mount prefixes '
+        'with matching `req.params` names; `authorizeRoles(...r)` accepts `r.flat()`; SQLite uses `bcrypt`+`sqlite`({open})+'
+        '`sqlite3`+`path.join(__dirname,...)`, `?` params, `COALESCE(...,0)`/`||0`, whitelisted `ORDER BY`, and exact clause order '
         '`WHERE ... GROUP BY ... HAVING ... ORDER BY ... LIMIT ? OFFSET ?`; `Transform` streams buffer incomplete trailing '
         'tokens at the last whitespace (`/\\s/`) BEFORE regex replacement (never slice replaced text by raw lengths) and '
-        'flush leftover in `_flush`; MongoDB uses `bcryptjs`+`mongoose`+`dotenv` (`MONGODB_URL`+`dbName`, unless `db.js` '
-        'uses `mongodb-memory-server`), `readyState === 0` and `require.main === module` guards when editing `server.js`, '
-        'Mongoose 5 vs 7 options, `_id` (`findByIdAndUpdate(..., { new: true })`) or numeric `gameId`/`bookId`/`movieId` '
-        '(`findOneAndUpdate`), `aggregate` (`$match`->`$unwind`->`$lookup`+`$arrayElemAt`->`$group`->`$match`->`$project`->`$sort`), '
-        '`$elemMatch`, `countDocuments()` pagination, projected `.populate()`, `429` token-bucket, `res.json.bind(res)` '
-        'TTL cache, and `httpOnly`/`sameSite` cookies; omit pre-provided unmodified files (`db.js`, `server.js`, '
-        '`package.json`, `Readme.md`, `app.http`, `.txt`).'
+        'flush leftover in `_flush`; MongoDB uses `bcryptjs`+`mongoose`+`dotenv` (`mongoose.connect(process.env.MONGODB_URL)` '
+        'without overriding an explicit URL database path with hardcoded `dbName` unless needed, or `mongodb-memory-server` if '
+        '`db.js` uses it), Mongoose 5 vs 7 options, when `server.js` is not explicitly marked unmodified include `server.js` '
+        'connecting DB safely (`readyState === 0`, defaulting `MONGODB_URL` to localhost instead of `process.exit(1)`), wrapping `.listen()` inside `if (require.main === module)`, and exporting '
+        '`module.exports = app`; controllers return `400` on Mongoose `ValidationError`/`11000` duplicates (`err.keyPattern || {}`), pass '
+        '`{ new: true, runValidators: true }` to `findByIdAndUpdate`/`findOneAndUpdate`, and build `$or` queries checking '
+        '`mongoose.Types.ObjectId.isValid(id)` plus domain ID (`bookId`/`gameId`/`movieId`) on `findOne`/`findOneAndUpdate`/'
+        '`findOneAndDelete` (never bare `findById*` throwing `CastError` 500); `aggregate`, `$elemMatch`, `countDocuments()` '
+        'pagination, `429` token-bucket, `res.json.bind(res)` TTL cache, and `httpOnly`/`sameSite` cookies; omit unmodified '
+        '`package.json`/`Readme.md`/`app.http`/`.txt` (and omit `db.js`/`server.js` ONLY when explicitly unmodified).'
         if language == 'javascript' else ''
     )
     return f'''You are solving a multi-file {language_name} software project.
 Read the problem requirements, Readme/schema instructions, package.json dependencies, and existing workspace files carefully before solving.
-Leave existing unmodified scaffold files (such as server.js, db.js, or package.json when instructed) unchanged and omit them from your output.
+Always include required entry files (`server.js`/`app.js` exporting `module.exports = app` with `if (require.main === module)`) unless explicitly instructed that `server.js` is pre-configured/unmodified; omit only explicitly unmodified scaffold files.
 Preserve exact file paths, module exports, database schemas/tables, route paths, HTTP status codes, JSON payload keys, and required console messages.{backend_notes}
 Return ONLY one JSON array item with all created or edited files (no Markdown fences):
 [{{"type":"code","title":"Solution","language":"{language}","files":{{"relative/path":"complete file source"}},"commands":["optional setup/run commands"],"approach":"brief description","time_complexity":"N/A","space_complexity":"N/A"}}]'''
@@ -1137,6 +1322,8 @@ def validate_code_results(results_json: str, language: str, require_code: bool =
                             f"but {LANGUAGE_NAMES[file_lang]} was expected"
                         )
                 clean_files[path] = source
+            if language == 'javascript':
+                _validate_node_backend_files(clean_files, coding_context)
             item['files'] = clean_files
             item['language'] = language
             item['code'] = json.dumps(clean_files, separators=(',', ':'), ensure_ascii=False)
@@ -1202,8 +1389,8 @@ Return ONLY one JSON array item with this structure (no Markdown):
             "the inserted solution, because the editor receives the full file. "
             "Otherwise, for Node.js backend, Express, SQLite, Mongoose, fs, or stream tasks, "
             "use CommonJS (require/module.exports) unless `package.json` sets \"type\":\"module\"; export the Express "
-            "instance (module.exports = app;) when default export syntax is required (with require.main === module around "
-            "app.listen if needed), whereas standalone fs/stream scripts (in `index.js`, even when `package.json` "
+            "instance (module.exports = app;) when default export syntax is required (with if (require.main === module) around "
+            "app.listen, and handle Mongoose ValidationError/11000 duplicates with 400 + CastError/missing with 404 + { new: true, runValidators: true }), whereas standalone fs/stream scripts (in `index.js`, even when `package.json` "
             "\"main\" says `app.js` or `server.js`) run directly without module.exports; for Express/date-fns respect "
             "specified padding (`date-fns` `dd/MM/yyyy` vs unpadded `D-M-YYYY` if shown); for SQLite use `bcrypt` + "
             "`sqlite` ({ open }) + `sqlite3` + `path.join(__dirname, ...)` (`db.all`/`db.get`/`db.run`, camelCase JSON keys, "
@@ -1627,7 +1814,10 @@ libraries/APIs, imports, function/class/method names and signatures, parameter o
 return types, required data structures, function-only versus full-program versus query format,
 algorithm correctness, output ordering/format, identifiers/references, type compatibility,
 SQL clause ordering (WHERE before GROUP BY before HAVING before ORDER BY before LIMIT), Node Transform
-stream chunk-boundary slicing (never slice length-changed output using raw input lengths),
+stream chunk-boundary slicing (never slice length-changed output using raw input lengths), Node/Express export
+(`module.exports = app` with `if (require.main === module)` around `.listen()`, non-double router mount prefixes,
+matching route `:param` vs `req.params`, Mongoose 400 on `ValidationError`/`11000` duplicates + `{{ new: true, runValidators: true }}`,
+404 instead of `CastError` 500 on non-ObjectId/domain IDs),
 initialization, conversions, indexing, null handling, overflow, division-by-zero, recursion depth,
 runtime failure risks, termination, relevant edge cases, complexity, executable/submittable
 completeness, and language/platform syntax.

@@ -265,7 +265,8 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('require.main === module', prompt_text)
         self.assertIn('Mongoose 5 vs 7', prompt_text)
         self.assertIn('findByIdAndUpdate', prompt_text)
-        self.assertIn('omit pre-provided unmodified files', prompt_text)
+        self.assertIn('ValidationError', prompt_text)
+        self.assertIn('ONLY when explicitly unmodified', prompt_text)
         self.assertEqual(json.loads(res['results'])[0]['files'], mvc_files)
 
         single_fs_prompt = main.build_system_prompt(
@@ -690,6 +691,104 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
                 'type': 'code', 'language': 'javascript', 'files': {'app.js': 'const x = 1;'},
                 'commands': 'npm install', 'approach': 'Bad commands type.',
             }]), 'javascript', True, '', coding_context=existing_ctx)
+
+    def test_validate_node_backend_files_guards_wiring_and_mongoose_errors(self):
+        ctx = context(
+            problem_title='Book Library Management System',
+            problem_text='Export the Express app instance from server.js using module.exports = app. POST /books, GET /books/:id, PUT /books/:id, DELETE /books/:id.',
+            language='javascript',
+            language_label='Node.js',
+            language_source='selected',
+            confidence='certain',
+            editor_language='javascript',
+            starter_code='',
+            existing_code='',
+            answer_format='multiple_files',
+            editor_kind='monaco',
+            extraction_complete=True,
+            project_files=['package.json', 'server.js', 'models/Book.js', 'controllers/bookController.js', 'routes/bookRoutes.js'],
+        )
+        good_model = (
+            "const mongoose = require('mongoose');\n"
+            "const bookSchema = new mongoose.Schema({\n"
+            "  bookId: { type: String, required: true, unique: true },\n"
+            "  title: { type: String, required: true },\n"
+            "  isbn: { type: String, required: true, unique: true },\n"
+            "});\n"
+            "module.exports = mongoose.model('Book', bookSchema);\n"
+        )
+        good_ctrl = (
+            "const mongoose = require('mongoose');\n"
+            "const Book = require('../models/Book');\n"
+            "const buildIdQuery = (id) => (mongoose.Types.ObjectId.isValid(id) ? { $or: [{ _id: id }, { bookId: id }] } : { bookId: id });\n"
+            "const createBook = async (req, res) => {\n"
+            "  try { const doc = await Book.create(req.body); return res.status(201).json(doc); }\n"
+            "  catch (err) {\n"
+            "    if (err.name === 'ValidationError' || err.code === 11000) return res.status(400).json({ message: err.message });\n"
+            "    return res.status(500).json({ message: err.message });\n"
+            "  }\n"
+            "};\n"
+            "const updateBook = async (req, res) => {\n"
+            "  try {\n"
+            "    const { id } = req.params;\n"
+            "    const updated = await Book.findOneAndUpdate(buildIdQuery(id), req.body, { new: true, runValidators: true });\n"
+            "    if (!updated) return res.status(404).json({ message: 'Book not found' });\n"
+            "    return res.status(200).json(updated);\n"
+            "  } catch (err) {\n"
+            "    if (err.name === 'ValidationError' || err.code === 11000) return res.status(400).json({ message: err.message });\n"
+            "    return res.status(500).json({ message: err.message });\n"
+            "  }\n"
+            "};\n"
+            "module.exports = { createBook, updateBook };\n"
+        )
+        good_routes = (
+            "const express = require('express');\n"
+            "const { createBook, updateBook } = require('../controllers/bookController');\n"
+            "const router = express.Router();\n"
+            "router.post('/', createBook);\n"
+            "router.put('/:id', updateBook);\n"
+            "module.exports = router;\n"
+        )
+        good_server = (
+            "const express = require('express');\n"
+            "const bookRoutes = require('./routes/bookRoutes');\n"
+            "const app = express();\n"
+            "app.use(express.json());\n"
+            "app.use('/books', bookRoutes);\n"
+            "if (require.main === module) { app.listen(3000); }\n"
+            "module.exports = app;\n"
+        )
+        valid_payload = json.dumps([{
+            'type': 'code',
+            'language': 'javascript',
+            'files': {
+                'models/Book.js': good_model,
+                'controllers/bookController.js': good_ctrl,
+                'routes/bookRoutes.js': good_routes,
+                'server.js': good_server,
+            },
+            'approach': 'Complete Book MVC library API.',
+        }])
+        validated = json.loads(main.validate_code_results(valid_payload, 'javascript', True, '', coding_context=ctx))
+        self.assertIn('server.js', validated[0]['files'])
+
+        bad_cases = [
+            ('missing server.js', {'models/Book.js': good_model, 'controllers/bookController.js': good_ctrl, 'routes/bookRoutes.js': good_routes}),
+            ('missing export', {'models/Book.js': good_model, 'controllers/bookController.js': good_ctrl, 'routes/bookRoutes.js': good_routes, 'server.js': "const express = require('express'); const app = express(); app.listen(3000);"}),
+            ('unguarded listen', {'models/Book.js': good_model, 'controllers/bookController.js': good_ctrl, 'routes/bookRoutes.js': good_routes, 'server.js': "const express = require('express'); const app = express(); app.listen(3000); module.exports = app;"}),
+            ('process.exit on import', {'models/Book.js': good_model, 'controllers/bookController.js': good_ctrl, 'routes/bookRoutes.js': good_routes, 'server.js': "const express = require('express'); const app = express(); if (!process.env.MONGODB_URL) process.exit(1); module.exports = app;"}),
+            ('double mount', {'models/Book.js': good_model, 'controllers/bookController.js': good_ctrl, 'routes/bookRoutes.js': good_routes.replace("'/'", "'/books'").replace("'/:id'", "'/books/:id'"), 'server.js': good_server}),
+            ('param mismatch', {'models/Book.js': good_model, 'controllers/bookController.js': good_ctrl.replace('const { id } = req.params;', 'const { bookId } = req.params;'), 'routes/bookRoutes.js': good_routes, 'server.js': good_server}),
+            ('500 catch only', {'models/Book.js': good_model, 'controllers/bookController.js': good_ctrl.replace("    if (err.name === 'ValidationError' || err.code === 11000) return res.status(400).json({ message: err.message });\n", ''), 'routes/bookRoutes.js': good_routes, 'server.js': good_server}),
+            ('missing runValidators', {'models/Book.js': good_model, 'controllers/bookController.js': good_ctrl.replace('{ new: true, runValidators: true }', '{ new: true }'), 'routes/bookRoutes.js': good_routes, 'server.js': good_server}),
+            ('bare findById with domain id', {'models/Book.js': good_model, 'controllers/bookController.js': good_ctrl.replace('findOneAndUpdate(buildIdQuery(id),', 'findByIdAndUpdate(id,').replace('const buildIdQuery = (id) => (mongoose.Types.ObjectId.isValid(id) ? { $or: [{ _id: id }, { bookId: id }] } : { bookId: id });\n', ''), 'routes/bookRoutes.js': good_routes, 'server.js': good_server}),
+        ]
+        for label, bad_map in bad_cases:
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                main.validate_code_results(
+                    json.dumps([{'type': 'code', 'language': 'javascript', 'files': bad_map, 'approach': 'Bad MVC.'}]),
+                    'javascript', True, '', coding_context=ctx,
+                )
 
 
 if __name__ == '__main__': unittest.main()

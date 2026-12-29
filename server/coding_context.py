@@ -115,8 +115,8 @@ def context_instructions(context, *, include_problem_text: bool = True):
     if context.answer_format == 'multiple_files' and context.language != 'web':
         extra = (' For multiple_files projects, inspect workspace_files, project_files, active_file, and Readme/package requirements, '
                  'map project-root paths to workspace_files/project_files (omit any `app/` diagram prefix when workspace files sit at root), '
-                 'preserve unmodified scaffold files when instructed, and return ONLY the required target files in "files" '
-                 '(relative path -> complete source).')
+                 'preserve scaffold files only when explicitly marked unmodified (otherwise include complete server.js/app.js with module.exports = app), '
+                 'and return ONLY the required target files in "files" (relative path -> complete source).')
     payload = context.model_dump(exclude_none=True)
     if not include_problem_text and 'problem_text' in payload:
         payload.pop('problem_text')

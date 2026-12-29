@@ -1,3 +1,10 @@
+# 3.0.23
+
+- Harden Node.js/Express/Mongoose MVC backend generation and add deterministic post-generation validation (`server/main.py`, `server/coding_context.py`):
+  - Add `_validate_node_backend_files` inside `validate_code_results` to reject and automatically repair common MVC test-runner failures before returning code: omitted `server.js`/`app.js` exports when required, unguarded `.listen()` or `process.exit()` calls at module top level alongside `module.exports`, double router mount prefixes (`app.use('/books', ...)` + `router.get('/books/...')`), mismatched `routes/*.js` `:param` vs controller `req.params.*` names, Mongoose controllers missing HTTP `400` (`ValidationError` / duplicate key `11000`) or `{ new: true, runValidators: true }` on updates, and bare `findById*` calls ignoring schema domain IDs (`bookId`, `gameId`, `movieId`) or throwing `CastError` 500 instead of returning `404`.
+  - Refine `_multiple_files_prompt`, `build_system_prompt`, `build_code_review_prompt`, and `context_instructions` so `server.js`/`app.js` is only omitted when explicitly marked unmodified, `MONGODB_URL` uses safe localhost fallback without overriding test DB URIs with hardcoded `dbName` unless required, and `err.keyPattern || {}` is safely guarded.
+- Add regression unit tests in `server/test_coding_context.py`.
+
 # 3.0.22
 
 - Add deterministic **Terminal Commands — Setup & Run** synthesis (`server/coding_context.py`, `server/main.py`) and UI rendering (`extension/src/content.ts`, `extension/src/detached-panel.ts`, `extension/styles.css`):

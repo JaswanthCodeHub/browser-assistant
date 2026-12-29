@@ -1,3 +1,10 @@
+# Browser Assistant 3.0.23
+
+- Harden Node.js/Express/Mongoose MVC backend generation (`server/main.py`, `server/coding_context.py`):
+  - Added deterministic MVC validation (`_validate_node_backend_files`) to catch and repair omitted `server.js` Express exports (`module.exports = app`), top-level `.listen()` or `process.exit()` calls without `if (require.main === module)`, double router mount prefixes, `routes` `:param` vs controller `req.params` mismatches, missing HTTP `400` handling for Mongoose `ValidationError` and `11000` duplicate keys, missing `{ new: true, runValidators: true }` on updates, and bare `findById*` crashes (`CastError` 500) on schemas defining domain IDs (`bookId`/`gameId`/`movieId`).
+  - Updated multi-file, system, and review prompts so `server.js` is included unless explicitly unmodified, `MONGODB_URL` uses safe fallback without overriding grader DB URIs via hardcoded `dbName`, and duplicate-key error metadata is safely guarded.
+- Added regression coverage in `server/test_coding_context.py`.
+
 # Browser Assistant 3.0.22
 
 - Add **Terminal Commands — Setup & Run** generation and missing-file guidance (`server/coding_context.py`, `server/main.py`, `extension/src/content.ts`, `extension/src/detached-panel.ts`, `extension/styles.css`):
