@@ -232,6 +232,7 @@ logger.info(f"Loaded {len(_groq_clients)} Groq API key(s)")
 # Ollama model is now configurable via .env
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3")
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").strip() or "http://127.0.0.1:11434"
+OLLAMA_API_KEY = os.getenv("OLLAMA_API_KEY", "").strip()
 OLLAMA_CONNECT_TIMEOUT_SECONDS = max(0.1, min(15.0, float(os.getenv("OLLAMA_CONNECT_TIMEOUT_SECONDS", "1.5"))))
 ENABLE_OLLAMA_FALLBACK = os.getenv("ENABLE_OLLAMA_FALLBACK", "false").strip().lower() in {"1", "true", "yes", "on"}
 OLLAMA_TIMEOUT_SECONDS = int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "180"))
@@ -562,7 +563,7 @@ def _verify_main_mcp_oauth_token(token: str):
 
 
 _shared_agentic_orchestrator = None
-app = FastAPI(title="Browser Assistant API", version="3.1.2", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="3.1.3", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,
@@ -787,6 +788,8 @@ async def health():
         "groq_active_key": (_groq_key_index % len(_groq_clients) + 1) if _groq_clients else 0,
         "ollama_model": OLLAMA_MODEL,
         "ollama_fallback_enabled": ENABLE_OLLAMA_FALLBACK,
+        "ollama_remote": not _is_loopback_ollama_host(OLLAMA_HOST),
+        "ollama_auth_configured": bool(OLLAMA_API_KEY),
         "ollama_timeout_seconds": OLLAMA_TIMEOUT_SECONDS,
         "ollama_keep_alive": OLLAMA_KEEP_ALIVE,
         "ollama_num_ctx": OLLAMA_NUM_CTX,
@@ -1247,6 +1250,39 @@ async def try_kev_mcq(text: str, choices: dict[str, str]):
     )
 
 
+_DEFAULT_OLLAMA_HOST = "http://127.0.0.1:11434"
+_NGROK_HOST_SUFFIXES = (".ngrok-free.app", ".ngrok-free.dev", ".ngrok.app", ".ngrok.io")
+
+
+def _is_loopback_ollama_host(host: str | None = None) -> bool:
+    target = (host or OLLAMA_HOST or _DEFAULT_OLLAMA_HOST).strip()
+    parsed = urlsplit(target if "://" in target else f"http://{target}")
+    hostname = (parsed.hostname or "").strip().lower()
+    return hostname in {"127.0.0.1", "localhost", "::1"}
+
+
+def _build_ollama_client_kwargs() -> dict:
+    """Build ollama.Client kwargs supporting authenticated HTTPS remote/ngrok endpoints."""
+    target = (OLLAMA_HOST or _DEFAULT_OLLAMA_HOST).strip().rstrip("/")
+    api_key = (OLLAMA_API_KEY or "").strip()
+    if not api_key and target == _DEFAULT_OLLAMA_HOST:
+        return {"timeout": OLLAMA_TIMEOUT_SECONDS}
+    parsed = urlsplit(target if "://" in target else f"http://{target}")
+    hostname = (parsed.hostname or "").strip().lower()
+    is_loopback = hostname in {"127.0.0.1", "localhost", "::1"}
+    if api_key and not is_loopback and parsed.scheme != "https":
+        raise RuntimeError("OLLAMA_API_KEY requires an HTTPS URL for non-loopback Ollama endpoints.")
+    headers: dict[str, str] = {}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    if hostname.endswith(_NGROK_HOST_SUFFIXES):
+        headers["ngrok-skip-browser-warning"] = "true"
+    kwargs: dict = {"host": target, "timeout": OLLAMA_TIMEOUT_SECONDS}
+    if headers:
+        kwargs["headers"] = headers
+    return kwargs
+
+
 def probe_ollama_reachable(host: str | None = None, timeout: float | None = None) -> bool:
     """Fail fast on unreachable Ollama endpoints before blocking inside SDK chat calls."""
     target = (host or OLLAMA_HOST or "http://127.0.0.1:11434").strip()
@@ -1269,20 +1305,21 @@ def probe_ollama_reachable(host: str | None = None, timeout: float | None = None
 
 
 async def try_ollama(messages: list, temperature: float = 0.0, *, _token_limit: int | None = None) -> str:
-    """Call the local Ollama model and keep it warm for later fallback requests."""
+    """Call the local or authenticated remote Ollama model and keep it warm for fallback requests."""
     loop = asyncio.get_running_loop()
     options = {"temperature": temperature, "num_ctx": OLLAMA_NUM_CTX}
     if _token_limit is not None:
         _reserve_groq_call(_token_limit)
         options = {**options, "num_predict": _token_limit}
+    client_kwargs = _build_ollama_client_kwargs()
     if getattr(ollama.Client, "__module__", "").startswith("ollama"):
         reachable = await asyncio.to_thread(probe_ollama_reachable, OLLAMA_HOST, OLLAMA_CONNECT_TIMEOUT_SECONDS)
         if not reachable:
             raise ConnectionError(f"Ollama server is unreachable at {OLLAMA_HOST}")
     def local_chat():
         # The transport timeout bounds the worker too, not only the awaiting task.
-        with ollama.Client(timeout=OLLAMA_TIMEOUT_SECONDS) as client:
-            return client.chat(model=OLLAMA_MODEL, messages=messages,
+        with ollama.Client(**client_kwargs) as client:
+            return client.chat(model=OLLAMA_MODEL, messages=messages, stream=False,
                 options=options, keep_alive=OLLAMA_KEEP_ALIVE)
     try:
         response = await asyncio.wait_for(
@@ -1296,7 +1333,9 @@ async def try_ollama(messages: list, temperature: float = 0.0, *, _token_limit: 
     except asyncio.TimeoutError:
         raise Exception(f"Ollama timed out after {OLLAMA_TIMEOUT_SECONDS}s ({OLLAMA_MODEL})")
     except Exception as e:
-        raise Exception(f"Ollama error ({OLLAMA_MODEL}): {str(e)}")
+        safe_msg = redact(str(e), configured_secrets(_groq_keys, [OLLAMA_API_KEY]))
+        hint = " (ensure OLLAMA_MODEL matches the remote server's model)" if "use the configured model" in safe_msg.lower() else ""
+        raise Exception(f"Ollama error ({OLLAMA_MODEL}): {safe_msg}{hint}")
 
 
 async def try_independent_code_review(messages: list, exclude_model: str | None = None) -> str:

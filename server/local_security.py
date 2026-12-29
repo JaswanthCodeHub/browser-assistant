@@ -39,6 +39,7 @@ def configured_secrets(*extra_collections) -> tuple[str, ...]:
         "MCP_OAUTH_CLIENT_SIGNING_KEY",
         "MCP_OAUTH_TURSO_AUTH_TOKEN",
         "CLOUD_BROWSER_API_TOKEN",
+        "OLLAMA_API_KEY",
     ):
         token = os.getenv(env_var, "").strip()
         if token and token not in seen:

@@ -4,7 +4,7 @@ function checkPopupHealth() {
     if (!el) return;
     el.textContent = 'Checking…';
     el.className = '';
-    new Promise<{ groq_configured?: boolean; gemini_configured?: boolean; version?: string }>((resolve, reject) => {
+    new Promise<{ groq_configured?: boolean; gemini_configured?: boolean; ollama_fallback_enabled?: boolean; version?: string }>((resolve, reject) => {
         chrome.runtime.sendMessage(
             { action: 'apiRequest', path: '/health', method: 'GET' },
             (response) => {
@@ -22,7 +22,8 @@ function checkPopupHealth() {
             const geminiPart = typeof d.gemini_configured === 'boolean'
                 ? ` · Gemini ${d.gemini_configured ? '✓' : '—'}`
                 : '';
-            el.textContent = `online${versionTag} (${groqPart}${geminiPart})`;
+            const ollamaPart = d.ollama_fallback_enabled === true ? ' · Ollama ✓' : '';
+            el.textContent = `online${versionTag} (${groqPart}${geminiPart}${ollamaPart})`;
             el.className = 'online';
         })
         .catch(() => {

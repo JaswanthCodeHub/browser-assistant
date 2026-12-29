@@ -236,6 +236,42 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
         factory.assert_called_once_with(timeout=main.OLLAMA_TIMEOUT_SECONDS)
         local.__exit__.assert_called_once()
 
+    async def test_remote_ollama_supports_https_bearer_auth_ngrok_header_and_redacts_errors(self):
+        secret = 'remote-kaggle-token-0123456789abcdef0123456789'
+        local = MagicMock()
+        local.__enter__.return_value = local
+        local.chat.return_value = {'message': {'content': ANSWER}}
+        with patch.object(main, 'OLLAMA_HOST', 'https://demo.ngrok-free.app/'), \
+             patch.object(main, 'OLLAMA_API_KEY', secret), \
+             patch.object(main, 'OLLAMA_MODEL', 'qwen3-coder:30b'), \
+             patch.object(main, 'probe_ollama_reachable', return_value=True), \
+             patch.object(main.ollama, 'Client', return_value=local) as factory:
+            self.assertEqual(await main.try_ollama([{'role': 'user', 'content': 'hi'}]), ANSWER)
+        factory.assert_called_once_with(
+            host='https://demo.ngrok-free.app',
+            timeout=main.OLLAMA_TIMEOUT_SECONDS,
+            headers={'Authorization': f'Bearer {secret}', 'ngrok-skip-browser-warning': 'true'},
+        )
+        self.assertIs(local.chat.call_args.kwargs['stream'], False)
+        self.assertEqual(local.chat.call_args.kwargs['model'], 'qwen3-coder:30b')
+
+        local.chat.side_effect = RuntimeError(f'Use the configured model (Bearer {secret})')
+        with patch.object(main, 'OLLAMA_HOST', 'https://demo.ngrok-free.app'), \
+             patch.object(main, 'OLLAMA_API_KEY', secret), \
+             patch.object(main, 'OLLAMA_MODEL', 'qwen3-coder:30b'), \
+             patch.object(main, 'probe_ollama_reachable', return_value=True), \
+             patch.object(main.ollama, 'Client', return_value=local):
+            with self.assertRaises(Exception) as caught:
+                await main.try_ollama([])
+        self.assertNotIn(secret, str(caught.exception))
+        self.assertIn('OLLAMA_MODEL', str(caught.exception))
+
+        with patch.object(main, 'OLLAMA_HOST', 'http://demo.ngrok-free.app'), \
+             patch.object(main, 'OLLAMA_API_KEY', secret):
+            with self.assertRaises(RuntimeError) as insecure:
+                await main.try_ollama([])
+        self.assertIn('HTTPS', str(insecure.exception))
+
     async def test_malformed_mcq_is_regenerated_and_numeric_zero_is_preserved(self):
         generate=AsyncMock(side_effect=['[{"type":"mcq","reasoning":"missing answer"}]','[{"type":"mcq","answer":0}]'])
         result=await main.generate_validated_result(generate,[],'python')

@@ -1,3 +1,10 @@
+# Browser Assistant 3.1.3
+
+- Added authenticated remote Ollama support (`OLLAMA_HOST` + `OLLAMA_API_KEY`) to connect the Kaggle GPU + ngrok model notebook (`qwen3-coder:30b` / `qwen2.5-coder:14b`) as an optional fallback:
+  - Forwarded `host`, `Authorization: Bearer <OLLAMA_API_KEY>`, `ngrok-skip-browser-warning: true` (for ngrok hosts), and `stream=False` through `ollama.Client` in `server/main.py`.
+  - Enforced HTTPS for non-loopback authenticated Ollama hosts, redacted `OLLAMA_API_KEY` in `server/local_security.py` and error output, surfaced a clear `OLLAMA_MODEL` mismatch hint, and added safe `ollama_remote` / `ollama_auth_configured` fields to `/health`.
+  - Documented the variables in `server/.env.example`, displayed `Ollama ✓` in the popup when fallback is enabled (`extension/src/popup.ts`), and added regression tests in `server/test_maintenance.py`.
+
 # Browser Assistant 3.1.2
 
 - Updated the toolbar popup (`extension/src/popup.ts`) to display the connected backend version and Gemini backup status (`online · v3.1.2 (Groq ✓ · Gemini ✓)` or `Gemini —`) when reported by `/health`, while preserving compatibility with minimal mocks.

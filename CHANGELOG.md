@@ -1,3 +1,10 @@
+# 3.1.3
+
+- Add authenticated remote Ollama support (`OLLAMA_HOST` + `OLLAMA_API_KEY`) for connecting the Kaggle GPU + ngrok notebook (`qwen3-coder:30b` / `qwen2.5-coder:14b`):
+  - Pass `host`, `Authorization: Bearer <OLLAMA_API_KEY>`, `ngrok-skip-browser-warning: true` (for ngrok domains), and explicit `stream=False` to `ollama.Client` (`server/main.py`).
+  - Require HTTPS when `OLLAMA_API_KEY` is used with non-loopback hosts, redact `OLLAMA_API_KEY` in `server/local_security.py` and error messages, surface a clear `OLLAMA_MODEL` mismatch hint, and expose safe `ollama_remote` / `ollama_auth_configured` flags on `/health`.
+  - Document remote Ollama variables in `server/.env.example`, show `Ollama ✓` in the toolbar popup when `ollama_fallback_enabled` is true (`extension/src/popup.ts`), and add unit tests in `server/test_maintenance.py`.
+
 # 3.1.2
 
 - Show backend `version` and `Gemini` configuration status in the toolbar popup (`extension/src/popup.ts`), e.g. `online · v3.1.2 (Groq ✓ · Gemini ✓)`, while keeping backward compatibility with minimal `/health` mocks.
