@@ -1,3 +1,16 @@
+# 3.1.0
+
+- Sync extension and backend capabilities from `bharathwajverse/browser-assistant` (`v3.1.9`, commit `c0da416`) while keeping repository metadata, CI/release workflows, `tools/dev_agent`, `SECURITY.md`, `.gitignore`, `docker-compose.yml`, and OmniMind read-only safeguards intact:
+  - **Multi-question Backend IDE memory & switcher**: Remember up to 10 distinct questions even on the same SPA URL (`assistantBackendSolutionsByKey`, `assistantRememberedBackendQuestions`, `assistantLastGeneratedCode`), switch between saved/solved solutions with `Q1`/`Q2`/`Q3` labels, show explicit folder/file guides with `Copy command: create folders & write all files`, and preserve read-only `.ace_editor` markdown codeblocks (`extension/src/content.ts`, `extension/src/coding-automation.ts`).
+  - **Smart per-file Paste routing**: Route QA Control per-file **Paste** buttons (`pasteWholeCodeIntoEditor`) through the multi-frame/Sandpack/CCBP IDE `pasteEditorCode` handler first with `codingEditor` and clipboard fallback (`extension/src/content.ts`).
+  - **Inline comments & backend generation hardening**: Require concise inline comments (without `TODO`/`FIXME`/`TBD` placeholders) and visible/hidden test-case verification in single-file and multi-file prompts; start multi-file Backend Development (`backend_project=True`) Groq calls at `max(8192, GROQ_COMPLETION_TOKEN_LIMIT)` with `low` reasoning effort; check `bcrypt`/`sqlite`, Mongoose `11000`/`CastError`, and password-hash safety (`server/main.py`).
+  - **Ask screen memory & study tools**: Add `/ask` endpoint with multi-turn memory, optional screen-share context (`Remember screen` / compressed screenshot caching), response caching, and bounded provider budgets (`server/study_tools.py`, `extension/src/content.ts`).
+  - **Optional Gemini backup & Kev router**: Add optional Google Gemini backup (`server/gemini_client.py`) and optional local Kev-0.8B MCQ router (`server/kev_client.py`) with 3rd-model tie-breaking, Groq `401`/`402`/`400 json_validate_failed`/`400 output_parse_failed` resilience, and per-request attempt/token accounting.
+  - **Topin Tech, Sidus/Aurora & C++ DSA support**: Add C++ ADS Modules 1–10 syllabus guidance (`CPP_DSA_SYLLABUS_GUIDANCE`), Topin IDE/coding detection, and Sidus/Aurora Reflective Essay/Journal handling (`server/journal.py`, `extension/src/coding-automation.ts`, `extension/src/automation-policy.ts`).
+  - **CCBP MathJax/matrix/NumPy solvers & private scan history**: Add local exact matrix/NumPy index solvers, KaTeX/Unicode normalization, timed Skip unlock recovery, private `history.html` scan/automation log page (`extension/history.html`, `extension/history.css`, `extension/src/history.ts`), and Windows-safe `scripts/test_extension.cjs` test runner.
+  - **Security & hosted guard**: Require `SERVER_API_TOKEN` before enabling extra `SERVER_ALLOWED_HOSTS` (`server/local_security.py`) and read page `questionImage` assets inside the content script instead of the privileged background worker (`extension/src/question-visuals.ts`).
+- Add regression coverage across `extension/*.test.cts`, `server/test_*.py`, and `scripts/test_*.cjs`.
+
 # 3.0.24
 
 - Harden Node.js single-file (`Express`/`SQLite`/`Transform` streams) and cross-file CommonJS validation (`server/main.py`):

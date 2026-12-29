@@ -399,3 +399,23 @@ test('assessment-list shortcut opens the ongoing pencil once and ignores missed/
     globals.BrowserAssistantJournal.stop();
     assert.equal(stored.has('assistantPendingJournal'),false);
 });
+test('sidus and aurora subdomains launch journal automation and match Submit Reflection',async()=>{
+    const {window}=parseHTML('<html><body><h1>Reflective Journal 3</h1><div>Subject: Linear Algebra Essentials Description: Reflective Journal 3</div><div>Time <span>25:00</span></div>'+keys.map(k=>`<section><h3>${k}</h3><textarea></textarea></section>`).join('')+'<button id="submit">Submit Reflection</button></body></html>');
+    const {document}=window;
+    window.Element.prototype.getClientRects=()=>[{}];
+    let clicks=0;
+    document.querySelector('#submit').addEventListener('click',()=>{
+        clicks++;
+        const done=document.createElement('p'); done.textContent='Reflection submitted successfully';document.body.appendChild(done);
+    });
+    const globals={document,location:{origin:'https://portal.sidus.net',pathname:'/modules/reflective-journal/sub'},HTMLTextAreaElement:window.HTMLTextAreaElement,Event:window.Event,URL,
+        sessionStorage:{getItem:()=>null,setItem(){}},setInterval:()=>1,clearInterval:()=>{},setTimeout:fn=>setTimeout(fn,0),
+        chrome:{runtime:{sendMessage:async()=>({ok:true,data:{sections:sections(80)}})}}};
+    globals.window=globals;
+    vm.runInNewContext(fs.readFileSync(`${__dirname}/journal-automation.js`,'utf8'),globals);
+    assert.ok(globals.BrowserAssistantJournal.matches());
+    document.querySelector('#assistant-journal button').click();
+    for (let wait=0;wait<100 && globals.BrowserAssistantJournalBusy;wait++) await new Promise(resolve=>setTimeout(resolve,5));
+    assert.equal(clicks,1);
+    assert.equal(globals.BrowserAssistantJournal.getState().state,'COMPLETED');
+});

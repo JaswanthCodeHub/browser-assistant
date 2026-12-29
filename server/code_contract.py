@@ -74,6 +74,7 @@ def returned_list_samples(starter, language, samples):
 
 def sample_output_matches(predicted, expected, *, returned_lists=False):
     predicted = predicted.replace('\r\n', '\n').removesuffix('\n')
+    expected = expected.replace('\r\n', '\n')
     if returned_lists:
         actual, wanted = numeric_list_sample(predicted), numeric_list_sample(expected)
         return actual is not None and wanted is not None and actual == wanted

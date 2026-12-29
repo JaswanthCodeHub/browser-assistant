@@ -145,6 +145,47 @@ class JournalTests(unittest.TestCase):
         self.assertNotIn('Kadane',calls[0]['module_syllabus'])
         self.assertEqual(len(calls[0]['complete_syllabus']),10)
 
+    def test_journal_cloud_recovers_from_groq_400_json_validate_failed_and_uses_low_effort(self):
+        import main
+        from types import SimpleNamespace
+
+        calls = []
+        class BadJsonError(Exception):
+            status_code = 400
+            body = {'error': {'code': 'json_validate_failed', 'message': 'max completion tokens reached before generating a valid document'}}
+
+        def create(**kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                raise BadJsonError('Error code: 400 - json_validate_failed')
+            return SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop', message=SimpleNamespace(content=json.dumps(sample())))])
+
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        with patch.object(main, '_groq_clients', [client]), patch.object(main, '_groq_key_cooldowns', {}), \
+                patch.object(main, 'TEXT_MODELS', ['openai/gpt-oss-120b']), patch.object(main, '_groq_disabled_until', 0):
+            raw = asyncio.run(main.try_journal_cloud([{'role': 'system', 'content': 'json'}, {'role': 'user', 'content': 'go'}]))
+        self.assertEqual(validate_sections(json.loads(raw))[1], 400)
+        self.assertEqual(calls[0]['reasoning_effort'], 'low')
+        self.assertGreaterEqual(calls[0]['max_completion_tokens'], 8192)
+        self.assertEqual(calls[1]['max_completion_tokens'], main.GROQ_RETRY_TOKEN_LIMIT)
+
+    def test_final_attempt_normalizes_minor_section_word_drift_without_502(self):
+        near = sample(78)
+        calls = 0
+
+        async def cloud(_messages, **_kwargs):
+            nonlocal calls
+            calls += 1
+            return json.dumps(near)
+
+        app = FastAPI()
+        register_journal(app, cloud, None)
+        endpoint = next(r.endpoint for r in app.routes if r.path == '/journal')
+        res = asyncio.run(endpoint(JournalRequest(subject='Backend Development Fundamentals', number=1)))
+        self.assertEqual(calls, 4)
+        self.assertEqual(res['word_count'], 400)
+        self.assertEqual(set(res['section_word_counts'].values()), {80})
+
 
 if __name__ == '__main__':
     unittest.main()

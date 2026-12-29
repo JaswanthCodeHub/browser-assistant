@@ -10,12 +10,11 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from fastapi import HTTPException
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
 
 import main
-from local_security import redact, install_local_guards
+from local_security import redact
 from vision_images import compress_image_base64
 
 
@@ -47,7 +46,7 @@ class VisionBatchTests(unittest.IsolatedAsyncioTestCase):
              patch.object(main,'try_independent_code_review',AsyncMock(return_value='{"verdict":"pass","issues":[]}')):
             result=await main.solve_vision(main.VisionContent(image=image(0),images=[image(n) for n in range(1,5)],
                     url='https://example.test',practice_type='code'))
-        self.assertEqual(result['language'],'python');self.assertEqual(counts,[3,2,0])
+        self.assertEqual(result['language'],'python');self.assertEqual(counts,[3,2,1])
 
     async def test_overall_deadline_returns_504_without_a_partial_result(self):
         with patch.object(main,'_solve_vision',AsyncMock(side_effect=asyncio.TimeoutError)):
@@ -93,7 +92,7 @@ class VisionBatchTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(count=count):
                 result,calls = await self.solve(count)
                 self.assertEqual(json.loads(result['results'])[0]['answer'],'Option C: 13')
-                self.assertEqual([len(images) for images,_ in calls], [3,2,0,0] if count == 5 else [count,count])
+                self.assertEqual([len(images) for images,_ in calls], [3,2,1,1] if count == 5 else [count,count])
                 sent = [block['image_url']['url'] for images,_ in calls for block in images]
                 self.assertEqual(len(set(sent)),count)
                 self.assertTrue(all('ORIGINAL QUESTION AND OPTIONS' in text for _,text in calls))
@@ -102,7 +101,7 @@ class VisionBatchTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_only_failed_batch_is_retried_and_successful_batch_is_not_repeated(self):
         _,calls = await self.solve(5,'transient')
-        self.assertEqual([len(images) for images,_ in calls],[3,2,2,0,0])
+        self.assertEqual([len(images) for images,_ in calls],[3,2,2,1,1])
 
     async def test_partial_batch_failure_never_returns_an_answer(self):
         with self.assertRaises(HTTPException) as error:
@@ -140,6 +139,11 @@ class VisionBatchTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        cooldowns = patch.object(main, '_groq_key_cooldowns', {})
+        cooldowns.start()
+        self.addCleanup(cooldowns.stop)
+
     async def test_rate_limit_token_count_is_not_a_global_permission_failure(self):
         import httpx
         from groq import RateLimitError
@@ -194,8 +198,10 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
             return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(side_effect=RuntimeError('HTTP 429 rate_limit')))))
         clients=[client(),client()]
         with patch.object(main,'_groq_clients',clients),patch.object(main,'_groq_key_index',0),patch.object(main,'_groq_disabled_until',0):
-            with self.assertRaisesRegex(RuntimeError,'429'):
+            with self.assertRaises(HTTPException) as caught:
                 await main.try_groq([],model='test')
+        self.assertEqual(caught.exception.status_code, 429)
+        self.assertGreaterEqual(int(caught.exception.headers['Retry-After']), 1)
         self.assertEqual(sum(c.chat.completions.create.call_count for c in clients),2)
 
     async def test_auth_failure_tries_the_backup_key(self):
@@ -264,24 +270,6 @@ class LocalApiTests(unittest.TestCase):
         self.assertEqual(self.client.get('/history',headers={'Origin':'https://evil.example'}).status_code,403)
         self.assertEqual(self.client.get('/history',headers={'Host':'evil.example'}).status_code,400)
         self.assertEqual(self.client.get('/history',headers={'Origin':'null'}).status_code,403)
-
-    def test_hosted_api_requires_the_configured_bearer_token(self):
-        with patch.dict('os.environ', {'SERVER_API_TOKEN': 'test-hosted-token',
-                                      'RENDER_EXTERNAL_HOSTNAME': 'browser-assistant.onrender.com'}, clear=False):
-            hosted = FastAPI()
-            install_local_guards(hosted)
-
-            @hosted.get('/health')
-            def hosted_health():
-                return {'status': 'ok'}
-
-            with TestClient(hosted, base_url='https://browser-assistant.onrender.com') as client:
-                self.assertEqual(client.get('/health').status_code, 401)
-                self.assertEqual(client.get('/health', headers={'Authorization': 'Bearer wrong'}).status_code, 401)
-                self.assertEqual(client.get('/health', headers={'Authorization': 'Bearer test-hosted-token'}).status_code, 200)
-                self.assertEqual(client.get('/health', headers={
-                    'Origin': 'https://evil.example', 'Authorization': 'Bearer test-hosted-token'
-                }).status_code, 403)
 
     def test_unreadable_journal_syllabus_does_not_disable_other_routes(self):
         missing = self.path.with_name('missing-syllabus.json')

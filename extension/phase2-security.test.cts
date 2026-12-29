@@ -12,7 +12,7 @@ function backgroundHarness(storageValues = {}) {
         runtime: {
             id: 'ours',
             getURL: path => `chrome-extension://ours/${path}`,
-            getManifest: () => ({version: '3.0.7'}),
+            getManifest: () => ({version: '3.0.2'}),
             onInstalled: {addListener() {}},
             onMessage: {addListener(fn) { listener = fn; }},
         },
@@ -58,9 +58,12 @@ function backgroundHarness(storageValues = {}) {
     return {send, fetches};
 }
 
-test('questionImage blocks private, link-local, metadata, and external loopback targets with redirect=error', async () => {
+test('questionImage no longer performs any privileged background fetch — all requests defer to page context', async () => {
     const h = backgroundHarness();
-    const blockedUrls = [
+    // Every questionImage request, whether private, public, or loopback, must
+    // defer to the page-context fetch in question-visuals.ts. The background
+    // worker must never issue a network fetch for a page-controlled image URL.
+    const allUrls = [
         'http://169.254.169.254/latest/meta-data/iam.png',
         'http://10.0.0.1/internal.png',
         'http://172.16.0.5/internal.png',
@@ -77,25 +80,31 @@ test('questionImage blocks private, link-local, metadata, and external loopback 
         'http://[::ffff:127.0.0.1]/secret.png',
         'http://[::ffff:169.254.169.254]/secret.png',
         'http://2130706433/secret.png',
+        'https://cdn.example.com/chart.png',
+        'https://images.example.org/question.png',
+        'http://127.0.0.1:8000/chart.png',
     ];
-    for (const url of blockedUrls) {
+    for (const url of allUrls) {
         const res = await h.send({action: 'questionImage', url});
-        assert.match(res.error, /not authorized/i, `Expected SSRF block for ${url}`);
+        assert.match(res.error, /page context|no privileged background fetch/i, `Expected page-context deferral for ${url}`);
     }
-    assert.equal(h.fetches.length, 0);
+    assert.equal(h.fetches.length, 0, 'No privileged background fetch for any questionImage request');
+});
 
-    // Public HTTPS image works with redirect: 'error'
-    const pub = await h.send({action: 'questionImage', url: 'https://cdn.example.com/chart.png'});
-    assert.match(pub.dataUrl, /^data:image\/png;base64,/);
-    assert.equal(h.fetches[0].options.redirect, 'error');
-
-    // Local practice fixture on loopback can still load its own loopback image
-    const localSender = {id: 'ours', url: 'http://127.0.0.1:8000/practice', tab: {id: 2, windowId: 1, url: 'http://127.0.0.1:8000/practice'}};
-    const localImg = await h.send({action: 'questionImage', url: 'http://127.0.0.1:8000/chart.png'}, localSender);
-    assert.match(localImg.dataUrl, /^data:image\/png;base64,/);
-    // Even a loopback page cannot probe cloud metadata or RFC1918 addresses
-    const localMetadata = await h.send({action: 'questionImage', url: 'http://169.254.169.254/secret.png'}, localSender);
-    assert.match(localMetadata.error, /not authorized/i);
+test('questionImage no longer triggers a privileged background fetch for page-controlled DNS names', async () => {
+    const h = backgroundHarness();
+    // Public-looking DNS names must NOT be fetched by the privileged background worker.
+    // DNS rebinding could resolve these to private/metadata addresses at fetch time.
+    const publicDnsUrls = [
+        'https://cdn.example.com/chart.png',
+        'https://images.example.org/question.png',
+        'https://a1.b2.c3.d4.e5/matrix.png',
+    ];
+    for (const url of publicDnsUrls) {
+        const res = await h.send({action: 'questionImage', url});
+        assert.match(res.error, /page context|no privileged background fetch/i, `Expected page-context handling for ${url}`);
+    }
+    assert.equal(h.fetches.length, 0, 'No privileged background fetch for page-controlled DNS names');
 });
 
 test('Agentic background messages stay disabled by default and verify sender identity', async () => {
@@ -154,35 +163,37 @@ test('cleanBodyText strips hidden, aria-hidden, inert, and inline-hidden injecti
 
 test('trusted gesture guard blocks synthetic page clicks while permitting detached panel dispatch', () => {
     const content = fs.readFileSync(`${__dirname}/content.js`, 'utf8');
+    let insideDispatch = false, nestedDispatch = false;
     const button = {
         clicked: 0,
         closest: () => null,
         matches: sel => sel === 'button,summary',
-        click() { this.clicked++; },
+        dispatchEvent(event) {
+            insideDispatch = ctx.isTrustedPanelGesture(event);
+            nestedDispatch = ctx.isTrustedPanelGesture({isTrusted: false, target: this});
+            this.clicked++;
+        },
     };
     const ctx = vm.createContext({
         root: {querySelectorAll: () => [button]},
         panelControlSelector: 'button,select,textarea,summary',
         panelControls: new WeakMap([[button, 'doc:1']]),
+        MouseEvent: class {constructor() {this.isTrusted = false;this.target = button;}},
         visionScan() {},
         toggleDirectAutomation() {},
         window: {},
     });
-    const start = content.indexOf('    let trustedPanelDispatchDepth = 0;');
+    const start = content.indexOf('    const trustedPanelEvents = new WeakSet();');
     vm.runInContext(content.slice(start, content.indexOf('    async function syncDetachedPanel(', start)), ctx);
 
     assert.equal(ctx.isTrustedPanelGesture({isTrusted: false}), false);
     assert.equal(ctx.isTrustedPanelGesture({isTrusted: true}), true);
     assert.equal(ctx.isTrustedPanelGesture(undefined), true);
 
-    let insideDispatch = false;
-    button.click = () => {
-        insideDispatch = ctx.isTrustedPanelGesture({isTrusted: false});
-        button.clicked++;
-    };
     const res = ctx.panelAction({action: 'assistantPanelAction', operation: 'click', panelControl: 'doc:1'});
     assert.equal(res.ok, true);
     assert.equal(insideDispatch, true);
+    assert.equal(nestedDispatch, false);
     assert.equal(button.clicked, 1);
     assert.equal(ctx.isTrustedPanelGesture({isTrusted: false}), false);
 });
@@ -207,16 +218,24 @@ test('saveScanHistory strips query parameters and fragments from stored URLs', a
 
 test('SSRF guards block expanded IPv6, zone IDs, NAT64, and metadata backend URLs', async () => {
     const h = backgroundHarness();
-    for (const url of [
+    // questionImage no longer performs any privileged background fetch, so all
+    // page-controlled URLs (including expanded IPv6, zone IDs, NAT64, metadata)
+    // are deferred to page context with no background network call.
+    const allUrls = [
         'http://[0:0:0:0:0:0:0:1]/secret.png',
         'http://[0:0:0:0:0:0:0:0]/secret.png',
         'http://[::0]/secret.png',
         'http://[fe80::1%eth0]/secret.png',
         'http://[64:ff9b::10.0.0.1]/secret.png',
-    ]) {
+        'https://metadata.google.internal/secret.png',
+    ];
+    for (const url of allUrls) {
         const res = await h.send({action: 'questionImage', url});
-        assert.match(res.error, /not authorized/i, `Expected SSRF block for ${url}`);
+        assert.match(res.error, /page context|no privileged background fetch/i, `Expected page-context deferral for ${url}`);
     }
+    assert.equal(h.fetches.length, 0, 'No privileged background fetch for expanded IPv6/zone/NAT64/metadata URLs');
+
+    // Backend URL validation still blocks metadata hostnames via apiRequest
     const metaBackend = backgroundHarness({assistantBackendUrl: 'https://169.254.169.254'});
     const metaRes = await metaBackend.send({action: 'apiRequest', path: '/health', method: 'GET'});
     assert.match(metaRes.error, /HTTPS backend URL/i);

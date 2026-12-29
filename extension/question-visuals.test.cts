@@ -12,10 +12,17 @@ function setup() {
       </section></body></html>`);
     window.HTMLElement.prototype.getClientRects=()=>[{}];
     window.setTimeout=setTimeout;window.clearTimeout=clearTimeout;
-    const ctx=vm.createContext({document,window,URL,location:{href:'https://learning.ccbp.in/primitive-coding-review/practice/a/b'}});
+    let fetchCalls=[];
+    const fetchResponse={
+        ok:true,status:200,
+        headers:{get:name=>name.toLowerCase()==='content-type'?'image/png':'4'},
+        body:{getReader:function(){let done=false;return {read:function(){if(done)return {done:true,value:undefined};done=true;return {done:false,value:new Uint8Array([137,80,78,71])};},cancel:function(){}};}},
+    };
+    window.fetch=async(url,options)=>{fetchCalls.push({url,options});return fetchResponse;};
+    const ctx=vm.createContext({document,window,URL,fetch:window.fetch,AbortSignal,btoa,location:{href:'https://learning.ccbp.in/primitive-coding-review/practice/a/b'}});
     for(const file of ['automation-policy.js','question-visuals.js'])vm.runInContext(fs.readFileSync(`${__dirname}/${file}`,'utf8'),ctx);
     const question=window.BrowserAssistantAutomationPolicy.getAdapter('semantic-mcq').getQuestion(document);
-    return {document,window,ctx,question,visuals:window.BrowserAssistantQuestionVisuals};
+    return {document,window,ctx,question,visuals:window.BrowserAssistantQuestionVisuals,getFetchCalls:()=>fetchCalls,fetchResponse};
 }
 function fakeImageDecoder(fixture) {
     fixture.ctx.Image=class {naturalWidth=600;naturalHeight=600;set src(value){if(value)queueMicrotask(()=>this.onload());}};
@@ -32,11 +39,13 @@ test('review MCQ reads the chart from the question, excludes header logos and tr
 });
 test('complete illustration is captured without viewport screenshots or page scrolling',async()=>{
     const f=setup();fakeImageDecoder(f);
-    const requests=[];
-    const result=await f.visuals.capture(f.question,async request=>{requests.push(request);return {dataUrl:'data:image/png;base64,source'};});
+    const result=await f.visuals.capture(f.question);
     assert.equal(result.images[0],'data:image/jpeg;base64,complete-chart');
-    assert.equal(requests.length,1);assert.equal(requests[0].action,'questionImage');
-    assert.equal(requests[0].url,'https://charts.example/budget.png');
+    const calls=f.getFetchCalls();
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].url,'https://charts.example/budget.png');
+    assert.equal(calls[0].options.redirect,'error');
+    assert.equal(calls[0].options.credentials,'omit');
 });
 for(const count of [1,3,5])test(`illustration capture preserves all ${count} user-facing images and their order`,async()=>{
     const f=setup();fakeImageDecoder(f);
@@ -44,14 +53,19 @@ for(const count of [1,3,5])test(`illustration capture preserves all ${count} use
         const img=f.document.createElement('img');img.setAttribute('src',`https://charts.example/image-${i}.png`);
         f.question.visualRegion.appendChild(img);
     }
-    const urls=[];
-    const result=await f.visuals.capture(f.question,async request=>{urls.push(request.url);return {dataUrl:'data:image/png;base64,source'};});
-    assert.equal(result.images.length,count);assert.equal(urls.length,count);
-    assert.equal(urls[0],'https://charts.example/budget.png');assert.equal(new Set(urls).size,count);
+    const result=await f.visuals.capture(f.question);
+    assert.equal(result.images.length,count);
+    const calls=f.getFetchCalls();
+    assert.equal(calls.length,count);
+    assert.equal(calls[0].url,'https://charts.example/budget.png');
+    assert.equal(new Set(calls.map(c=>c.url)).size,count);
 });
 test('unreadable charts fail instead of returning an empty image list for a text-only guess',async()=>{
     const f=setup();
-    await assert.rejects(f.visuals.capture(f.question,async()=>({error:'Image access failed'})),/Image access failed/);
+    const originalFetch=f.window.fetch;
+    f.window.fetch=async()=>{throw new Error('Image access failed');};
+    await assert.rejects(f.visuals.capture(f.question),/Image access failed/);
+    f.window.fetch=originalFetch;
 });
 test('old servers that silently ignore question context cannot supply chart answers',async()=>{
     const f=setup();
@@ -62,17 +76,22 @@ test('old servers that silently ignore question context cannot supply chart answ
 });
 test('a chart replaced while downloading is rejected',async()=>{
     const f=setup();fakeImageDecoder(f);
-    await assert.rejects(f.visuals.capture(f.question,async()=>{
-        f.document.querySelector('#chart').setAttribute('src','https://charts.example/changed.png');
-        return {dataUrl:'data:image/png;base64,source'};
-    }),/changed while loading/);
+    let resolveFetch;
+    const originalFetch=f.window.fetch;
+    f.window.fetch=async()=>new Promise(resolve=>{resolveFetch=resolve;});
+    const capturePromise=f.visuals.capture(f.question);
+    // Chart changes while the image fetch is pending
+    f.document.querySelector('#chart').setAttribute('src','https://charts.example/changed.png');
+    resolveFetch(f.fetchResponse);
+    await assert.rejects(capturePromise,/changed while loading/);
+    f.window.fetch=originalFetch;
 });
 test('illustrations in options are included; excessive images are never silently dropped',async()=>{
     const f=setup();
     f.question.options[0].node.appendChild(f.document.createElement('img')).setAttribute('src','https://charts.example/option.png');
     assert.equal(f.visuals.nodes(f.question).length,2);
     for(let i=0;i<4;i++)f.question.visualRegion.appendChild(f.document.createElement('img')).setAttribute('src',`https://charts.example/${i}.png`);
-    await assert.rejects(f.visuals.capture(f.question,async()=>{}),/more than five/);
+    await assert.rejects(f.visuals.capture(f.question),/more than five/);
 });
 test('recognized answer buttons contribute images while unrelated buttons are ignored',()=>{
     const f=setup();

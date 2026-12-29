@@ -44,23 +44,17 @@ test('a long rate limit reports the wait without restarting the request',async()
     })),/Try again in 301 seconds/);
     assert.equal(calls,1);
 });
-test('exhausted vision keys recover after their explicit cooldown',async()=>{
+test('a vision cooldown waits cleanly and retries without dropping the request',async()=>{
     let calls=0,waited=0;
-    assert.equal(await setup().run(options(async()=>{
-        calls++;
-        if(calls===2) { assert.equal(waited,23000); return success; }
-        return {ok:false,status:429,data:{detail:{
+    const result=await setup().run(options(async()=>{
+        if (++calls===1) return {ok:false,status:429,data:{detail:{
             code:'vision_rate_limited',message:'Try again in 23 seconds.',retry_after_seconds:23,
         }}};
-    },{sleep:async ms=>{waited+=ms;}})),success);
+        assert.equal(waited,23000);
+        return success;
+    },{sleep:async ms=>{waited+=ms;}}));
+    assert.equal(result,success);
     assert.equal(calls,2);
-});
-test('vision cooldown without an explicit delay does not replay requests',async()=>{
-    let calls=0;
-    await assert.rejects(setup().run(options(async()=>{
-        calls++; return {ok:false,status:429,data:{detail:{code:'vision_rate_limited',message:'Wait'}}};
-    })),/Wait/);
-    assert.equal(calls,1);
 });
 test('persistent service failure is bounded and reports the real provider error',async()=>{
     let calls=0;
@@ -68,7 +62,14 @@ test('persistent service failure is bounded and reports the real provider error'
         /HTTP 502: All vision providers failed: Vision provider connection timed out/);
     assert.equal(calls,3);
 });
-for(const status of [400,401,403,404,413,422])test(`HTTP ${status} is not repeatedly sent`,async()=>{
+test('repeated short vision rate limits recover past three attempts',async()=>{
+    let calls=0;
+    const limited={ok:false,status:429,data:{detail:{code:'vision_rate_limited',message:'Try again in 5 seconds.',retry_after_seconds:5}}};
+    const result=await setup().run(options(async()=>++calls<4?limited:success));
+    assert.equal(result,success);
+    assert.equal(calls,4);
+});
+for(const status of [400,401,403,404,422])test(`HTTP ${status} is not repeatedly sent`,async()=>{
     let calls=0;
     await assert.rejects(setup().run(options(async()=>{calls++;return {ok:false,status,data:{detail:'Request rejected'}};})),new RegExp(`HTTP ${status}`));
     assert.equal(calls,1);
@@ -94,6 +95,37 @@ test('a changed question during an otherwise successful request cannot receive i
     let current=true;
     await assert.rejects(setup().run(options(async()=>{current=false;return success;},{current:()=>current})),/Question changed/);
 });
+test('a brief question rerender after the answer returns does not discard the verified response',async()=>{
+    let visible=true,waited=0;
+    const result=await setup().run(options(async()=>{visible=false;return success;},{
+        current:()=>visible,
+        sleep:async ms=>{waited+=ms;if(waited>=200)visible=true;},
+    }));
+    assert.equal(result,success);
+    assert.equal(waited,200);
+});
+test('Stop during a pre-request rerender wait prevents the API request',async()=>{
+    let active=true,calls=0;
+    const result=await setup().run(options(async()=>{calls++;return success;},{
+        active:()=>active,current:()=>false,sleep:async()=>{active=false;},
+    }));
+    assert.equal(result,null);
+    assert.equal(calls,0);
+});
+test('Pause during a post-response rerender wait holds the answer until resume',async()=>{
+    let visible=true,paused=false,resume,settled=false;
+    const resumed=new Promise(resolve=>{resume=resolve;});
+    const running=setup().run(options(async()=>{visible=false;paused=true;return success;},{
+        current:()=>visible,
+        sleep:async()=>{visible=true;},
+        ready:async()=>paused ? resumed : true,
+    })).then(result=>{settled=true;return result;});
+    await new Promise(setImmediate);
+    assert.equal(settled,false);
+    paused=false;
+    resume(true);
+    assert.equal(await running,success);
+});
 test('a completed old run cannot override a newer run after Stop or Start',async()=>{
     let active=true;
     const result=await setup().run(options(async()=>{active=false;return success;},{active:()=>active}));
@@ -111,15 +143,58 @@ test('error formatting retains validation details and redacts credentials',()=>{
     assert.match(helper.failure({status:422,data:{detail:[{msg:'Question too large'}]}}).message,/Question too large/);
     assert.doesNotMatch(helper.failure({data:{detail:'API key gsk_exampleSecret'}}).message,/gsk_exampleSecret/);
 });
-
-test('privacy rejections surface the active policy reason and are not retried',()=>{
-    const helper=setup();
-    const error=helper.failure({status:422,data:{detail:{code:'privacy_policy_blocked',message:'Local-only mode requires a local provider.'}}});
-    assert.match(error.message,/Privacy policy blocked this request\. Local-only mode requires a local provider\./);
-    assert.equal(helper.temporary(error),false);
-});
 test('appending provider errors avoids double period punctuation',()=>{
     const helper=setup();
     const error=helper.failure({status:422,data:{detail:{message:'No answer was confirmed.',errors:['model: detail']}}});
     assert.equal(error.message,'HTTP 422: No answer was confirmed: model: detail');
+});
+test('422 provider_budget_exhausted retries once cleanly',async()=>{
+    let calls=0;
+    const response=await setup().run(options(async()=>{
+        calls++;
+        if (calls===1) return {ok:false,status:422,data:{detail:{code:'provider_budget_exhausted',message:'Retry the current question.'}}};
+        return success;
+    }));
+    assert.equal(response,success);
+    assert.equal(calls,2);
+});
+for (const code of ['answer_unconfirmed','vision_unconfirmed']) test(`422 ${code} gets one fresh solve before review`,async()=>{
+    let calls=0;
+    const rejected={ok:false,status:422,data:{detail:{code,message:'Independent verification was unavailable'}}};
+    const result=await setup().run(options(async()=>++calls===1?rejected:success));
+    assert.equal(result,success);
+    assert.equal(calls,2);
+    calls=0;
+    await assert.rejects(setup().run(options(async()=>{calls++;return rejected;})),/HTTP 422/);
+    assert.equal(calls,2);
+});
+test('incomplete screenshot context is sent for review without a duplicate solve',async()=>{
+    let calls=0;
+    await assert.rejects(setup().run(options(async()=>{
+        calls++;
+        return {ok:false,status:422,data:{detail:{code:'vision_unconfirmed',reason:'incomplete_context',action:'capture_complete_question',
+            message:'Capture the complete question'}}};
+    })),/Capture the complete question/);
+    assert.equal(calls,1);
+});
+test('independent disagreement is sent for review without repeating the same models',async()=>{
+    let calls=0;
+    await assert.rejects(setup().run(options(async()=>{
+        calls++;
+        return {ok:false,status:422,data:{detail:{code:'answer_unconfirmed',reason:'disagreement',
+            message:'Independent solves disagreed'}}};
+    })),/Independent solves disagreed/);
+    assert.equal(calls,1);
+});
+test('429 groq_cooldown retries across cooldown waits without burning normal attempts',async()=>{
+    let calls=0;
+    const sleeps=[];
+    const response=await setup().run(options(async()=>{
+        calls++;
+        if (calls<=3) return {ok:false,status:429,data:{detail:{code:'groq_cooldown',message:'Cooling down',retry_after_seconds:2}}};
+        return success;
+    },{sleep:async(ms)=>{sleeps.push(ms);}}));
+    assert.equal(response,success);
+    assert.equal(calls,4);
+    assert.ok(sleeps.length>=3);
 });

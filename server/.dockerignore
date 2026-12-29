@@ -23,3 +23,6 @@
 !omnimind_windows_bridge.mjs
 !omnimind_atomic_move.py
 !coding_context.py
+!study_tools.py
+!gemini_client.py
+!kev_client.py

@@ -68,24 +68,21 @@ class ChartVisionTests(unittest.IsolatedAsyncioTestCase):
                 for call in create.call_args_list[1:]:
                     self.assertEqual(call.kwargs['messages'][1]['content'], primary_evidence)
 
-    async def test_auto_vision_displays_a_readable_assignment_overview(self):
+    async def test_auto_vision_rejects_page_summaries_even_with_legacy_flag(self):
         overview = {'type': 'overview', 'title': 'Model Parallelism Challenge',
                     'summary': 'Choose the parallelism degrees and build a notebook.'}
-        create = Mock(side_effect=[
-            provider_response([{**overview, 'summary': ''}]),
-            provider_response([overview]),
-        ])
+        create = Mock(return_value=provider_response([overview]))
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
         with patch.object(main, '_groq_clients', [client]), \
              patch.object(main, 'VISION_MODELS', ['test-vision']), \
              patch.object(main, 'compress_image_base64', return_value='assignment'):
-            result = await main.solve_vision(main.VisionContent(
-                image='assignment', url='https://example.test', verify_answer=True, allow_overview=True))
-        self.assertEqual(json.loads(result['results']), [overview])
-        self.assertFalse(result['answer_verified'])
-        self.assertTrue(main.has_usable_results(result['results']))
-        self.assertEqual(create.call_count, 2)
-        self.assertIn('"type":"overview"', create.call_args_list[0].kwargs['messages'][0]['content'])
+            with self.assertRaises(HTTPException) as error:
+                await main.solve_vision(main.VisionContent(
+                    image='assignment', url='https://example.test', verify_answer=True, allow_overview=True))
+        self.assertEqual(error.exception.status_code, 502)
+        self.assertGreater(create.call_count, 0)
+        self.assertNotIn('"type":"overview"', create.call_args_list[0].kwargs['messages'][0]['content'])
+        self.assertNotIn('"type": "overview"', create.call_args_list[0].kwargs['messages'][0]['content'])
 
     async def test_overview_permission_does_not_override_a_question_scan(self):
         create = Mock(return_value=provider_response([]))
@@ -184,6 +181,7 @@ class ChartVisionTests(unittest.IsolatedAsyncioTestCase):
         ])
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
         with patch.object(main, '_groq_clients', [client]), \
+             patch.object(main.gemini_client, 'is_configured', return_value=False), \
              patch.object(main, 'VISION_MODELS', ['test-vision']), \
              patch.object(main, 'compress_image_base64', return_value='chart'), \
              patch.object(main.asyncio, 'sleep', new_callable=AsyncMock) as sleep:
@@ -254,7 +252,7 @@ class ChartVisionTests(unittest.IsolatedAsyncioTestCase):
             result = await main.solve_vision(main.VisionContent(
                 image='data:image/jpeg;base64,chart', images=['data:image/jpeg;base64,legend'],
                 text=question, url='https://learning.ccbp.in/primitive-coding-review/practice/a/b', practice_type='mcq'))
-        self.assertEqual(json.loads(result['results'])[0]['answer'], 'B. Rs. 2,800')
+        self.assertEqual(json.loads(result['results'])[0]['answer'], 'Option B: Rs. 2,800')
         self.assertEqual(create.call_count, 2)
         self.assertIn('[cross-checked]', result['provider'])
         messages = create.call_args_list[0].kwargs['messages']

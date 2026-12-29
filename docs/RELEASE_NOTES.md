@@ -1,3 +1,14 @@
+# Browser Assistant 3.1.0
+
+- Synced extension and backend features from `bharathwajverse/browser-assistant` (`v3.1.9`, commit `c0da416`) while keeping `JaswanthCodeHub/browser-assistant` metadata, CI/release workflows, `tools/dev_agent`, `SECURITY.md`, `.gitignore`, `docker-compose.yml`, and OmniMind read-only safeguards intact:
+  - **Multi-question Backend IDE memory & smart Paste**: Remember up to 10 distinct questions on the same SPA URL (`Q1`/`Q2`/`Q3` switcher, `SOLVED`/`SAVED` badges, per-question files/commands, and remove controls), preserve read-only `.ace_editor` blocks, auto-capture backend questions, and route per-file **Paste** through `pasteEditorCode` (multi-frame/Sandpack/CCBP IDE) with automatic fallbacks.
+  - **Prompt comments & backend generation hardening**: Require concise inline comments (no placeholder comments) and visible/hidden test-case verification, speed up multi-file Backend Development generation (`8192+` token budget, `low` reasoning effort), and harden `bcrypt`/`sqlite`/Mongoose `11000`/`CastError`/password-hash checks.
+  - **Ask screen memory & study tools**: Added `/ask` with multi-turn memory, `Remember screen` persistent screenshot caching, response caching, and bounded retry budgets (`server/study_tools.py`).
+  - **Optional Gemini backup & Kev router**: Added optional Google Gemini backup (`server/gemini_client.py`) and optional local Kev-0.8B routing (`server/kev_client.py`), plus improved Groq `401`/`402`/`400` error recovery and 3rd-model tie-breaking.
+  - **Topin Tech, Sidus/Aurora & C++ DSA**: Added `CPP_DSA_SYLLABUS_GUIDANCE`, Topin IDE/coding detection, and Sidus/Aurora Reflective Essay/Journal handling.
+  - **CCBP math/NumPy solvers & private history UI**: Added local exact matrix and NumPy index solvers, KaTeX/Unicode normalization, timed Skip unlock handling, and `extension/history.html` private history viewer.
+  - **Security & test infrastructure**: Kept `SERVER_ALLOWED_HOSTS` gated behind `SERVER_API_TOKEN`, kept `questionImage` fetches out of the background worker, added `scripts/test_extension.cjs`, and kept all existing `v3.0.x` agentic/OmniMind/security behavior intact.
+
 # Browser Assistant 3.0.24
 
 - Prevent additional Express, SQLite, Mongoose, and Node Stream runtime failures (`server/main.py`):

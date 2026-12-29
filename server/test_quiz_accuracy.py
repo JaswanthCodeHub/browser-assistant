@@ -19,6 +19,28 @@ def verdict(answer):
 
 
 class QuizAccuracyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_default_text_models_include_an_independent_tie_breaker(self):
+        self.assertGreaterEqual(len(main.TEXT_MODELS), 3)
+        self.assertEqual(len(main.TEXT_MODELS), len(set(main.TEXT_MODELS)))
+        self.assertIn('qwen/qwen3.8-27b', main.TEXT_MODELS)
+
+    async def test_strict_route_uses_third_model_when_verifier_disagrees(self):
+        async def provider(messages, model, **kwargs):
+            if model == 'solver':
+                return PRIMARY
+            if model == 'checker':
+                return verdict('Option B: All leaf nodes')
+            return verdict('Option A: Nodes visible from above')
+
+        client = AsyncMock(side_effect=provider)
+        with patch.object(main, 'try_groq', client), patch.object(main, 'TEXT_MODELS',
+                 ['solver', 'checker', 'tie-breaker']), patch.object(main, '_groq_disabled_until', 0):
+            result = await main.solve_questions(main.PageContent(text=QUESTION, url='https://example.test/quiz',
+                practice_type='mcq', verify_answer=True, require_answer_agreement=True))
+        self.assertTrue(result['answer_agreement'])
+        self.assertEqual([call.kwargs['model'] for call in client.await_args_list],
+                         ['solver', 'checker', 'tie-breaker'])
+
     async def test_strict_primary_disagreement_stops_before_same_checker_can_overrule(self):
         checker = AsyncMock(return_value=verdict('Option B: All leaf nodes'))
         with self.assertRaisesRegex(VisionUnconfirmedError, 'disagreed'):

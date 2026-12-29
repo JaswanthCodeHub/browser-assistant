@@ -73,7 +73,7 @@ test('answer rendering escapes untrusted markup and code copy preserves the exac
     await document.querySelector('#paste-btn-1').onclick();
     assert.equal(pasted.action,'pasteEditorCode');assert.equal(pasted.code,source);
 });
-test('Vision overviews render as readable instructions without an answer indicator',()=>{
+test('Vision overview responses render as a general question and answer',()=>{
     const {document}=parseHTML('<div id="results"></div>');
     const container=document.querySelector('#results');
     const ctx=vm.createContext({document});
@@ -83,8 +83,9 @@ test('Vision overviews render as readable instructions without an answer indicat
         type:'overview',title:'Model Parallelism Challenge',summary:'Choose the split.\nBuild a <notebook>.',
     }],'groq-vision');
     assert.equal(container.querySelector('.assistant-question-text').textContent,'Model Parallelism Challenge');
-    assert.equal(container.querySelector('.assistant-reasoning-text').textContent,'Choose the split.\nBuild a <notebook>.');
-    assert.equal(container.querySelector('notebook,.assistant-answer-text'),null);
+    assert.equal(container.querySelector('.assistant-answer-text').textContent,'Choose the split.\nBuild a <notebook>.');
+    assert.equal(container.querySelector('notebook'),null);
+    assert.equal(container.querySelector('.assistant-reasoning-text'),null);
 });
 test('Text Scan keeps long coding statements and excludes hidden executable data from its fallback',()=>{
     const {document,window}=parseHTML(`<html><head><title>Coding</title></head><body><main>CODING PRACTICE ${'x'.repeat(13000)} FINAL_INPUT_SENTINEL</main><script>PRIVATE_SCRIPT_SENTINEL</script><style>PRIVATE_STYLE_SENTINEL</style><div id="assistant-root">PRIVATE_ASSISTANT_SENTINEL</div></body></html>`);
@@ -116,6 +117,8 @@ test('Text Scan recovers on the same tab after the backend starts',async()=>{
     vm.runInContext(content.slice(api,content.indexOf('    async function saveScanHistory(',api)),ctx);
     const status=content.indexOf('    // ── Server health check');
     vm.runInContext(content.slice(status,content.indexOf('    // Check once on load',status)),ctx);
+    const general=content.indexOf('    function buildGeneralScanText(');
+    vm.runInContext(content.slice(general,content.indexOf('    // ── Panel open/close helpers',general)),ctx);
     const scan=content.indexOf('    async function scanPage(');
     vm.runInContext(content.slice(scan,content.indexOf('    // ── Helpers',scan)),ctx);
     await ctx.scanPage();
@@ -165,15 +168,18 @@ test('Stop cancels automation even when site session storage is unavailable',()=
     assert.equal(automation.state,'STOPPED');assert.equal(automation.batch,null);
 });
 for(const fails of [false,true])test(`bounded API keepalive is cleaned up after ${fails?'failure':'success'}`,async()=>{
-    let listener,pulse,finish,pings=0,cleared=0;
+    let listener,pulse,finish,pings=0,cleared=0,fetches=0;
     const ctx=vm.createContext({URL,console,importScripts(){},AbortSignal:{timeout:()=>({})},
         setInterval(fn,ms){assert.equal(ms,25000);pulse=fn;return 42;},clearInterval(id){assert.equal(id,42);cleared++;},
-        fetch:()=>new Promise((resolve,reject)=>{finish=()=>fails?reject(Error('offline')):resolve({ok:true,status:200,text:async()=>'{"results":"[]"}'});}),
+        setTimeout(fn){fn();},
+        fetch:()=>++fetches>1 ? Promise.reject(Error('offline')) : new Promise((resolve,reject)=>{finish=()=>fails?reject(Error('offline')):resolve({ok:true,status:200,text:async()=>'{"results":"[]"}'});}),
         chrome:{alarms:{create(){},onAlarm:{addListener(){}}},runtime:{id:'ours',getPlatformInfo(done){pings++;done();},
             onInstalled:{addListener(){}},onMessage:{addListener(fn){listener=fn;}}}}});
     vm.runInContext(fs.readFileSync(`${__dirname}/background.js`,'utf8'),ctx);
     const response=new Promise(resolve=>listener({action:'apiRequest',path:'/solve',method:'POST',body:{}},{id:'ours'},resolve));
+    await Promise.resolve();
     pulse();assert.equal(pings,1);finish();await response;
     for(let i=0;i<5;i++)await Promise.resolve();
     assert.equal(cleared,1);
+    assert.equal(fetches,fails?2:1);
 });

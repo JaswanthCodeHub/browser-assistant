@@ -11,8 +11,8 @@ EXTENSION = ('manifest.json', 'background.js', 'editor-bridge.js', 'automation-p
              'detached-panel-background.js', 'detached-panel.html', 'detached-panel.js',
              'question-visuals.js', 'answer-requests.js', 'coding-automation.js', 'coding-batch.js', 'coding-context.js', 'content.js', 'journal-automation.js',
              'agentic-bootstrap.js', 'agentic-policy.js', 'agentic-extractor.js', 'agentic-executor.js', 'agentic-monitor.js',
-             'popup.html', 'popup.js', 'presentation-workspace.js', 'styles.css')
-BACKEND = ('server/main.py', 'server/workspace_server.py', 'server/code_contract.py', 'server/coding_context.py', 'server/local_security.py', 'server/vision_images.py', 'server/journal.py',
+             'popup.html', 'popup.js', 'presentation-workspace.js', 'history.html', 'history.js', 'history.css', 'styles.css')
+BACKEND = ('server/main.py', 'server/study_tools.py', 'server/gemini_client.py', 'server/kev_client.py', 'server/workspace_server.py', 'server/code_contract.py', 'server/coding_context.py', 'server/local_security.py', 'server/vision_images.py', 'server/journal.py',
            'server/agentic_memory.py', 'server/agentic_planner.py', 'server/agentic_router.py', 'server/agentic_verifier.py', 'server/agentic_orchestrator.py', 'server/agentic_transport.py', 'server/agentic_mcp.py', 'server/agentic_oauth.py', 'server/omnimind_client.py', 'server/omnimind_windows_bridge.mjs', 'server/omnimind_atomic_move.py',
            'server/journal_prompt.md', 'server/journal_syllabus.json', 'server/practice_quiz.html', 'server/requirements.txt', 'server/requirements.lock.txt',
            'server/.env.example', 'server/Dockerfile', 'server/.dockerignore',
@@ -37,8 +37,8 @@ def release_files():
         'scripts/check_repo.py','scripts/package_release.py',
         'scripts/verify_mcp_runtime.py', 'scripts/verify_mcp_runtime.cjs',
         'tools/dev_agent/coordinator.py', 'tools/dev_agent/test_coordinator.py', 'tools/dev_agent/README.md',
-        'scripts/mark_workspace_build.cjs','scripts/start_journal_assistant.ps1','scripts/smoke_backend.py','scripts/test_separate_panel.cjs',
-        'scripts/test_presentation_workspace.cjs', 'scripts/test_coding_context_browser.cjs',
+        'scripts/mark_workspace_build.cjs','scripts/start_journal_assistant.ps1','scripts/smoke_backend.py','scripts/test_extension.cjs','scripts/test_separate_panel.cjs',
+        'scripts/test_presentation_workspace.cjs', 'scripts/test_coding_context_browser.cjs', 'scripts/test_practice_safety.cjs', 'scripts/test_topin_browser.cjs', 'scripts/test_ui_controls_browser.cjs',
         'scripts/test_keyboard_shortcuts.cjs', 'scripts/test_panel_tone.cjs',
         'scripts/test_classroom_browser.cjs', 'scripts/test_manual_scan_browser.cjs', 'scripts/test_external_ide_browser.cjs', 'scripts/test_pseudocode_browser.cjs', 'scripts/test_sentence_scan_browser.cjs', 'scripts/test_keyword_transform_browser.cjs',
         'scripts/test_writing_browser.cjs', 'scripts/test_vision_recovery_browser.cjs', 'scripts/test_phase2_browser.cjs', '.github/workflows/ci.yml','.github/workflows/release.yml')))

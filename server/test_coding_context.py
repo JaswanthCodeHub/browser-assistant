@@ -90,7 +90,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
     async def test_cloud_failure_local_fallback_preserves_contract_and_provenance(self):
         ctx=context()
         local=AsyncMock(return_value=answer())
-        with patch.object(main,'TEXT_MODELS',['unavailable']),patch.object(main,'try_groq',AsyncMock(side_effect=RuntimeError('offline'))),patch.object(main,'try_ollama',local),patch.object(main,'FAST_CODE_MODE',True),patch.object(main,'STRICT_REPAIR_REVIEW',False):
+        with patch.object(main,'ENABLE_OLLAMA_FALLBACK',True),patch.object(main.gemini_client,'is_configured',return_value=False),patch.object(main,'TEXT_MODELS',['unavailable']),patch.object(main,'try_groq',AsyncMock(side_effect=RuntimeError('offline'))),patch.object(main,'try_ollama',local),patch.object(main,'FAST_CODE_MODE',True),patch.object(main,'STRICT_REPAIR_REVIEW',False):
             result=await main.solve_questions(main.PageContent(text=ctx.problem_text,url=ctx.page_url,coding_context=ctx))
         self.assertEqual(result['request_id'],ctx.request_id)
         self.assertEqual(result['context_fingerprint'],ctx.context_fingerprint)
@@ -492,6 +492,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
 
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=complete)))
         with patch.object(main, 'VISION_MODELS', ['qwen/qwen3.8-27b']), \
+             patch.object(main.gemini_client, 'is_configured', return_value=False), \
              patch.object(main, '_vision_key_cooldowns', {}), \
              patch.object(main, '_groq_key_index', 0), \
              patch.object(main, 'get_groq_client', return_value=client), \
@@ -520,6 +521,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         client2 = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=complete_fallback_rl)))
         text_reviewer = AsyncMock(side_effect=['{"verdict":"fail","issues":["Missing empty check."]}', '{"verdict":"pass","issues":[]}'])
         with patch.object(main, 'VISION_MODELS', ['qwen/qwen3.8-27b']), \
+             patch.object(main.gemini_client, 'is_configured', return_value=False), \
              patch.object(main, '_vision_key_cooldowns', {}), \
              patch.object(main, '_groq_key_index', 0), \
              patch.object(main, 'get_groq_client', return_value=client2), \
@@ -877,6 +879,71 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNone(main.code_language_mismatch(es6_stream, 'javascript'))
         self.assertEqual(main.code_language_mismatch('public class Main { public static void main(String[] args) { System.out.println(1); } }', 'javascript'), 'java')
+
+    def test_cpp_gnu_aliases_and_dsa_syllabus_guidance(self):
+        for label in ('GNU C++17', 'GCC C++ 20', 'G++', 'C++ 17 (GCC 11)', 'c_cpp'):
+            self.assertEqual(normalize_language(label), 'cpp', label)
+        prompt = main.build_system_prompt('code', 'cpp')
+        self.assertIn('SYLLABUS ALIGNMENT', prompt)
+        self.assertIn('Monotonic Stack', prompt)
+        self.assertIn('Floyd cycle', prompt)
+        self.assertIn('AVL balance factor', prompt)
+        self.assertIn('Heap Sort', prompt)
+        ollama_msgs = main.build_ollama_code_messages('Find next greater element', 'https://assessment.topin.tech/coding/exam/1/2', 'cpp')
+        self.assertIn('SYLLABUS ALIGNMENT', ollama_msgs[0]['content'])
+
+    async def test_vision_code_empty_result_recovers_via_text_solver_without_422(self):
+        buffer = BytesIO()
+        Image.new('RGB', (4, 4)).save(buffer, format='PNG')
+        encoded = 'data:image/png;base64,' + base64.b64encode(buffer.getvalue()).decode()
+        empty_completion = SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop', message=SimpleNamespace(content='[]'))])
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **_kw: empty_completion)))
+        cpp_answer = answer('cpp', '#include <bits/stdc++.h>\nusing namespace std;\nint main(){return 0;}')
+        text_fallback = AsyncMock(return_value=cpp_answer)
+        with patch.object(main, 'VISION_MODELS', ['fixture-vision']), \
+                patch.object(main, 'TEXT_MODELS', ['openai/gpt-oss-120b']), \
+                patch.object(main, 'get_groq_client', return_value=client), \
+                patch.object(main, '_groq_clients', [client]), \
+                patch.object(main, 'try_groq_resilient', text_fallback), \
+                patch.object(main, 'try_independent_code_review', AsyncMock(return_value='{"verdict":"pass","issues":[],"corrected_code":""}')):
+            result = await main.solve_vision(main.VisionContent(
+                image=encoded,
+                text='Given an integer array of size N, compute prefix sums in O(N) time.',
+                url='https://assessment.topin.tech/coding/exam/1/2',
+                practice_type='code',
+                language='cpp',
+                verify_answer=True,
+            ))
+        self.assertEqual(result['language'], 'cpp')
+        text_fallback.assert_awaited()
+        self.assertEqual(text_fallback.await_args.kwargs['_reasoning_effort'], 'low')
+
+    async def test_vision_code_with_full_text_uses_text_reviewer_without_images(self):
+        buffer = BytesIO()
+        Image.new('RGB', (64, 64), 'white').save(buffer, format='PNG')
+        encoded = 'data:image/png;base64,' + base64.b64encode(buffer.getvalue()).decode()
+        cpp_answer = answer('cpp', '#include <bits/stdc++.h>\nusing namespace std;\nint main(){return 0;}')
+        code_completion = SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop', message=SimpleNamespace(content=cpp_answer))])
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **_kw: code_completion)))
+        reviewer = AsyncMock(return_value='{"verdict":"pass","issues":[]}')
+        with patch.object(main, 'VISION_MODELS', ['fixture-vision']), \
+                patch.object(main, 'get_groq_client', return_value=client), \
+                patch.object(main, '_groq_clients', [client]), \
+                patch.object(main, 'try_independent_code_review', reviewer):
+            result = await main.solve_vision(main.VisionContent(
+                image=encoded,
+                text='Given an integer array of size N, compute the prefix sum array and answer Q range sum queries [L, R] in O(1) time per query.',
+                url='https://assessment.topin.tech/coding/exam/1/2',
+                practice_type='code',
+                language='cpp',
+                verify_answer=True,
+            ))
+        self.assertEqual(result['language'], 'cpp')
+        self.assertTrue(result['code_reviewed'])
+        reviewer.assert_awaited_once()
+        review_msgs = reviewer.await_args.args[0]
+        self.assertIsInstance(review_msgs[1]['content'], str)
+        self.assertNotIn('attached original screenshots', review_msgs[1]['content'])
 
 
 if __name__ == '__main__': unittest.main()

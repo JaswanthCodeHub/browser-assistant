@@ -180,8 +180,10 @@ def install_local_guards(
     mcp_token_verifier: Callable[[str], dict[str, Any] | None] | None = None,
 ):
     allowed_hosts = {'localhost', '127.0.0.1', '::1', 'testserver'}
-    allowed_hosts.update(name.strip().lower() for name in os.getenv('SERVER_ALLOWED_HOSTS', '').split(',') if name.strip())
     api_token = os.getenv('SERVER_API_TOKEN', '').strip()
+    # Preserve the fork's hosted guard: extra hostnames require API authentication.
+    if api_token:
+        allowed_hosts.update(name.strip().lower() for name in os.getenv('SERVER_ALLOWED_HOSTS', '').split(',') if name.strip())
     has_hosted_auth = bool(api_token)
     allowed_extension_ids = {
         ext_id.strip().lower()

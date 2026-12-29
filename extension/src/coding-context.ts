@@ -4,11 +4,11 @@
     const richEditors = '.monaco-editor,.ace_editor,.CodeMirror,.cm-editor';
     const explicitCodeEditors = 'textarea[data-code-editor],textarea[name="code"],textarea[id="code"],textarea[name="source"],textarea[aria-label*="code" i],[contenteditable="true"][role="textbox"],[data-starter-code]';
     const editors = `${richEditors},${explicitCodeEditors}`;
-    const aliases = {cpp:'cpp','c++':'cpp',python:'python',python3:'python',py:'python',java:'java',javascript:'javascript',js:'javascript','node.js':'javascript',nodejs:'javascript',typescript:'typescript',ts:'typescript',c:'c','c#':'csharp',csharp:'csharp',golang:'go',go:'go',rust:'rust',kotlin:'kotlin',php:'php',sql:'sql',postgresql:'sql',postgres:'sql',mysql:'sql',sqlite:'sql',tsql:'sql','t-sql':'sql',mssql:'sql',oracle:'sql',plsql:'sql',ruby:'ruby',swift:'swift',scala:'scala',r:'r',dart:'dart',bash:'bash',shell:'bash',html:'html',css:'css',web:'web'};
+    const aliases = {cpp:'cpp','c++':'cpp','gnu c++':'cpp','gcc c++':'cpp','g++':'cpp',c_cpp:'cpp',python:'python',python3:'python',py3:'python',py:'python',java:'java',javascript:'javascript',js:'javascript',jsx:'javascript','node.js':'javascript',nodejs:'javascript',typescript:'typescript',ts:'typescript',tsx:'typescript',c:'c','c#':'csharp',csharp:'csharp',golang:'go',go:'go',rust:'rust',kotlin:'kotlin',php:'php',sql:'sql',postgresql:'sql',postgres:'sql',mysql:'sql',sqlite:'sql',sqlite3:'sql',tsql:'sql','t-sql':'sql',mssql:'sql',oracle:'sql',plsql:'sql',ruby:'ruby',swift:'swift',scala:'scala',r:'r',dart:'dart',bash:'bash',shell:'bash',html:'html',css:'css',web:'web'};
     function normalize(label) {
         const raw = String(label || '').normalize('NFKC').trim().replace(/^(?:selected\s+)?language\s*:\s*/i, '');
         const value = raw.toLowerCase().replace(/\s+/g, ' ');
-        const match = value.match(/^(c\+\+|c#|t-sql|node\.?js|[a-z]+)(?:\s*(?:gnu\+\+|v)?\d[\w. -]*|\s*\([^\n]*\))?$/);
+        const match = value.match(/^(gnu c\+\+|gcc c\+\+|g\+\+|c\+\+|c#|t-sql|c_cpp|node\.?js|[a-z]+)(?:\s*(?:gnu\+\+|v)?\d[\w. -]*)?(?:\s*\([^\n]*\))?$/);
         const language = aliases[value] || aliases[match?.[1]];
         return language ? {language, label:raw} : null;
     }
@@ -33,7 +33,7 @@
     const hasRunSubmitNear = (node, boundary = null) => {
         for (let scope = node.parentElement || node.getRootNode?.()?.host; scope && scope !== boundary && scope !== node.ownerDocument?.body; scope = scope.parentElement || scope.getRootNode?.()?.host) {
             if ([...scope.querySelectorAll('button,[role="button"]')].some(button => visible(button)
-                && /^(?:run|submit)(?: code| solution)?$/i.test((button.textContent || '').trim()))) return true;
+                && /^(?:run|compile\s*&?\s*run|run tests?|submit|save\s*&\s*next|save and next)(?: code| solution| answer)?$/i.test((button.textContent || '').trim()))) return true;
         }
         return false;
     };
@@ -119,11 +119,11 @@
     const descriptionSelector = '#mark-down,#codingQuestionInfoContainer,[data-coding-question],[data-track-load="description_content"],#qd-content,.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="CodingQuestionTabs" i],[class*="CodingQuestion" i],[class*="problemStatement" i],main,article';
     const proseContainer = '[data-track-load="description_content"],#qd-content,.problem-statement,.problem-description,[class*="problemDescription" i],[class*="questionDescription" i],[class*="CodingQuestionTabs" i],[class*="problemStatement" i]';
     function selectedLanguage(doc, editor) {
-        const read = (scope, allowGenericButtons = false) => queryAllDeep(scope, '[data-code-language],select,[role="combobox"],[aria-haspopup="listbox"],[aria-label*="language" i]' + (allowGenericButtons ? ',button,span' : ''))
+        const read = (scope, allowGenericButtons = false) => queryAllDeep(scope, '[data-code-language],[data-language],select,[role="combobox"],[aria-haspopup="listbox"],[aria-label*="language" i]' + (allowGenericButtons ? ',button,span' : ''))
             .filter(node => visible(node) && !node.closest(`${editors},.sp-wrapper,pre,code,[role="listbox"],[role="option"]`)
-                && (node.matches('[data-code-language],select,[role="combobox"],[aria-haspopup="listbox"]') || !node.closest(proseContainer)))
-            .map(node => normalize(node.selectedOptions?.[0]?.textContent || node.textContent) || normalize(node.dataset.codeLanguage)
-                || normalize(node.getAttribute('aria-label')) || normalize(node.getAttribute('title'))).filter(Boolean);
+                && (node.matches('[data-code-language],[data-language],select,[role="combobox"],[aria-haspopup="listbox"]') || !node.closest(proseContainer)))
+            .map(node => normalize(node.selectedOptions?.[0]?.textContent || [...(node.options || [])].find(o => o.selected || o.hasAttribute?.('selected'))?.textContent || node.textContent) || normalize(node.dataset.codeLanguage)
+                || normalize(node.dataset.language) || normalize(node.getAttribute('aria-label')) || normalize(node.getAttribute('title'))).filter(Boolean);
         // A toolbar belonging to one editor outranks unrelated page controls.
         const countSel = editor?.matches?.(richEditors) ? richEditors : editors;
         for (let scope = editor?.parentElement || editor?.getRootNode?.()?.host; scope && scope !== doc.body; scope = scope.parentElement || scope.getRootNode?.()?.host) {

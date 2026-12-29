@@ -25,3 +25,13 @@ class WritingTests(unittest.IsolatedAsyncioTestCase):
   self.assertTrue(result['answer_verified']);self.assertEqual(json.loads(result['results'])[0]['answer'],DRAFT)
   self.assertEqual([x.kwargs['model'] for x in provider.await_args_list],['writer','reviewer'])
   self.assertIn(DRAFT,provider.await_args_list[1].args[0][-1]['content'])
+ async def test_reflective_essay_without_hyphenated_range_uses_writing_review(self):
+  essay_task='Reflective Essay: Write a reflective essay on ethical AI adoption and student responsibility.'
+  self.assertIsNotNone(writing_constraints(essay_task))
+  self.assertIsNotNone(writing_constraints('Write at least 150 words reflecting on teamwork.'))
+  self.assertIsNotNone(writing_constraints('Write in about 200 words about linear algebra applications.'))
+  provider=AsyncMock(side_effect=[json.dumps([{'type':'mcq','answer':DRAFT}]),json.dumps(dict(approved=True,requirements_met=True,style_ok=True,grammar_ok=True))])
+  with patch.object(main,'try_groq',provider),patch.object(main,'TEXT_MODELS',['writer','reviewer']),patch.object(main,'_groq_disabled_until',0):
+   result=await main.solve_questions(main.PageContent(text=essay_task+'\nQuestion format: Extended writing.',url='https://sidus.net/modules/reflective-essay/1',practice_type='mcq',verify_answer=True,require_answer_agreement=True))
+  self.assertTrue(result['answer_verified'])
+  self.assertEqual(json.loads(result['results'])[0]['answer'],DRAFT)

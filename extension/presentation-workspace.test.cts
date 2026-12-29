@@ -3,28 +3,28 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-function loadPresentationEngine(chromeOverrides: Record<string, any> = {}) {
+function loadPresentationEngine(chromeOverrides = {}) {
     const code = fs.readFileSync(`${__dirname}/presentation-workspace.js`, 'utf8');
-    const localData: Record<string, any> = {};
-    const sessionData: Record<string, any> = {};
-    const windowUpdates: Array<{ id: number; data: any }> = [];
-    const windowCreates: Array<any> = [];
-    const windowRemovals: number[] = [];
-    const openDetachedCalls: Array<{ tabId: number; restore?: any }> = [];
-    let releasedSession: any = null;
-    let displayChangedListener: (() => void) | null = null;
-    let windowRemovedListener: ((id: number) => void) | null = null;
-    let windowBoundsListener: ((win: any) => void) | null = null;
+    const localData = {};
+    const sessionData = {};
+    const windowUpdates = [];
+    const windowCreates = [];
+    const windowRemovals = [];
+    const openDetachedCalls = [];
+    let releasedSession = null;
+    let displayChangedListener = null;
+    let windowRemovedListener = null;
+    let windowBoundsListener = null;
 
-    const liveWindows = new Map<number, any>();
+    const liveWindows = new Map();
     let nextWindowId = 400;
 
     const defaultChrome = {
         runtime: {
             id: 'ours',
-            lastError: null as any,
-            getURL: (p: string) => `chrome-extension://ours/${p}`,
-            getManifest: () => ({ version: '3.0.7' }),
+            lastError: null,
+            getURL: p => `chrome-extension://ours/${p}`,
+            getManifest: () => ({ version: '3.1.1' }),
         },
         permissions: {
             contains: async () => true,
@@ -33,65 +33,65 @@ function loadPresentationEngine(chromeOverrides: Record<string, any> = {}) {
         },
         storage: {
             local: {
-                get: async (keys: any) => {
+                get: async keys => {
                     if (typeof keys === 'string') return { [keys]: localData[keys] };
                     return { ...localData };
                 },
-                set: async (items: Record<string, any>) => {
+                set: async items => {
                     Object.assign(localData, items);
                 },
             },
             session: {
-                get: async (keys: any) => {
+                get: async keys => {
                     if (typeof keys === 'string') return { [keys]: sessionData[keys] };
                     return { ...sessionData };
                 },
-                set: async (items: Record<string, any>) => {
+                set: async items => {
                     Object.assign(sessionData, items);
                 },
-                remove: async (key: string) => {
+                remove: async key => {
                     delete sessionData[key];
                 },
             },
         },
         tabs: {
             query: async () => [{ id: 12, windowId: 10, url: 'http://127.0.0.1:8000/practice', title: 'Practice Quiz', active: true }],
-            get: async (id: number) => ({ id, windowId: 10, url: 'http://127.0.0.1:8000/practice', title: 'Practice Quiz', active: true }),
+            get: async id => ({ id, windowId: 10, url: 'http://127.0.0.1:8000/practice', title: 'Practice Quiz', active: true }),
         },
         windows: {
             getLastFocused: async () => ({ id: 10, left: 0, top: 0, width: 1920, height: 1032 }),
-            get: async (id: number) => liveWindows.get(id) ?? null,
-            create: async (opts: any) => {
+            get: async id => liveWindows.get(id) ?? null,
+            create: async opts => {
                 const win = { id: ++nextWindowId, ...opts };
                 liveWindows.set(win.id, win);
                 windowCreates.push(win);
                 return win;
             },
-            update: async (id: number, data: any) => {
+            update: async (id, data) => {
                 windowUpdates.push({ id, data });
                 const prev = liveWindows.get(id) || { id };
                 const updated = { ...prev, ...data };
                 liveWindows.set(id, updated);
                 return updated;
             },
-            remove: async (id: number) => {
+            remove: async id => {
                 windowRemovals.push(id);
                 liveWindows.delete(id);
             },
             onRemoved: {
-                addListener(fn: (id: number) => void) {
+                addListener(fn) {
                     windowRemovedListener = fn;
                 },
             },
             onBoundsChanged: {
-                addListener(fn: (win: any) => void) {
+                addListener(fn) {
                     windowBoundsListener = fn;
                 },
             },
         },
         system: {
             display: {
-                getInfo: (cb: (info: any[]) => void) => cb([
+                getInfo: cb => cb([
                     {
                         id: 'disp-1',
                         name: 'Laptop Built-in',
@@ -120,7 +120,7 @@ function loadPresentationEngine(chromeOverrides: Record<string, any> = {}) {
                     },
                 ]),
                 onDisplayChanged: {
-                    addListener(fn: () => void) {
+                    addListener(fn) {
                         displayChangedListener = fn;
                     },
                 },
@@ -133,8 +133,8 @@ function loadPresentationEngine(chromeOverrides: Record<string, any> = {}) {
         chrome: defaultChrome,
         DETACHED_PANEL_KEY: 'detachedPanel',
         DETACHED_PANEL_MODE: 'assistantPanelMode',
-        serializeDetachedPanel: <T>(task: () => Promise<T>) => task(),
-        openDetachedPanel: async (tabId: number, restore?: any) => {
+        serializeDetachedPanel: task => task(),
+        openDetachedPanel: async (tabId, restore) => {
             openDetachedCalls.push({ tabId, restore });
             const existingId = sessionData.detachedPanel?.windowId;
             if (existingId && liveWindows.has(existingId)) {
@@ -145,7 +145,7 @@ function loadPresentationEngine(chromeOverrides: Record<string, any> = {}) {
             sessionData.detachedPanel = { windowId: win.id, targetTabId: tabId, token: 'tok-1' };
             return { ok: true };
         },
-        releasePanelTab: async (session: any) => {
+        releasePanelTab: async session => {
             releasedSession = session;
         },
         setTimeout,
@@ -175,9 +175,9 @@ function loadPresentationEngine(chromeOverrides: Record<string, any> = {}) {
         openDetachedCalls,
         getReleasedSession: () => releasedSession,
         triggerDisplayChanged: () => displayChangedListener?.(),
-        triggerWindowRemoved: (id: number) => windowRemovedListener?.(id),
-        triggerWindowBounds: (win: any) => windowBoundsListener?.(win),
-        sendMessage: (req: any) => new Promise<any>(resolve => ctx.handlePresentationWorkspaceMessage(req, resolve)),
+        triggerWindowRemoved: id => windowRemovedListener?.(id),
+        triggerWindowBounds: win => windowBoundsListener?.(win),
+        sendMessage: req => new Promise(resolve => ctx.handlePresentationWorkspaceMessage(req, resolve)),
     };
 }
 
@@ -265,8 +265,8 @@ test('multi-display normalization, portrait rotation, DPI scaling, and strict wo
 
     const layout = PW.computeArrangementLayout(displays, 'main-4k', 'left-portrait');
     assert.equal(layout.length, 2);
-    assert.equal(layout.find((b: any) => b.id === 'main-4k')?.role, 'presentation');
-    assert.equal(layout.find((b: any) => b.id === 'left-portrait')?.role, 'workspace');
+    assert.equal(layout.find(b => b.id === 'main-4k')?.role, 'presentation');
+    assert.equal(layout.find(b => b.id === 'left-portrait')?.role, 'workspace');
 });
 
 test('mirrored displays trigger clean single-display fallback and share guidance adapts to all 5 apps', () => {
@@ -330,7 +330,7 @@ test('background coordinator positions on secondary monitor, deduplicates starts
 
     const h = loadPresentationEngine();
     // Point mock display API to mutable activeDisplays
-    h.ctx.chrome.system.display.getInfo = (cb: (info: any[]) => void) => cb(activeDisplays);
+    h.ctx.chrome.system.display.getInfo = cb => cb(activeDisplays);
 
     const started = await h.sendMessage({ action: 'presentation:start', targetTabId: 12 });
     assert.equal(started.ok, true);
@@ -382,15 +382,15 @@ test('missing system.display optional permission falls back cleanly using sender
         permissions: { contains: async () => false, onAdded: { addListener() {} } },
     });
     const code = fs.readFileSync(`${__dirname}/background.js`, 'utf8');
-    let bgListener: any;
+    let bgListener;
     const bgCtx = vm.createContext({
         chrome: {
             alarms: { create() {}, onAlarm: { addListener() {} } },
             runtime: {
                 id: 'ours',
-                getManifest: () => ({ version: '3.0.7' }),
+                getManifest: () => ({ version: '3.1.1' }),
                 onInstalled: { addListener() {} },
-                onMessage: { addListener(fn: any) { bgListener = fn; } },
+                onMessage: { addListener(fn) { bgListener = fn; } },
             },
             storage: { local: { get: async () => ({}) } },
             tabs: { query: async () => [] },
@@ -403,7 +403,7 @@ test('missing system.display optional permission falls back cleanly using sender
     vm.runInContext(code, bgCtx);
 
     return (async () => {
-        const blocked = await new Promise<any>(resolve =>
+        const blocked = await new Promise(resolve =>
             bgListener({ action: 'presentation:getState' }, { id: 'untrusted-ext' }, resolve));
         assert.match(blocked.error, /Blocked untrusted/i);
 

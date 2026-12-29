@@ -1,5 +1,5 @@
 // Background script for Browser Assistant
-importScripts('editor-bridge.js', 'detached-panel-background.js', 'presentation-workspace.js');
+importScripts('editor-bridge.js', 'presentation-workspace.js', 'detached-panel-background.js');
 if (typeof initPresentationWorkspaceBackground === 'function') initPresentationWorkspaceBackground();
 // A local build writes its release marker after all the scripts are ready.
 // Read the files from Chrome's own extension folder, independently of FastAPI.
@@ -40,19 +40,14 @@ function isPrivateOrBlockedHost(hostname: string): 'loopback' | 'private' | null
     const host = normalizeHostForSsrf(hostname);
     if (!host) return 'private';
     if (isLoopbackHost(host)) return 'loopback';
-    if (host === '0.0.0.0' || host === '::' || host === '::0' || host === '0:0:0:0:0:0:0:0'
-        || host.endsWith('.local') || host.endsWith('.internal')
-        || host === 'metadata' || host === 'metadata.google.internal') {
-        return 'private';
-    }
+    if (host === '0.0.0.0' || host === '::' || host.endsWith('.local') || host.endsWith('.internal')
+        || host === 'metadata' || host === 'metadata.google.internal') return 'private';
     const ipv4 = parseIpv4Host(host);
     if (ipv4) {
         const [a, b] = ipv4;
-        if (a === 0 || a === 10 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254)
-            || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || a >= 224) {
-            return 'private';
-        }
-        return null;
+        return a === 0 || a === 10 || (a === 100 && b >= 64 && b <= 127)
+            || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
+            || (a === 192 && b === 168) || a >= 224 ? 'private' : null;
     }
     if (host.includes(':')) {
         if (host.startsWith('::ffff:')) {
@@ -67,9 +62,8 @@ function isPrivateOrBlockedHost(hostname: string): 'loopback' | 'private' | null
             }
             return 'private';
         }
-        if (host.startsWith('64:ff9b:') || /^(?:fc|fd)[0-9a-f]{2}:/i.test(host) || /^fe[89ab][0-9a-f]:/i.test(host) || /^ff[0-9a-f]{2}:/i.test(host)) {
-            return 'private';
-        }
+        if (host.startsWith('64:ff9b:') || /^(?:fc|fd)[0-9a-f]{2}:/i.test(host)
+            || /^fe[89ab][0-9a-f]:/i.test(host) || /^ff[0-9a-f]{2}:/i.test(host)) return 'private';
     }
     return null;
 }
@@ -83,11 +77,9 @@ async function isAgenticEnabled(): Promise<boolean> {
 async function agenticConnection(): Promise<{url: string; token: string}> {
     const base = await backendConnection();
     if (!chrome.storage?.local) return {url: base.url, token: ''};
-    const saved = await chrome.storage.local.get(['assistantAgenticToken']);
-    const agentToken = typeof saved.assistantAgenticToken === 'string' ? saved.assistantAgenticToken.trim() : '';
-    return {url: base.url, token: agentToken};
+    const saved = await chrome.storage.local.get('assistantAgenticToken');
+    return {url: base.url, token: typeof saved.assistantAgenticToken === 'string' ? saved.assistantAgenticToken.trim() : ''};
 }
-
 const LOCAL_BACKEND_URL = 'http://127.0.0.1:8000';
 
 async function backendConnection() {
@@ -100,10 +92,9 @@ async function backendConnection() {
     try { parsed = new URL(rawUrl); }
     catch { throw Error('Invalid backend URL. Open Backend connection and save a valid server URL.'); }
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
-    const cleanHost = normalizeHostForSsrf(parsed.hostname);
     if (parsed.username || parsed.password || !['http:', 'https:'].includes(parsed.protocol)
         || (!local && parsed.protocol !== 'https:') || parsed.pathname !== '/' || parsed.search || parsed.hash
-        || cleanHost === '169.254.169.254' || cleanHost === 'metadata' || cleanHost.endsWith('.internal')) {
+        || (!local && isPrivateOrBlockedHost(parsed.hostname))) {
         throw Error('Use a plain HTTPS backend URL, or an HTTP loopback URL for a local server.');
     }
     return {url: parsed.origin, token};
@@ -144,20 +135,68 @@ async function checkWorkspaceUpdate() {
     }
     finally {updateCheckRunning=false;}
 }
-async function attachUpdatedPanels() {
-    const manifest=chrome.runtime.getManifest();
-    const tabs=(await chrome.tabs.query({})).filter(tab=>/^https?:\/\//.test(tab.url || ''));
-    for(const tab of tabs) {
-        try {
-            const existing=await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>Boolean(document.getElementById('assistant-root'))});
-            if(existing[0]?.result) continue;
-            for(const group of manifest.content_scripts) {
-                await chrome.scripting.insertCSS({target:{tabId:tab.id},files:group.css || []});
-                await chrome.scripting.executeScript({target:{tabId:tab.id},files:group.js});
+const attachingTabs = new Set<number>();
+
+async function cleanupAndAttachTab(tabId: number) {
+    const manifest = chrome.runtime.getManifest();
+    const groups = manifest?.content_scripts || [];
+    if (!groups.length || !chrome.scripting?.executeScript) return false;
+    if (attachingTabs.has(tabId)) return false;
+    attachingTabs.add(tabId);
+    try {
+        const ping = await chrome.tabs.sendMessage(tabId, {action: 'assistantPanelPing'}, {frameId: 0}).catch(() => null);
+        if (ping?.ok) return false;
+        await chrome.scripting.executeScript({
+            target: {tabId},
+            func: () => {
+                document.dispatchEvent(new CustomEvent('browser-assistant-cleanup'));
+                for (const id of ['assistant-root', 'assistant-journal', 'assistant-journal-countdown-badge', 'assistant-automation-notice']) {
+                    document.getElementById(id)?.remove();
+                }
+            },
+        });
+        for (const group of groups) {
+            if (group.css?.length) {
+                await chrome.scripting.insertCSS({target: {tabId}, files: group.css});
             }
-        } catch { /* Chrome may restrict particular sites; leave them alone. */ }
+            if (group.js?.length) {
+                await chrome.scripting.executeScript({target: {tabId}, files: group.js});
+            }
+        }
+        return true;
+    } catch {
+        /* Chrome may restrict particular sites; leave them alone. */
+        return false;
+    } finally {
+        attachingTabs.delete(tabId);
     }
 }
+
+async function ensureTabAttached(tabId: number) {
+    if (!Number.isInteger(tabId) || !chrome.scripting?.executeScript) return;
+    try {
+        const tab = await chrome.tabs.get(tabId);
+        if (!/^https?:\/\//.test(tab?.url || '')) return;
+        await cleanupAndAttachTab(tabId);
+    } catch { /* Tab may have closed or be restricted. */ }
+}
+
+async function attachUpdatedPanels() {
+    if (!chrome.scripting?.executeScript) return;
+    const tabs = (await chrome.tabs.query({})).filter(tab => /^https?:\/\//.test(tab.url || ''));
+    await Promise.all(tabs.map(tab => cleanupAndAttachTab(tab.id)));
+}
+let activeAttachAndRestore: Promise<void> | null = null;
+function ensurePanelsAttachedAndRestored() {
+    if (!activeAttachAndRestore) {
+        activeAttachAndRestore = attachUpdatedPanels()
+            .then(() => restoreDetachedPanelAfterUpdate())
+            .catch(() => {})
+            .finally(() => { activeAttachAndRestore = null; });
+    }
+    return activeAttachAndRestore;
+}
+
 chrome.alarms.create('assistant-workspace-update',{periodInMinutes:0.5});
 chrome.alarms.onAlarm.addListener(alarm => {
     if (alarm.name !== 'assistant-workspace-update') return;
@@ -165,27 +204,30 @@ chrome.alarms.onAlarm.addListener(alarm => {
     void updateJournalBadge();
 });
 chrome.runtime.onInstalled.addListener(details => {
-    void attachUpdatedPanels().then(() => restoreDetachedPanelAfterUpdate()).catch(() => {});
+    void ensurePanelsAttachedAndRestored();
     if (details.reason === 'update') void clearRetiredReminderSettings();
 });
+chrome.runtime.onStartup?.addListener(() => {
+    void ensurePanelsAttachedAndRestored();
+});
+chrome.tabs?.onActivated?.addListener(info => {
+    void ensureTabAttached(info.tabId);
+});
+chrome.windows?.onFocusChanged?.addListener(windowId => {
+    if (!chrome.tabs?.query || windowId === -1) return;
+    void chrome.tabs.query({active: true, windowId}).then(tabs => {
+        if (tabs[0]?.id !== undefined) return ensureTabAttached(tabs[0].id);
+    }).catch(() => {});
+});
+if (chrome.scripting?.executeScript && chrome.tabs?.query) {
+    void ensurePanelsAttachedAndRestored();
+}
 
 async function clearRetiredReminderSettings() {
     try {
         const storage = chrome.storage.local;
-        const retiredKeys = new Set([
-            'assistantMobileEnabled',
-            'assistantMobileToken',
-            'assistantMobilePublicUrl',
-            'assistantErpCloudGatewaySync',
-            'assistantErpEnabled',
-            'assistantErpToken',
-            'assistantErpOrigins',
-            'assistantErpLastSync',
-        ]);
         const keys = Object.keys(await storage.get()).filter(key =>
-            key === 'assistantJournalReminderConfig'
-            || key.startsWith('assistantJournalReminder:')
-            || retiredKeys.has(key));
+            key === 'assistantJournalReminderConfig' || key.startsWith('assistantJournalReminder:'));
         if (keys.length) await storage.remove(keys);
     } catch (error) {
         console.warn('Could not remove retired journal reminder settings.', error);
@@ -238,6 +280,17 @@ chrome.commands?.onCommand.addListener(async (command: string) => {
     const match = /^panel-(open|close|vision|minimal)$/.exec(command);
     if (!match) return;
     const [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true});
+    const session = typeof detachedPanelSession === 'function' ? await detachedPanelSession().catch(() => undefined) : undefined;
+    if (session && tab && (tab.windowId === session.windowId || tab.id === session.targetTabId)) {
+        const panelTabs = await chrome.tabs.query({windowId: session.windowId}).catch(() => []);
+        const detachedTab = panelTabs.find(item => (item.url || item.pendingUrl) === detachedPage());
+        if (detachedTab?.id !== undefined) {
+            if (match[1] === 'open') await chrome.windows.update(session.windowId, {focused: true}).catch(() => {});
+            try { await chrome.tabs.sendMessage(detachedTab.id, {action: 'detached:command', command: match[1]}); }
+            catch { /* Detached window may have closed concurrently. */ }
+            return;
+        }
+    }
     if (!tab?.id) return;
     try { await chrome.tabs.sendMessage(tab.id, {action: `panel:${match[1]}`}, {frameId: 0}); }
     catch { /* Not a page the assistant can run on. */ }
@@ -252,18 +305,29 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         void checkWorkspaceUpdate();
         return false;
     }
-    if (['panel:open', 'panel:snapshot', 'panel:action', 'panel:return', 'panel:target-status'].includes(request.action)) {
-        if (request.action === 'panel:snapshot' && sender.id === chrome.runtime.id) void checkWorkspaceUpdate();
-        return browserAssistantDetachedMessage(request, sender, sendResponse);
-    }
-    if (typeof request.action === 'string' && request.action.startsWith('presentation:')) {
+    if (request.action === 'history:open') {
         if (sender.id !== chrome.runtime.id) {
-            sendResponse({ok: false, error: 'Blocked untrusted presentation workspace request.'});
+            sendResponse({error: 'History access is not authorized.'}); return false;
+        }
+        chrome.tabs.create({url: chrome.runtime.getURL('history.html')})
+            .then(() => sendResponse({ok: true}))
+            .catch(() => sendResponse({error: 'Could not open saved history. Try again from the assistant.'}));
+        return true;
+    }
+    if (request.action.startsWith('presentation:')) {
+        if (sender.id !== chrome.runtime.id) {
+            sendResponse({ok: false, error: 'Blocked untrusted extension sender: Presentation access requires the extension.'});
             return false;
         }
         if (typeof handlePresentationWorkspaceMessage === 'function') {
             return handlePresentationWorkspaceMessage(request, sendResponse);
         }
+        sendResponse({ok: false, error: 'Presentation Workspace module is unavailable.'});
+        return false;
+    }
+    if (['panel:open', 'panel:snapshot', 'panel:action', 'panel:return', 'panel:target-status'].includes(request.action)) {
+        if (request.action === 'panel:snapshot' && sender.id === chrome.runtime.id) void checkWorkspaceUpdate();
+        return browserAssistantDetachedMessage(request, sender, sendResponse);
     }
     if (request.action === 'journalCountdowns' && sender.id === chrome.runtime.id) {
         chrome.storage.local.get<AssistantJournalTimerData>().then(data => sendResponse(activeJournalTimers(data)))
@@ -271,32 +335,12 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         return true;
     }
     if (request.action === 'questionImage') {
-        let url;
-        let senderUrl: URL | null = null;
-        try { url=new URL(request.url); } catch {}
-        try { senderUrl=new URL(sender.url || sender.tab?.url || ''); } catch {}
-        if (sender.id !== chrome.runtime.id || !sender.tab || !/^https?:/.test(sender.url || '')
-            || !url || !['https:','http:'].includes(url.protocol) || url.username || url.password) {
-            sendResponse({error:'Question image access is not authorized.'}); return false;
-        }
-        const hostBlock = isPrivateOrBlockedHost(url.hostname);
-        if (hostBlock === 'private' || (hostBlock === 'loopback' && !(senderUrl && isLoopbackHost(senderUrl.hostname)))) {
-            sendResponse({error:'Private or loopback question image addresses are not authorized.'});
-            return false;
-        }
-        (async()=>{
-            const response=await fetch(url.href,{credentials:'omit',redirect:'error',signal:AbortSignal.timeout(10000)});
-            if (!response.ok || !response.headers.get('content-type')?.startsWith('image/')) throw new Error('Question image download failed.');
-            if (Number(response.headers.get('content-length')) > 10000000) throw new Error('Question image is too large.');
-            const reader=response.body.getReader(); const parts=[]; let size=0;
-            while (true) {
-                const {done,value}=await reader.read();if(done)break;
-                size+=value.length;if(size>10000000){await reader.cancel();throw new Error('Question image is too large.');}parts.push(value);
-            }
-            let binary='';for(const part of parts)for(let i=0;i<part.length;i+=8192)binary+=String.fromCharCode(...part.subarray(i,i+8192));
-            return {dataUrl:`data:${response.headers.get('content-type').split(';')[0]};base64,${btoa(binary)}`};
-        })().then(sendResponse).catch(error=>sendResponse({error:error.message}));
-        return true;
+        // Question images are fetched directly in the isolated content-script
+        // context (extension/src/question-visuals.ts) under page-origin CORS
+        // rules. The privileged background worker no longer relays page-controlled
+        // URLs, preventing DNS rebinding / SSRF through the extension service worker.
+        sendResponse({error:'Question image fetch is handled by the page context. No privileged background fetch.'});
+        return false;
     }
     if (request.action === 'mcqSnippets') {
         let allowed = false;
@@ -449,10 +493,11 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                     return res || { ok: false, error: 'CCBP IDE editor is still loading. Switch to the IDE tab and try Paste.' };
                 }
                 if (matches.length > 1) {
-                    return { ok: false, error: 'Multiple CCBP IDE tabs are open. Focus the target IDE tab and press Paste.' };
+                    return { ok: false, error: 'Multiple CCBP IDE tabs are open. Click Paste inside the target IDE tab.' };
                 }
+                return { ok: false, error: 'Open the IDE tab first, then click Paste.' };
             }
-            return { ok: false, error: 'No active code editor or CCBP IDE found. Open the IDE or click the editor first.' };
+            return { ok: false, error: 'No active code editor was found on this page.' };
         })().then(sendResponse).catch(error => sendResponse({ ok: false, error: error.message }));
         return true;
     }
@@ -460,35 +505,61 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         let protocol = '';
         try { protocol = new URL(sender.url).protocol; } catch { /* Invalid senders are rejected below. */ }
         if (!sender.tab || sender.id !== chrome.runtime.id || !['https:', 'http:'].includes(protocol)
-            || !['read', 'write', 'readProject', 'writeProject', 'inspect', 'inspectAny'].includes(request.operation)
+            || !['read', 'write', 'inspect', 'inspectAny', 'readProject', 'writeProject'].includes(request.operation)
             || (request.operation.endsWith('Project') && new URL(sender.url).origin !== 'https://learning.ccbp.in')) {
             sendResponse({ ok: false, error: 'Editor access is not authorized.' });
             return false;
         }
-        if (request.operation === 'inspect') {
-            chrome.scripting.executeScript({target:{tabId:sender.tab.id,frameIds:[sender.frameId || 0]},world:'MAIN',
-                func:browserAssistantInspectEditor,args:[request.selector]})
-                .then(results => sendResponse(results[0]?.result || {ok:false,error:'Editor unavailable.'}))
-                .catch(error => sendResponse({ok:false,error:error.message}));
-            return true;
-        }
         if (request.operation === 'inspectAny') {
-            chrome.scripting.executeScript({target:{tabId:sender.tab.id,allFrames:true},world:'MAIN',
-                func:browserAssistantInspectEditor,args:['']})
-                .then(results => {
-                    const hits = results
-                        .map(entry => entry.result as AssistantMessageResponse | undefined)
-                        .filter((item): item is AssistantMessageResponse => Boolean(item?.ok));
-                    sendResponse(hits.length === 1 ? hits[0] : {ok:false,error:hits.length > 1 ? 'Multiple editors are open.' : 'Editor unavailable.'});
-                })
-                .catch(error => sendResponse({ok:false,error:error.message}));
+            chrome.scripting.executeScript({
+                target: { tabId: sender.tab.id, allFrames: true }, world: 'MAIN',
+                func: browserAssistantInspectEditor, args: [''],
+            }).then(results => {
+                const hits = results
+                    .map(entry => entry.result as AssistantMessageResponse | undefined)
+                    .filter((item): item is AssistantMessageResponse => Boolean(item?.ok && item.kind && item.kind !== 'none'));
+                if (hits.length === 1) sendResponse(hits[0]);
+                else if (hits.length > 1) {
+                    const rich = hits.filter(item => ['monaco', 'ace', 'codemirror5', 'codemirror6', 'sandpack'].includes(item.kind || ''));
+                    sendResponse(rich.length === 1 ? rich[0] : { ok: false, error: 'Multiple editors were found across frames. Focus one editor before scanning.' });
+                } else sendResponse({ ok: false, error: 'No readable code editor was found in any frame.' });
+            }).catch(error => sendResponse({ ok: false, error: error.message }));
             return true;
         }
-        chrome.scripting.executeScript({
-            target: { tabId: sender.tab.id, frameIds: [sender.frameId || 0] }, world: 'MAIN',
-            func: browserAssistantEditor, args: [request.operation, request.selector, request.expected ?? null, request.value ?? null],
-        }).then(results => sendResponse(results[0]?.result || { ok: false, error: 'Editor unavailable.' }))
-            .catch(error => sendResponse({ ok: false, error: error.message }));
+        const inspect = request.operation === 'inspect';
+        const args: [string, string, string, string] = [request.operation, request.selector, request.expected ?? null, request.value ?? null];
+        const primaryExec = inspect
+            ? chrome.scripting.executeScript({
+                target: { tabId: sender.tab.id, frameIds: [sender.frameId || 0] }, world: 'MAIN',
+                func: browserAssistantInspectEditor,
+                args: [request.selector],
+            })
+            : chrome.scripting.executeScript({
+                target: { tabId: sender.tab.id, frameIds: [sender.frameId || 0] }, world: 'MAIN',
+                func: browserAssistantEditor,
+                args,
+            });
+        primaryExec.then(async results => {
+            const primary = results[0]?.result;
+            if (primary?.ok || !['read', 'write'].includes(request.operation)) {
+                sendResponse(primary || { ok: false, error: 'Editor unavailable.' });
+                return;
+            }
+            let host = '';
+            try { host = new URL(sender.tab.url || sender.url).hostname.toLowerCase(); } catch {}
+            const allowFrameScan = host === 'learning.ccbp.in' || host === 'ide.ccbp.in' || host.endsWith('.topin.tech') || host === 'topin.tech';
+            if (!allowFrameScan || !/expected one visible code editor/i.test(primary?.error || '')) {
+                sendResponse(primary || { ok: false, error: 'Editor unavailable.' });
+                return;
+            }
+            const allResults = await chrome.scripting.executeScript({
+                target: { tabId: sender.tab.id, allFrames: true }, world: 'MAIN',
+                func: browserAssistantEditor,
+                args,
+            });
+            const hits = allResults.map(entry => entry.result).filter(entry => entry?.ok);
+            sendResponse(hits.length === 1 ? hits[0] : (primary || { ok: false, error: 'Editor unavailable.' }));
+        }).catch(error => sendResponse({ ok: false, error: error.message }));
         return true;
     }
     if (request.action === "captureVisibleTab") {
@@ -520,10 +591,19 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
 
     if (request.action === "apiRequest") {
         const allowedMethods = {'/health':['GET'],'/solve':['POST'],'/solve-vision':['POST'],
+            '/ask':['POST'],
             '/history':['GET','POST','DELETE'],'/automation-history':['GET','PUT'],'/journal':['POST']};
         const method = request.method || 'POST';
         if (sender.id !== chrome.runtime.id || !allowedMethods[request.path]?.includes(method)) {
             sendResponse({ error: "Blocked API sender, path or method" });
+            return false;
+        }
+        // History contains scans from other websites. Never return it to a
+        // content script where the webpage can observe the assistant's DOM.
+        const readsPrivateHistory = (request.path === '/history' && ['GET', 'DELETE'].includes(method))
+            || (request.path === '/automation-history' && method === 'GET');
+        if (readsPrivateHistory && sender.url !== chrome.runtime.getURL('history.html')) {
+            sendResponse({error: 'Open the extension history page to view or clear saved history.'});
             return false;
         }
         let body;
@@ -531,20 +611,29 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         catch { sendResponse({error:'Invalid API request body'}); return false; }
         // Chrome documents an API pulse for bounded long-running operations.
         // Keep only an active inference request alive; never run an idle timer.
-        const longRequest = ['/solve','/solve-vision','/journal'].includes(request.path);
+        const longRequest = ['/solve','/solve-vision','/journal','/ask'].includes(request.path);
         const keepAlive = longRequest && typeof chrome.runtime.getPlatformInfo === 'function'
             ? setInterval(()=>chrome.runtime.getPlatformInfo(()=>{ void chrome.runtime.lastError; }),25000) : null;
-        const sendToBackend = ({url, token}: {url: string; token: string}) => fetch(`${url}${request.path}`, {
-            signal: AbortSignal.timeout(['/solve', '/solve-vision', '/journal'].includes(request.path) ? 360000 : 8000),
-            method,
-            headers: { "Content-Type": "application/json", ...(token ? {Authorization: `Bearer ${token}`} : {}) },
-            body,
-            redirect: 'error',
-        });
-        const backendRequest = chrome.storage?.local
-            ? backendConnection().then(sendToBackend)
-            : sendToBackend({url: LOCAL_BACKEND_URL, token: ''});
-        backendRequest
+        const requestTimeoutMs = longRequest ? 360000 : 8000;
+        const doFetch = async () => {
+            const connection = await backendConnection();
+            const send = () => fetch(`${connection.url}${request.path}`, {
+                signal: AbortSignal.timeout(requestTimeoutMs), method,
+                headers: {"Content-Type": "application/json",
+                    ...(connection.token ? {Authorization: `Bearer ${connection.token}`} : {})},
+                body,
+                // A redirect must never move a private request to another server.
+                redirect: 'error',
+            });
+            try {
+                return await send();
+            } catch (firstError) {
+                if (firstError?.name === 'TimeoutError') throw firstError;
+                await new Promise(resolve => setTimeout(resolve, 600));
+                return send();
+            }
+        };
+        doFetch()
             .then(async (response) => {
                 const text = await response.text();
                 let data;
@@ -567,7 +656,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         if (request.action === 'agent:status') {
             (async () => {
                 const enabled = await isAgenticEnabled();
-                const saved = chrome.storage?.local ? await chrome.storage.local.get(['assistantAgenticOrigins']) : {};
+                const saved = chrome.storage?.local ? await chrome.storage.local.get('assistantAgenticOrigins') : {};
                 const origins = Array.isArray(saved?.assistantAgenticOrigins) ? saved.assistantAgenticOrigins : [];
                 return {ok: true, enabled, origins};
             })().then(sendResponse).catch(error => sendResponse({error: error.message}));
@@ -575,12 +664,10 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         }
         if (request.action === 'agent:bootstrap') {
             (async () => {
-                if (!sender.tab?.id || !/^https?:/.test(sender.url || sender.tab.url || '')) {
+                if (!sender.tab?.id || !/^https?:\/\//.test(sender.url || sender.tab.url || '')) {
                     return {ok: false, enabled: false, error: 'Agentic bootstrap requires a web tab.'};
                 }
-                if (!(await isAgenticEnabled())) {
-                    return {ok: true, enabled: false};
-                }
+                if (!(await isAgenticEnabled())) return {ok: true, enabled: false};
                 await chrome.scripting?.executeScript({
                     target: {tabId: sender.tab.id, frameIds: [sender.frameId || 0]},
                     files: ['agentic-policy.js', 'agentic-extractor.js', 'agentic-executor.js', 'agentic-monitor.js'],
@@ -591,47 +678,41 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         }
         if (request.action === 'agent:api') {
             const allowedAgentRoutes: Record<string, string[]> = {
-                '/agent/status': ['GET'],
-                '/agent/plan': ['POST'],
-                '/agent/tasks': ['GET', 'POST'],
-                '/agent/sessions/heartbeat': ['POST'],
-                '/agent/memory/experiences': ['GET'],
-                '/agent/memory/omnimind/health': ['GET'],
-                '/agent/memory/omnimind/tasks': ['GET'],
+                '/agent/status': ['GET'], '/agent/plan': ['POST'], '/agent/tasks': ['GET', 'POST'],
+                '/agent/sessions/heartbeat': ['POST'], '/agent/memory/experiences': ['GET'],
+                '/agent/memory/omnimind/health': ['GET'], '/agent/memory/omnimind/tasks': ['GET'],
             };
             const path = typeof request.path === 'string' ? request.path : '';
             const method = request.method || 'POST';
             const taskMatch = /^\/agent\/tasks\/[a-zA-Z0-9_-]{1,64}(?:\/(approve|cancel|pause|resume|step|recover|report|omnimind-save|omnimind-checkpoint))?$/.test(path);
             const sessionDeleteMatch = /^\/agent\/sessions\/[a-zA-Z0-9_-]{4,64}$/.test(path) && method === 'DELETE';
             const memoryDeleteMatch = /^\/agent\/memory\/experiences\/[a-zA-Z0-9_-]{4,64}$/.test(path) && method === 'DELETE';
-            const routeAllowed = allowedAgentRoutes[path]?.includes(method)
-                || sessionDeleteMatch
-                || memoryDeleteMatch
+            const routeAllowed = allowedAgentRoutes[path]?.includes(method) || sessionDeleteMatch || memoryDeleteMatch
                 || (taskMatch && (method === 'GET' || (method === 'POST' && /\/(approve|cancel|pause|resume|step|recover|omnimind-save|omnimind-checkpoint)$/.test(path))));
             if (!routeAllowed) {
                 sendResponse({error: 'Blocked Agentic API path or method'});
                 return false;
             }
             (async () => {
-                if (!(await isAgenticEnabled())) {
-                    return {ok: false, status: 403, error: 'Agentic mode is disabled.'};
+                if (!(await isAgenticEnabled())) return {ok: false, status: 403, error: 'Agentic mode is disabled.'};
+                const pageUrl = sender.url || sender.tab?.url || '';
+                let pageOrigin = '';
+                try { pageOrigin = new URL(pageUrl).origin; } catch { /* Reject below. */ }
+                const saved = chrome.storage?.local ? await chrome.storage.local.get('assistantAgenticOrigins') : {};
+                const allowedOrigins = Array.isArray(saved?.assistantAgenticOrigins) ? saved.assistantAgenticOrigins : [];
+                const readOnlyStatus = path === '/agent/status' && method === 'GET';
+                if (!sender.tab?.id || !pageOrigin || (!readOnlyStatus && !allowedOrigins.includes(pageOrigin))) {
+                    return {ok: false, status: 403, error: 'Agentic access requires this page to be authorized.'};
                 }
                 const {url, token} = await agenticConnection();
-                if (!token) {
-                    return {ok: false, status: 401, error: 'Agentic API token is required in popup settings.'};
-                }
+                if (!token) return {ok: false, status: 401, error: 'Agentic API token is required in popup settings.'};
                 let body: string | undefined;
                 try { body = request.body === undefined ? undefined : JSON.stringify(request.body); }
                 catch { return {error: 'Invalid Agentic request body'}; }
                 const response = await fetch(`${url}${path}`, {
-                    signal: AbortSignal.timeout(60000),
-                    method,
-                    headers: {
-                        'Content-Type': 'application/json',
-                        Authorization: `Bearer ${token}`,
-                    },
-                    body,
-                    redirect: 'error',
+                    signal: AbortSignal.timeout(60000), method,
+                    headers: {'Content-Type': 'application/json', Authorization: `Bearer ${token}`},
+                    body, redirect: 'error',
                 });
                 const text = await response.text();
                 let data;

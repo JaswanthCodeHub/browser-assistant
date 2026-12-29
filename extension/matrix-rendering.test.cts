@@ -72,3 +72,52 @@ test('canonicalizing a matrix question repeatedly is idempotent',()=>{
     assert.equal(one.promptText,two.promptText);
     assert.equal(one.identityText,two.identityText);
 });
+
+test('CCBP MathJax CHTML keeps one matrix and one trailing expression',()=>{
+    const math = (source, body) => `<span class="mjx-chtml MathJax_CHTML" role="presentation">
+        <span class="mjx-math" aria-hidden="true">visual copy</span>
+        <span class="MJX_Assistive_MathML" role="presentation"><math>${body}</math></span></span>
+        <script type="math/tex">${source}</script>`;
+    const prompt = `If ${math(`A=${tex(A)}`, `<mi>A</mi><mo>=</mo>${table(A)}`)} then find
+        ${math('2A?', '<mn>2</mn><mi>A</mi><mo>?</mo>')}`;
+    const markup = `<main><div id="generic-question-wrapper-id">${prompt}</div>
+        ${OPTIONS.map((rows,index)=>`<label><input type="radio" name="matrix" value="${index}">
+            ${math(tex(rows),table(rows))}</label>`).join('')}<button>Submit</button></main>`;
+    const {document,adapter}=fixture(markup);
+    const question=adapter.getQuestion(document);
+    assert.equal(question.text.replace(/\s+/g,' ').trim(),'If A=[[4,-1,3],[2,5,0],[-2,1,6]] then find 2A?');
+    assert.ok(!question.text.includes('visual copy'));
+    assert.deepEqual(Array.from(question.options,option=>option.text),OPTIONS.map(rows=>JSON.stringify(rows)));
+});
+
+test('CCBP separate CHTML matrices produce one strict subtraction prompt',()=>{
+    const wrap = (source, body) => `<span class="mjx-chtml MathJax_CHTML" role="presentation">
+        <span class="mjx-math" aria-hidden="true">flattened copy</span>
+        <span class="MJX_Assistive_MathML"><math>${body}</math></span></span>
+        <script type="math/tex">${source}</script>`;
+    const prompt = `If ${wrap(`A=${tex(A)}`,`<mi>A</mi><mo>=</mo>${table(A)}`)},
+        ${wrap(`B=${tex(B)}`,`<mi>B</mi><mo>=</mo>${table(B)}`)} Find A − B.`;
+    const markup = `<main><div id="generic-question-wrapper-id">${prompt}</div>
+        ${OPTIONS.map((rows,index)=>`<label><input type="radio" name="matrix" value="${index}">
+            ${wrap(tex(rows),table(rows))}</label>`).join('')}<button>Submit</button></main>`;
+    const {document,adapter}=fixture(markup);
+    const question=adapter.getQuestion(document);
+    assert.equal(question.text.replace(/\s+/g,' ').replace(/\s+,/g,',').trim(),
+        `If A=${JSON.stringify(A)}, B=${JSON.stringify(B)} Find A − B.`);
+    assert.deepEqual(Array.from(question.options,option=>option.text),OPTIONS.map(rows=>JSON.stringify(rows)));
+});
+
+test('CCBP invisible MathJax space after a displayed matrix is omitted',()=>{
+    const wrap = (rows, suffix='') => `<span class="mjx-chtml MathJax_CHTML" role="presentation">
+        <span class="mjx-math" aria-hidden="true">visual matrix</span>
+        <span class="MJX_Assistive_MathML"><math><mrow>${table(rows)}<mo>${suffix}</mo></mrow></math></span></span>
+        <script type="math/tex">${tex(rows)}${suffix}</script>`;
+    const markup = `<main><div id="generic-question-wrapper-id">If A=${wrap(A)},B=${wrap(B)} Find A − B.</div>
+        ${OPTIONS.map((rows,index)=>`<label><input type="radio" name="matrix" value="${index}">
+            ${wrap(rows,index ? '\u200B' : '')}</label>`).join('')}<button>Submit</button></main>`;
+    const {document,adapter}=fixture(markup);
+    const question=adapter.getQuestion(document);
+    assert.deepEqual(Array.from(question.options,option=>option.text),OPTIONS.map(rows=>JSON.stringify(rows)));
+    assert.equal(question.text.replace(/\s+/g,' ').replace(/\s*([=,])\s*/g,'$1').trim(),
+        `If A=${JSON.stringify(A)},B=${JSON.stringify(B)} Find A − B.`);
+});

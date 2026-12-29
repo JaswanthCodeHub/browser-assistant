@@ -77,6 +77,13 @@ interface AssistantMessageResponse {
         groq_configured?: boolean;
         vision_question_context?: boolean;
         vision_batching?: boolean;
+        answer?: string;
+        recognized_question?: string;
+        page_chars?: number;
+        screen_used?: boolean;
+        history_turns?: number;
+        model?: string;
+        uncertain?: boolean;
         detail?: string | { code?: string; language?: string; message?: string; errors?: string[] }
             | { loc?: (string | number)[]; msg?: string }[];
         message?: string;
@@ -106,6 +113,23 @@ interface AssistantOnlineIdeQuestion {
     targetFileAmbiguous?: boolean;
     targetFileUnsupported?: boolean;
 }
+interface AssistantBackendIdeQuestion {
+    questionId: string;
+    workspace: string;
+    submitCommand: string;
+    title: string;
+    text: string;
+    predefinedFiles: string[];
+    targetFiles: string[];
+    isBackend: boolean;
+    url: string;
+    savedAt: number;
+}
+interface AssistantBackendIdeInfo {
+    workspace: string;
+    questionId: string;
+    kind: 'ccbp-ide' | 'ccbp-playground' | 'topin-ide';
+}
 interface AssistantBatch {
     title?: string;
     href?: string;
@@ -126,6 +150,9 @@ interface AssistantAutomationState {
     batch?: AssistantBatch;
     pendingNavigation?: boolean;
     codingQuestionText?: string;
+    waitingForInstructor?: boolean;
+    singleQuestion?: boolean;
+    selectOnly?: boolean;
 }
 interface AssistantJournalSession {
     path: string;
@@ -194,9 +221,15 @@ interface Window {
         readonly targets: object[];
     };
     BrowserAssistantCoding: {
-        getQuestion(doc: Document, location?: Location): any;
+        getQuestion(doc: Document, locationOrPreferred?: Location | string | null): any;
+        setPreferredLanguage?(doc: Document, preferredLanguage?: string | null): boolean;
         getOnlineIdeQuestion(doc: Document, location?: Location): AssistantOnlineIdeQuestion;
+        getBackendIdeQuestion?(doc: Document, location?: Location, allowAnyQuestion?: boolean): AssistantBackendIdeQuestion | null;
+        parseIdeUrl?(location?: Location): AssistantBackendIdeInfo | null;
+        extractActiveIdeFilePath?(doc: Document): string;
+        buildTerminalCreateCommand?(files: Record<string, string>, doNotModify?: string[]): string;
         getSubmit(doc: Document, question?): HTMLElement;
+        getRun?(doc: Document): HTMLElement | null;
         getResult(doc: Document): string;
         getFailureFeedback(doc: Document): string;
         getDescriptionTab(doc: Document): HTMLElement;

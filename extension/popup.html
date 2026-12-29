@@ -27,6 +27,59 @@
             <button id="save-backend" type="button">Save backend</button>
             <p id="backend-settings-status" role="status" hidden></p>
         </section>
+        <section class="popup-card" id="presentation-workspace-card" aria-labelledby="pw-title">
+            <div class="pw-card-head">
+                <h2 id="pw-title">Presentation Workspace</h2>
+                <span id="pw-status-badge" class="pw-badge">Inactive</span>
+            </div>
+            <label class="pw-toggle-row"><input id="pw-enabled" type="checkbox"> Enable Presentation Workspace</label>
+            <div id="pw-body" hidden>
+                <div class="pw-detect-row">
+                    <span id="pw-display-summary">Checking displays…</span>
+                    <button id="pw-detect-displays" type="button">Detect displays</button>
+                </div>
+                <div id="pw-preview" class="pw-preview" aria-label="Display arrangement preview"></div>
+                <div class="pw-dims-grid">
+                    <div class="popup-field">
+                        <label for="pw-theme">Theme</label>
+                        <select id="pw-theme">
+                            <option value="light">Light</option>
+                            <option value="dark">Dark</option>
+                            <option value="auto">Auto</option>
+                        </select>
+                    </div>
+                    <div class="popup-field">
+                        <label for="pw-width">Width</label>
+                        <input id="pw-width" type="number" min="340" max="720" step="10">
+                    </div>
+                    <div class="popup-field">
+                        <label for="pw-height">Height</label>
+                        <input id="pw-height" type="number" min="420" max="1080" step="10">
+                    </div>
+                </div>
+                <div class="pw-actions-row">
+                    <button id="pw-start" class="pw-btn-primary" type="button">Start Workspace</button>
+                    <button id="pw-restore-default" type="button">Restore Default</button>
+                    <button id="pw-stop" type="button">Stop</button>
+                </div>
+                <p id="pw-notice" role="status" hidden></p>
+                <p id="pw-error" role="alert" hidden></p>
+                <details id="pw-share-guide" class="pw-guide">
+                    <summary>Screen-share safety guide</summary>
+                    <div class="popup-field">
+                        <label for="pw-share-app">App</label>
+                        <select id="pw-share-app">
+                            <option value="teams">Microsoft Teams</option>
+                            <option value="meet">Google Meet</option>
+                            <option value="zoom">Zoom</option>
+                            <option value="obs">OBS Studio</option>
+                            <option value="windows">Windows Screen Recording</option>
+                        </select>
+                    </div>
+                    <div id="pw-share-steps"></div>
+                </details>
+            </div>
+        </section>
         <section class="popup-card" aria-labelledby="agentic-settings-title">
             <h2 id="agentic-settings-title">Agentic V3 (Experimental)</h2>
             <label><input id="agentic-enabled" type="checkbox"> Enable Agentic task monitor</label>
@@ -47,6 +100,7 @@
             <div class="shortcut-row"><span>Select without submitting</span> <kbd>⇧3</kbd></div>
         </section>
     </main>
+    <script src="presentation-workspace.js"></script>
     <script src="popup.js"></script>
 </body>
 </html>

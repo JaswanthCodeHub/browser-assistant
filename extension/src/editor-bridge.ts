@@ -36,10 +36,42 @@ function browserAssistantEditor(operation: string, selector: string, expected: s
         if (node.matches('.monaco-editor')) {
             const editors = window.monaco?.editor?.getEditors?.() || [];
             const editor = editors.find(item => item.getDomNode() === node);
-            if (!editor || editor.getOption(window.monaco.editor.EditorOption.readOnly)) throw new Error('Monaco editor API is unavailable or read-only.');
-            const model = editor.getModel();
-            read = () => model.getValue();
-            write = code => { editor.pushUndoStop(); editor.executeEdits('browser-assistant', [{ range: model.getFullModelRange(), text: code }]); editor.pushUndoStop(); };
+            if (editor) {
+                if (editor.getOption(window.monaco.editor.EditorOption.readOnly)) throw new Error('Monaco editor API is unavailable or read-only.');
+                const model = editor.getModel();
+                read = () => model.getValue();
+                write = code => { editor.pushUndoStop(); editor.executeEdits('browser-assistant', [{ range: model.getFullModelRange(), text: code }]); editor.pushUndoStop(); };
+            } else {
+                const inputArea = node.querySelector('textarea.inputarea') as HTMLTextAreaElement | null;
+                if (!inputArea) throw new Error('Monaco editor API is unavailable or read-only.');
+                read = () => {
+                    const lines = [...node.querySelectorAll('.view-lines .view-line')];
+                    return lines.length
+                        ? lines.map(l => (l.textContent || '').replace(/\u00a0/g, ' ')).join('\n')
+                        : (inputArea.value || '');
+                };
+                write = code => {
+                    inputArea.focus();
+                    try { document.execCommand('selectAll', false); } catch {}
+                    let inserted = false;
+                    try { inserted = document.execCommand('insertText', false, code); } catch {}
+                    if (!inserted) {
+                        try {
+                            if (typeof DataTransfer !== 'undefined' && typeof ClipboardEvent !== 'undefined') {
+                                const dt = new DataTransfer();
+                                dt.setData('text/plain', code);
+                                const ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
+                                inserted = !inputArea.dispatchEvent(ev);
+                            }
+                        } catch {}
+                    }
+                    if (!inserted) {
+                        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(inputArea, code);
+                        inputArea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertReplacementText', data: code }));
+                        inputArea.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                };
+            }
         } else if (node.matches('.ace_editor')) {
             const editor = node.env?.editor;
             if (!editor || editor.getReadOnly()) throw new Error('Ace editor is unavailable or read-only.');

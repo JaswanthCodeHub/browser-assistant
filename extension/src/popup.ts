@@ -1,25 +1,31 @@
 // Popup health check script
 const el = document.getElementById('server-status');
-new Promise<{ groq_configured?: boolean }>((resolve, reject) => {
-    chrome.runtime.sendMessage(
-        { action: 'apiRequest', path: '/health', method: 'GET' },
-        (response) => {
-            if (chrome.runtime.lastError || !response || response.error || !response.ok) {
-                reject(new Error(response?.error || 'Server unavailable'));
-                return;
-            }
-            resolve(response.data);
-        },
-    );
-})
-    .then(d => {
-        el.textContent = d.groq_configured ? 'online (Groq ✓)' : 'online (no Groq key)';
-        el.className = 'online';
+function checkPopupHealth() {
+    if (!el) return;
+    el.textContent = 'Checking…';
+    el.className = '';
+    new Promise<{ groq_configured?: boolean }>((resolve, reject) => {
+        chrome.runtime.sendMessage(
+            { action: 'apiRequest', path: '/health', method: 'GET' },
+            (response) => {
+                if (chrome.runtime.lastError || !response || response.error || !response.ok) {
+                    reject(new Error(response?.error || 'Server unavailable'));
+                    return;
+                }
+                resolve(response.data);
+            },
+        );
     })
-    .catch(() => {
-        el.textContent = 'offline';
-        el.className = 'offline';
-    });
+        .then(d => {
+            el.textContent = d.groq_configured ? 'online (Groq ✓)' : 'online (no Groq key)';
+            el.className = 'online';
+        })
+        .catch(() => {
+            el.textContent = 'offline';
+            el.className = 'offline';
+        });
+}
+checkPopupHealth();
 
 const backendUrl = document.querySelector<HTMLInputElement>('#backend-url');
 const backendToken = document.querySelector<HTMLInputElement>('#backend-token');
@@ -29,6 +35,14 @@ void chrome.storage.local.get(['assistantBackendUrl', 'assistantBackendToken']).
     if (backendUrl) backendUrl.value = typeof saved.assistantBackendUrl === 'string' ? saved.assistantBackendUrl : '';
     if (backendToken) backendToken.value = typeof saved.assistantBackendToken === 'string' ? saved.assistantBackendToken : '';
 });
+for (const input of [backendUrl, backendToken]) {
+    input?.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+            event.preventDefault();
+            saveBackend?.click();
+        }
+    });
+}
 saveBackend?.addEventListener('click', async () => {
     try {
         const rawUrl = backendUrl?.value.trim() || '';
@@ -44,6 +58,7 @@ saveBackend?.addEventListener('click', async () => {
         await chrome.storage.local.set({assistantBackendUrl: rawUrl, assistantBackendToken: token});
         backendSettingsStatus!.textContent = `Saved: ${rawUrl || 'http://127.0.0.1:8000'}`;
         backendSettingsStatus!.hidden = false;
+        checkPopupHealth();
     } catch (error) {
         backendSettingsStatus!.textContent = error.message;
         backendSettingsStatus!.hidden = false;
@@ -64,9 +79,7 @@ saveAgenticBtn?.addEventListener('click', async () => {
     try {
         const enabled = Boolean(agenticEnabledInput?.checked);
         const token = agenticTokenInput?.value.trim() || '';
-        if (enabled && !token) {
-            throw Error('An Agentic API token is required before enabling Agentic V3.');
-        }
+        if (enabled && !token) throw Error('An Agentic API token is required before enabling Agentic V3.');
         await chrome.storage.local.set({assistantAgenticEnabled: enabled, assistantAgenticToken: token});
         if (agenticSettingsStatus) {
             agenticSettingsStatus.textContent = enabled ? 'Agentic V3 enabled (token saved).' : 'Agentic V3 disabled.';
@@ -132,3 +145,159 @@ if (separatePanelButton) {
         }
     });
 }
+
+// ── Presentation Workspace popup controller ─────────────────────────────────────
+(() => {
+    const pwEnabled = document.querySelector<HTMLInputElement>('#pw-enabled');
+    const pwBody = document.getElementById('pw-body');
+    const pwBadge = document.getElementById('pw-status-badge');
+    const pwDetect = document.querySelector<HTMLButtonElement>('#pw-detect-displays');
+    const pwSummary = document.getElementById('pw-display-summary');
+    const pwPreview = document.getElementById('pw-preview');
+    const pwTheme = document.querySelector<HTMLSelectElement>('#pw-theme');
+    const pwWidth = document.querySelector<HTMLInputElement>('#pw-width');
+    const pwHeight = document.querySelector<HTMLInputElement>('#pw-height');
+    const pwStart = document.querySelector<HTMLButtonElement>('#pw-start');
+    const pwRestore = document.querySelector<HTMLButtonElement>('#pw-restore-default');
+    const pwStop = document.querySelector<HTMLButtonElement>('#pw-stop');
+    const pwNotice = document.getElementById('pw-notice');
+    const pwError = document.getElementById('pw-error');
+    const pwShareApp = document.querySelector<HTMLSelectElement>('#pw-share-app');
+    const pwShareSteps = document.getElementById('pw-share-steps');
+    if (!pwEnabled || !pwBody || typeof PresentationWorkspace === 'undefined') return;
+
+    function resolveTone(theme: string): 'light' | 'dark' {
+        if (theme === 'dark') return 'dark';
+        if (theme === 'auto' && typeof window.matchMedia === 'function') {
+            return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        }
+        return 'light';
+    }
+
+    function screenHint() {
+        return {
+            availLeft: (window.screen as any).availLeft ?? 0,
+            availTop: (window.screen as any).availTop ?? 0,
+            availWidth: window.screen.availWidth,
+            availHeight: window.screen.availHeight,
+            width: window.screen.width,
+            height: window.screen.height,
+            devicePixelRatio: window.devicePixelRatio || 1,
+        };
+    }
+
+    function renderShareGuide(preset: string, plan: any) {
+        if (!pwShareSteps) return;
+        const guidance = PresentationWorkspace.getShareAppGuidance(
+            preset as any,
+            Boolean(plan?.singleDisplayMode),
+            plan?.presentationDisplay?.name || 'Primary Display',
+        );
+        pwShareSteps.replaceChildren();
+        const summary = document.createElement('p');
+        summary.textContent = guidance.summary;
+        const list = document.createElement('ol');
+        for (const step of guidance.steps) {
+            const li = document.createElement('li');
+            li.textContent = step;
+            list.appendChild(li);
+        }
+        const note = document.createElement('p');
+        note.className = 'pw-muted';
+        note.textContent = guidance.note;
+        pwShareSteps.append(summary, list, note);
+    }
+
+    function renderState(payload: any) {
+        const settings = payload?.settings;
+        const state = payload?.state;
+        const plan = payload?.plan;
+        if (!settings || !state || !plan) return;
+        pwEnabled.checked = Boolean(settings.enabled);
+        pwBody.hidden = !settings.enabled;
+        document.body.dataset.tone = resolveTone(settings.theme || 'light');
+        if (pwTheme) pwTheme.value = settings.theme || 'light';
+        if (pwWidth) pwWidth.value = String(settings.panelWidth || 440);
+        if (pwHeight) pwHeight.value = String(settings.panelHeight || 720);
+        if (pwShareApp) pwShareApp.value = settings.shareAppPreset || 'teams';
+        if (pwBadge) {
+            pwBadge.textContent = !settings.enabled
+                ? 'Inactive'
+                : state.status === 'error'
+                ? 'Error'
+                : state.status === 'active'
+                ? 'Active'
+                : state.status === 'single-display-fallback'
+                ? 'Single-Display'
+                : plan.singleDisplayMode
+                ? 'Ready (Single-Display)'
+                : 'Ready';
+        }
+        if (pwSummary) {
+            const extCount = plan.extendedDisplays?.length ?? plan.displays?.length ?? 1;
+            pwSummary.textContent = extCount > 1
+                ? `${extCount} extended displays · Workspace -> ${plan.workspaceDisplay?.name || 'Secondary Display'}`
+                : '1 display active · Single-Display Fallback';
+        }
+        if (pwPreview) {
+            const boxes = PresentationWorkspace.computeArrangementLayout(plan.displays || [], settings, plan);
+            pwPreview.replaceChildren();
+            for (const box of boxes) {
+                const el = document.createElement('div');
+                el.className = 'pw-preview-box';
+                el.dataset.role = box.role;
+                el.style.left = `${box.leftPct}%`;
+                el.style.top = `${box.topPct}%`;
+                el.style.width = `${box.widthPct}%`;
+                el.style.height = `${box.heightPct}%`;
+                const title = document.createElement('span');
+                title.textContent = box.label;
+                const dims = document.createElement('span');
+                dims.textContent = box.dimensionsLabel;
+                el.append(title, dims);
+                pwPreview.appendChild(el);
+            }
+        }
+        if (pwNotice) {
+            const note = state.recoveryNotice || plan.recoveryNotice || '';
+            pwNotice.textContent = note;
+            pwNotice.hidden = !note;
+        }
+        if (pwError) {
+            const err = state.lastError || '';
+            pwError.textContent = err;
+            pwError.hidden = !err;
+        }
+        renderShareGuide(settings.shareAppPreset || 'teams', plan);
+    }
+
+    async function sendPw(action: string, extra?: object) {
+        const res = await chrome.runtime.sendMessage({ action, screenHint: screenHint(), ...(extra || {}) });
+        if (res?.ok) renderState(res);
+        else if (res?.error && pwError) {
+            pwError.textContent = res.error;
+            pwError.hidden = false;
+        }
+        return res;
+    }
+
+    pwEnabled.addEventListener('change', () => void sendPw('presentation:updateSettings', { settings: { enabled: pwEnabled.checked } }));
+    pwDetect?.addEventListener('click', () => void sendPw('presentation:syncDisplays'));
+    pwTheme?.addEventListener('change', () => void sendPw('presentation:updateSettings', { settings: { theme: pwTheme.value } }));
+    pwWidth?.addEventListener('change', () => void sendPw('presentation:updateSettings', { settings: { panelWidth: Number(pwWidth.value) } }));
+    pwHeight?.addEventListener('change', () => void sendPw('presentation:updateSettings', { settings: { panelHeight: Number(pwHeight.value) } }));
+    pwShareApp?.addEventListener('change', () => void sendPw('presentation:updateSettings', { settings: { shareAppPreset: pwShareApp.value } }));
+    pwRestore?.addEventListener('click', () => void sendPw('presentation:restoreDefault'));
+    pwStop?.addEventListener('click', () => void sendPw('presentation:stop'));
+    pwStart?.addEventListener('click', async () => {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        await sendPw('presentation:start', { targetTabId: tab?.id });
+    });
+
+    chrome.storage?.onChanged?.addListener(changes => {
+        if (changes?.assistantPresentationWorkspaceSettings || changes?.assistantPresentationWorkspaceState) {
+            void sendPw('presentation:getState');
+        }
+    });
+    void sendPw('presentation:getState');
+})();

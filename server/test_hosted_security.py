@@ -39,6 +39,11 @@ class HostedSecurityTests(unittest.TestCase):
             self.assertEqual(client.get('/probe').status_code, 400)
             self.assertEqual(client.get('/probe', headers={'Host': 'localhost'}).status_code, 200)
 
+    def test_custom_host_is_not_enabled_without_a_token(self):
+        with self.client(token='', extra='api.example.test') as client:
+            self.assertEqual(client.get('/probe', headers={'Host': 'api.example.test'}).status_code, 400)
+            self.assertEqual(client.get('/probe', headers={'Host': 'localhost'}).status_code, 200)
+
     def test_cross_site_origin_stays_blocked_even_with_correct_password(self):
         with self.client() as client:
             self.assertEqual(client.get('/probe', headers={'Authorization': 'Bearer fixture-password',

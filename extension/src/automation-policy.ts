@@ -13,6 +13,32 @@
             capabilities: { detect: true, read: true, fill: true, select: true, click: true, navigate: true, validate: true, submit: true },
         },
         {
+            id: 'sidus-net',
+            origins: ['https://www.sidus.net', 'https://sidus.net'],
+            domainSuffix: 'sidus.net',
+            paths: [],
+            adapter: 'semantic-mcq',
+            pageTypes: ['practice', 'quiz', 'code'],
+            capabilities: { detect: true, read: true, fill: true, select: true, click: true, navigate: true, validate: true, submit: true },
+        },
+        {
+            id: 'topin-tech',
+            origins: ['https://www.topin.tech', 'https://topin.tech'],
+            domainSuffix: 'topin.tech',
+            paths: [],
+            adapter: 'semantic-mcq',
+            pageTypes: ['practice', 'quiz', 'code'],
+            capabilities: { detect: true, read: true, fill: true, select: true, click: true, navigate: true, validate: true, submit: true },
+        },
+        {
+            id: 'aurora-admissions',
+            origins: ['https://admissions.aurora.edu.in'],
+            paths: [],
+            adapter: 'semantic-mcq',
+            pageTypes: ['practice', 'quiz', 'code'],
+            capabilities: { detect: true, read: true, fill: true, select: true, click: true, navigate: true, validate: true, submit: true },
+        },
+        {
             id: 'ccbp-learning-practice',
             origins: ['https://learning.ccbp.in'],
             paths: [],
@@ -45,7 +71,8 @@
         try { url = new URL(location.href); } catch { return null; }
         if (!['http:', 'https:'].includes(url.protocol)) return null;
         const origin = url.origin;
-        return targets.find((target) => target.origins.includes(origin)
+        const hostname = url.hostname;
+        return targets.find((target) => (target.origins.includes(origin) || (target.domainSuffix && (hostname === target.domainSuffix || hostname.endsWith('.' + target.domainSuffix))))
             && (!target.paths?.length || target.paths.some((path) => location.pathname === path || location.pathname.startsWith(path)))
             && (!target.marker || doc.querySelector(target.marker))) || {
             id: `website:${origin}`,
@@ -93,6 +120,17 @@
         id: 'semantic-mcq',
         getQuestion(doc) {
             const visible = (element) => element.getClientRects().length > 0;
+            // Login, signup, and OTP screens never contain practice questions.
+            if ([...doc.querySelectorAll('input[type="password"]')].some(el => visible(el) && !el.closest('#assistant-root'))) {
+                return null;
+            }
+            try {
+                const path = doc.defaultView?.location?.pathname || '';
+                if (/\/(?:login|sign-?in|sign-?up|register|auth|sso|forgot-password|reset-password|otp|verify-otp)(?:\/|$)/i.test(path)
+                    && !doc.querySelector('.ace_editor,.monaco-editor,.CodeMirror,#generic-question-container')) {
+                    return null;
+                }
+            } catch {}
             const preserveMatrices = (clone) => {
                 const number = value => {
                     const text = value.trim().replace(/−/g, '-').replace(/^([+-])\s+/, '$1');
@@ -130,7 +168,7 @@
                         }
                         text = text.replace(token, matrix);
                     }
-                    return text.replace(/−/g, '-').replace(/\s+/g, '').trim();
+                    return text.replace(/−/g, '-').replace(/\s+/g, '').replace(/\u200B+$/g, '').trim();
                 };
                 for (const math of clone.querySelectorAll('math')) {
                     const tables = math.querySelectorAll('mtable');
@@ -154,8 +192,8 @@
                     }
                     if (!valid) continue;
                     copy.querySelectorAll('annotation,annotation-xml').forEach(node => node.remove());
-                    const source = (copy.textContent || '').replace(/−/g, '-').replace(/\s+/g, '');
-                    const renderer = math.closest('.katex,mjx-container,.MathJax') || math;
+                    const source = (copy.textContent || '').replace(/−/g, '-').replace(/\s+/g, '').replace(/\u200B+$/g, '');
+                    const renderer = math.closest('.katex,mjx-container,.MathJax,.MathJax_CHTML,.mjx-chtml') || math;
                     renderer.replaceWith(doc.createTextNode(` ${source} `));
                 }
                 // Math renderers include both accessible MathML and a visual
@@ -165,6 +203,9 @@
                     const annotation = [...math.querySelectorAll('annotation')].find(node =>
                         node.getAttribute('encoding')?.toLowerCase() === 'application/x-tex');
                     let source = annotation?.textContent?.trim();
+                    const renderer = math.closest('.katex,mjx-container,.MathJax,.MathJax_CHTML,.mjx-chtml') || math;
+                    if (!source && renderer.nextElementSibling?.matches('script[type="math/tex"]'))
+                        source = renderer.nextElementSibling.textContent?.trim();
                     if (!source && math.querySelector('mfrac')) {
                         const serialize = node => {
                             const children = [...node.children];
@@ -181,8 +222,8 @@
                     }
                     if (source) {
                         const matrix = canonicalSource(source);
-                        const renderer = math.closest('.katex,mjx-container,.MathJax') || math;
-                        renderer.replaceWith(doc.createTextNode(matrix === null ? ` $${source}$ ` : ` ${matrix} `));
+                        const simple = /^[A-Za-z0-9+−\-=?.\s]+$/.test(source);
+                        renderer.replaceWith(doc.createTextNode(matrix === null ? ` ${simple ? source : `$${source}$`} ` : ` ${matrix} `));
                     }
                 }
                 const rawMath = node => {
@@ -195,7 +236,7 @@
                 };
                 rawMath(clone);
             };
-            const textOf = (element, preserveCode = false) => {
+            const textOf = (element, preserveLines = false) => {
                 if (!element) return '';
                 const clone = element.cloneNode(true);
                 preserveMatrices(clone);
@@ -204,16 +245,27 @@
                     const source = typeof browserAssistantCachedMcqSnippet === 'function'
                         ? browserAssistantCachedMcqSnippet(editors[index]) : undefined;
                     if (typeof source === 'string') block.textContent = '\n' + source + '\n';
-                    else if (preserveCode) {
-                        const lines = [...editors[index].querySelectorAll('.ace_line,.view-line,.CodeMirror-line')];
-                        if (lines.length) block.textContent = '\n' + lines.map(line => line.textContent || '').join('\n') + '\n';
-                    }
                 });
                 clone.querySelectorAll('.ace_gutter,.line-numbers,.line-numbers-rows,.linenumber,.margin-view-overlays,script,style').forEach(node => node.remove());
-                if (preserveCode && element.querySelector('pre,code,.ace_editor,.CodeMirror,.monaco-editor')) {
-                    return (clone.textContent || '').trim();
+                if (preserveLines) {
+                    return (clone.textContent || '').replace(/\r\n?/g, '\n').trim();
                 }
-                return (clone.textContent || '').replace(/\s+/g, ' ').trim();
+                const preservedBlocks = [];
+                for (const block of clone.querySelectorAll('pre,code,.ace_editor,.CodeMirror,.monaco-editor')) {
+                    if (block.parentElement?.closest('pre,code,.ace_editor,.CodeMirror,.monaco-editor')) continue;
+                    block.querySelectorAll('br').forEach(br => br.replaceWith(doc.createTextNode('\n')));
+                    const raw = (block.textContent || '').replace(/\r\n?/g, '\n');
+                    if (block.matches('pre,.ace_editor,.CodeMirror,.monaco-editor') || raw.includes('\n')) {
+                        const token = `__BA_CODE_BLOCK_${preservedBlocks.length}__`;
+                        preservedBlocks.push(raw.trimEnd());
+                        block.replaceWith(doc.createTextNode(` ${token} `));
+                    }
+                }
+                let value = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+                preservedBlocks.forEach((code, index) => {
+                    value = value.replace(new RegExp(`\\s*__BA_CODE_BLOCK_${index}__\\s*`), `\n${code.replace(/^\n+/, '')}\n`);
+                });
+                return value.trim();
             };
             const optionIdentity = element => {
                 if (!element) return '';
@@ -394,10 +446,10 @@
                 if (gapSet || phraseSet || (headings.length && /read the (?:text|comments|passage)/i.test(pageText))) return null;
             }
             const nativeRegion = doc.querySelector('#generic-question-container');
-            const nativeLabels = [...(nativeRegion?.querySelectorAll('.drag-and-drop-option-label') || [])]
-                .filter(label => visible(label) && label.parentElement?.querySelector('.drag-icon-container[draggable="true"]'));
+            const nativeLabels = [...(nativeRegion?.querySelectorAll('.drag-and-drop-option-label') || [])].filter(visible);
             const nativePrompt = nativeRegion?.querySelector('#generic-question-wrapper-id');
-            if (nativeLabels.length >= 2 && nativeLabels.length <= 30 && nativePrompt) {
+            if (nativeLabels.length >= 2 && nativeLabels.length <= 30 && nativePrompt
+                && nativeLabels.every(label => label.parentElement.querySelector('.drag-icon-container[draggable="true"]'))) {
                 const options = nativeLabels.map((label, index) => ({ index, text: textOf(label), node: label.parentElement }));
                 if (new Set(options.map(option => option.text)).size === options.length) return {
                     type: 'ordering', dragKind: 'native-ccbp', text: textOf(nativePrompt), container: nativeRegion, options,
@@ -412,7 +464,7 @@
                         const clone = region.cloneNode(true);
                         clone.querySelectorAll(`${dragSelector},button,[role="button"],script,style`).forEach(node => node.remove());
                         const prompt = textOf(clone);
-                        if (/rearrange|correct order|order the|sort the/i.test(prompt) && prompt.length < 7000) return {
+                        if (/rearrange|correct order|order the|sort the|\b(?:un)?jumbl(?:e|ed|ing)?\b|\bchronological(?:ly)?\b|\bsequence of (?:events|steps)\b/i.test(prompt) && prompt.length < 7000) return {
                             type: 'ordering', text: prompt, container: region, options: rows.map((row, index) => ({
                                 index, text: textOf(row), node: row,
                                 id: row.getAttribute('data-rbd-draggable-id') || row.getAttribute('data-rfd-draggable-id'),
@@ -421,8 +473,19 @@
                     }
                 }
             }
+            const uiCheckboxPattern = /^(?:remember\s*me|keep\s+me\s+(?:signed|logged)\s+in|stay\s+signed\s+in|show\s+password|accept.*terms|privacy\s*policy|agree\s+to)/i;
             const allControls = [...doc.querySelectorAll('input[type="radio"]:not(:disabled),input[type="checkbox"]:not(:disabled),[role="radio"]:not([aria-disabled="true"]),[role="checkbox"]:not([aria-disabled="true"])')]
-                .filter((control) => visible(control) || (control.matches('input[type="radio"],input[type="checkbox"]') && [...(control.labels || [])].some(visible)));
+                .filter((control) => visible(control) || (control.matches('input[type="radio"],input[type="checkbox"]') && [...(control.labels || [])].some(visible)))
+                .filter((control) => {
+                    if (control.closest('nav,aside,header,footer,#assistant-root')) return false;
+                    if (control.closest('form')?.querySelector('input[type="password"]')) return false;
+                    if (control.matches('input[type="checkbox"],[role="checkbox"]')) {
+                        const labelEl = control.labels?.[0] || control.closest('label');
+                        const lbl = (labelEl?.textContent || control.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+                        if (lbl && uiCheckboxPattern.test(lbl)) return false;
+                    }
+                    return true;
+                });
             const groups = new Map();
             for (const control of allControls) {
                 // Radio buttons with the same name are one question even when
@@ -461,10 +524,10 @@
                         || input?.closest('label')
                         || (control.matches('label') ? control : null);
                     const optionControl = label && input ? label : control;
-                    const optionText = textOf(label, true) || textOf(control, true) || control.getAttribute('aria-label') || control.getAttribute('value') || '';
+                    const optionText = textOf(label) || textOf(control) || control.getAttribute('aria-label') || control.getAttribute('value') || '';
                     return {
                         index, input, control: optionControl, node: label || control,
-                        text: optionText.trim(),
+                        text: optionText.replace(/\s+/g, ' ').trim(),
                         identityText: optionIdentity(label || control) || optionText.replace(/\s+/g, ' ').trim(),
                         isSelected: () => Boolean(input?.checked || optionControl.getAttribute('aria-checked') === 'true'),
                     };
@@ -616,24 +679,41 @@
                 });
             }
             if (candidates.length === 1 && candidates[0].options.every(option => option.text)) return candidates[0];
-            // Short-answer practice questions have no option controls.
-            const fields = [...doc.querySelectorAll('textarea:not(:disabled):not([readonly]),input[type="text"]:not(:disabled):not([readonly]),input[type="number"]:not(:disabled):not([readonly])')]
-                .filter(field => visible(field) && /answer/i.test(`${field.getAttribute('placeholder') || ''} ${field.getAttribute('aria-label') || ''}`)
-                    && !field.closest('.monaco-editor,.ace_editor,.CodeMirror'));
+            // Short-answer and reflective essay practice questions have no option controls.
+            const excludeSelector = '#assistant-root,#assistant-journal,#assistant-journal-countdown-badge,.monaco-editor,.ace_editor,.CodeMirror,.cm-editor,textarea[data-code-editor],textarea[name="code"],textarea[id="code"],textarea[name="source"],textarea[aria-label*="code" i],nav,aside,header,footer';
+            const isWritingInput = field => visible(field) && !field.closest(excludeSelector) && !field.matches('[readonly],[disabled],[aria-readonly="true"]')
+                && !(field.getAttribute('type') && !['text', 'number'].includes(field.getAttribute('type').toLowerCase()))
+                && !/^(?:search|email|username|user|login|otp)$/i.test(field.getAttribute('name') || '');
+            const allTextFields = [...doc.querySelectorAll('textarea:not(:disabled):not([readonly]),input[type="text"]:not(:disabled):not([readonly]),input[type="number"]:not(:disabled):not([readonly]),[contenteditable="true"]:not([aria-readonly="true"])')]
+                .filter(isWritingInput);
+            const labelledFields = allTextFields.filter(field => {
+                const labelText = [
+                    field.getAttribute('placeholder') || '',
+                    field.getAttribute('aria-label') || '',
+                    field.getAttribute('name') || '',
+                    field.getAttribute('id') || '',
+                    ...(field.labels ? [...field.labels].map(l => l.textContent || '') : []),
+                ].join(' ');
+                return /answer|essay|reflect|reflection|response|write|draft|summary/i.test(labelText);
+            });
+            const fields = labelledFields.length === 1 ? labelledFields
+                : allTextFields.filter(f => f.tagName === 'TEXTAREA' || f.hasAttribute('contenteditable'));
             if (fields.length === 1) {
                 const input = fields[0];
+                const submitButtonPattern = /^(?:submit(?:\s+(?:answer|essay|reflection|response|assessment))?|save\s*(?:&|and)\s*(?:next|continue|submit))$/i;
                 for (let region = input.parentElement; region && region !== doc.body; region = region.parentElement) {
                     const submits = [...region.querySelectorAll('button,[role="button"],input[type="submit"]')]
-                        .filter(button => visible(button) && /^submit(?: answer)?$/i.test(textOf(button) || button.getAttribute('value') || button.getAttribute('aria-label') || ''));
+                        .filter(button => visible(button) && !button.closest('#assistant-root')
+                            && submitButtonPattern.test(textOf(button) || button.getAttribute('value') || button.getAttribute('aria-label') || ''));
                     const submit = submits.length === 1 ? submits[0] : null;
                     if (!submit) continue;
                     // CCBP's question body is separate from its changing skip
                     // countdown and feedback. Only the body identifies a question.
                     const promptRegion = region.querySelector('#generic-question-wrapper-id');
                     const clone = (promptRegion || region).cloneNode(true);
-                    clone.querySelectorAll('textarea,input,button,[role="button"],script,style,[role="timer"],[class*="SkipButtonContainer"],[class*="TimerText"],#next-button-container').forEach(node => node.remove());
+                    clone.querySelectorAll('textarea,input,[contenteditable="true"],button,[role="button"],script,style,[role="timer"],[class*="SkipButtonContainer"],[class*="TimerText"],#next-button-container').forEach(node => node.remove());
                     const prompt = readingText(clone);
-                    if (prompt.length >= 15 && prompt.length <= 7000) return {
+                    if (prompt.length >= 15 && prompt.length <= 12000) return {
                         type: 'short-answer', text: prompt, options: [], input, submit, container: region, form: input.closest('form'),
                     };
                     // The answer/actions wrapper may be separate from the prompt.
@@ -659,7 +739,7 @@
             if (explicitSubmits.length) return explicitSubmits.length === 1 ? explicitSubmits[0] : null;
             const namedSubmit = [...(_doc.querySelectorAll('button:not(:disabled),[role="button"]:not([aria-disabled="true"])'))]
                 .filter(enabled)
-                .filter((button) => /^(submit|check answer|submit answer|verify answer|save\s*&\s*next|save and next)$/i.test((button.innerText || button.textContent || button.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim()));
+                .filter((button) => /^(submit|check answer|submit answer|verify answer|save\s*&\s*next|save and next|save\s*&\s*continue|save and continue|submit\s*&\s*next)$/i.test((button.innerText || button.textContent || button.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim()));
             const local = namedSubmit.filter(button => scope?.contains(button));
             return local.length === 1 ? local[0] : local.length ? null : namedSubmit.length === 1 ? namedSubmit[0] : null;
         },
@@ -825,7 +905,7 @@
         getAdvance(doc) {
             const buttons = [...doc.querySelectorAll('button:not(:disabled),[role="button"]:not([aria-disabled="true"])')]
                 .filter((button) => button.getClientRects().length > 0);
-            const next = buttons.filter((button) => /^(next|continue)$/i.test((button.innerText || button.getAttribute('aria-label') || '').trim()));
+            const next = buttons.filter((button) => /^(next|next question|continue|save\s*&\s*continue|save and continue)$/i.test((button.innerText || button.getAttribute('aria-label') || '').trim()));
             return next.length === 1 ? next[0] : null;
         },
         isWaitingForInstructor(doc) {
@@ -880,7 +960,7 @@
         isComplete(doc) {
             return [...doc.querySelectorAll('p,span,div,h1,h2,h3,h4')].some(node => node.getClientRects().length
                 && !node.closest('#assistant-root') && !node.children.length
-                && /^(?:quiz completed|quiz ended|the quiz has ended|quiz submitted(?: successfully)?|assessment submitted(?: successfully)?)[.!]?$/i.test((node.innerText || node.textContent || '').trim()));
+                && /^(?:quiz completed|quiz ended|the quiz has ended|quiz submitted(?: successfully)?|assessment submitted(?: successfully)?|assignment submitted(?: successfully)?)[.!]?$/i.test((node.innerText || node.textContent || '').trim()));
         },
     });
 

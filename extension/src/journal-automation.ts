@@ -3,7 +3,11 @@ function formatJournalTime(seconds: number) {
 }
 
 function isSidusJournalOrigin(origin: string) {
-    return origin === 'https://sidus.net' || origin === 'https://www.sidus.net';
+    const match = /^https?:\/\/([^/:]+)(?::\d+)?$/i.exec(String(origin || '').trim());
+    if (!match) return false;
+    const hostname = match[1].toLowerCase();
+    return hostname === 'sidus.net' || hostname.endsWith('.sidus.net')
+        || hostname === 'admissions.aurora.edu.in' || hostname.endsWith('.aurora.edu.in');
 }
 
 function browserAssistantJournal(global) {
@@ -111,11 +115,32 @@ function browserAssistantJournal(global) {
     const panel = document.createElement('section');
     panel.id = 'assistant-journal';
     panel.dataset.build = journalBuild;
-    panel.innerHTML = '<strong>Reflective Journal</strong><p data-info></p><p data-countdown></p><textarea aria-label="Your class experience and feelings" placeholder="Your actual class experience / feelings (optional)" rows="3"></textarea><button type="button">Fill &amp; Submit Journal</button><p role="status" aria-live="polite"></p>';
+    panel.innerHTML = '<strong>Reflective Journal</strong><p data-info></p><p data-countdown></p><textarea data-panel-control="journal-notes" aria-label="Your class experience and feelings" placeholder="Your actual class experience / feelings (optional)" rows="3"></textarea><button type="button" data-panel-control="journal-submit">Fill &amp; Submit Journal</button><p role="status" aria-live="polite"></p>';
     document.body.appendChild(panel);
     const controls = document.createElement('div');
-    controls.innerHTML = '<label>Subject <select data-subject aria-label="Journal subject"><option value="">Detect from page</option><option>Backend Development Fundamentals</option><option>Computer Organization and Architecture</option><option>Advanced Data Structures</option><option>Linear Algebra Essentials</option><option>Fundamentals of Artificial Intelligence</option><option>Foundation of Data Science</option></select></label><label>Module / Journal <select data-number aria-label="Journal number"><option value="">Detect from page</option>' + Array.from({length:10},(_,i)=>`<option value="${i+1}">${i+1}</option>`).join('') + '</select></label>';
+    controls.innerHTML = '<label>Subject <select data-subject data-panel-control="journal-subject" aria-label="Journal subject"><option value="">Detect from page</option><option>Backend Development Fundamentals</option><option>Computer Organization and Architecture</option><option>Advanced Data Structures</option><option>Linear Algebra Essentials</option><option>Fundamentals of Artificial Intelligence</option><option>Foundation of Data Science</option></select></label><label>Module / Journal <select data-number data-panel-control="journal-number" aria-label="Journal number"><option value="">Detect from page</option>' + Array.from({length:10},(_,i)=>`<option value="${i+1}">${i+1}</option>`).join('') + '</select></label>';
     panel.insertBefore(controls, panel.querySelector('textarea'));
+    const journalTextarea = panel.querySelector('textarea');
+    if (journalTextarea) {
+        journalTextarea.addEventListener('dragover', (e: DragEvent) => {
+            if (e.dataTransfer?.types?.includes('text/plain')) {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'copy';
+            }
+        });
+        journalTextarea.addEventListener('drop', (e: DragEvent) => {
+            const droppedText = e.dataTransfer?.getData('text/plain');
+            if (droppedText) {
+                e.preventDefault();
+                const start = journalTextarea.selectionStart || 0;
+                const end = journalTextarea.selectionEnd || 0;
+                const val = journalTextarea.value;
+                journalTextarea.value = val.substring(0, start) + droppedText + val.substring(end);
+                journalTextarea.selectionStart = journalTextarea.selectionEnd = start + droppedText.length;
+                journalTextarea.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+        });
+    }
     const status = panel.querySelector('[role=status]'), button = panel.querySelector('button');
     const countdown = panel.querySelector<HTMLElement>('[data-countdown]');
     const countdownKey = 'assistantJournalTimer';
@@ -198,25 +223,29 @@ function browserAssistantJournal(global) {
             if (publishedDeadline === pendingDeadline) publishedDeadline = undefined;
         }
     }
-    button.title = 'Fill & Submit Journal (Alt + J)';
-    button.setAttribute('aria-keyshortcuts', 'Alt+J');
+    button.title = 'Fill & Submit Journal (Alt + Shift + J)';
+    button.setAttribute('aria-keyshortcuts', 'Alt+Shift+J');
     const shortcutHint = document.createElement('p');
-    shortcutHint.textContent = 'Shortcut: Alt + J';
+    shortcutHint.textContent = 'Shortcut: Alt + Shift + J';
     panel.insertBefore(shortcutHint, status);
     const shortcutListener = event => {
-        if (!event.altKey || event.shiftKey || event.ctrlKey || event.metaKey || event.repeat || event.isComposing) return;
+        if (!event.altKey || event.ctrlKey || event.metaKey || event.repeat || event.isComposing) return;
         if (event.code !== 'KeyJ' && String(event.key).toLowerCase() !== 'j') return;
         if (!document.contains(panel) || storageKey !== `assistantJournal:${location.pathname}`) return;
         event.preventDefault();
-        if (!running && !button.disabled) button.click();
+        if (!running && !button.disabled) void startJournal();
     };
     document.addEventListener('keydown', shortcutListener, true);
+    let lastNotifiedState = '';
     function notify() {
+        const snapshot = JSON.stringify(controller.getState());
+        if (snapshot === lastNotifiedState) return;
+        lastNotifiedState = snapshot;
         document.dispatchEvent(new global.Event('assistant-journal-update'));
     }
     const controller = {
         path: location.pathname,
-        start() {button.click();},
+        start() {void startJournal();},
         stop() {
             generation++; draft = null; running = false; paused = false; submitting = false; starting = false;
             filled = false; waitingForTimer = false;
@@ -265,8 +294,11 @@ function browserAssistantJournal(global) {
             info = {subject, number};
             try { sessionStorage.setItem(storageKey, JSON.stringify(info)); } catch {}
         }
-        controls.hidden = Boolean(info);
-        panel.querySelector('[data-info]').textContent = info ? `${info.subject} · Module ${info.number} · 400 words (80 per section)` : 'Subject not detected yet. Select the subject and journal number below, or open Module Information.';
+        const nextHidden = Boolean(info);
+        if (controls.hidden !== nextHidden) controls.hidden = nextHidden;
+        const infoNode = panel.querySelector('[data-info]');
+        const infoText = info ? `${info.subject} · Module ${info.number} · 400 words (80 per section)` : 'Subject not detected yet. Select the subject and journal number below, or open Module Information.';
+        if (infoNode.textContent !== infoText) infoNode.textContent = infoText;
     }
     async function fillAndSubmit() {
         if (!draft || submitting || paused || starting) return;
@@ -334,7 +366,10 @@ function browserAssistantJournal(global) {
             if (paused) return;
             waitingForTimer = false;
             if (remaining === 0) throw Error('The portal timer expired. Check the journal status; no automatic click was sent.');
-            const candidates = [...document.querySelectorAll('button')].filter(b => !panel.contains(b) && b.getClientRects().length && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && /^Submit Journal$/i.test(b.textContent.trim()));
+            const allButtons = [...document.querySelectorAll<HTMLElement>('button,[role="button"]')].filter(b => !panel.contains(b) && b.getClientRects().length && !(b as HTMLButtonElement).disabled && b.getAttribute('aria-disabled') !== 'true');
+            const journalSubmits = allButtons.filter(b => /^Submit Journal$/i.test(b.textContent.trim()));
+            const fallbackSubmits = journalSubmits.length ? journalSubmits : allButtons.filter(b => /^Submit(?: Journal| Reflection)?$/i.test(b.textContent.trim()));
+            const candidates = fallbackSubmits;
             if (candidates.length !== 1) throw Error('Could not uniquely identify an enabled Submit Journal button. Content is filled; submit manually.');
             // Consume the draft before clicking: observers must never submit twice.
             draft = null;
@@ -355,7 +390,7 @@ function browserAssistantJournal(global) {
         } catch (error) { if (run === generation) {draft = null; filled = false; waitingForTimer = false; idleState = 'ERROR'; status.textContent = error.message;} }
         finally { if (run === generation) {submitting = false; if (!waitingForTimer) {running = false; global.BrowserAssistantJournalBusy = false; button.disabled = false;} notify();} }
     }
-    button.addEventListener('click', async () => {
+    const startJournal = async () => {
         if (running) return;
         try { assertCurrentPage(); } catch (error) {status.textContent = error.message; return;}
         refreshInfo();
@@ -399,7 +434,8 @@ function browserAssistantJournal(global) {
             notify();
             await fillAndSubmit();
         } catch (error) { if (run !== generation) return; draft = null; filled = false; waitingForTimer = false; running = false; idleState = 'ERROR'; global.BrowserAssistantJournalBusy = false; button.disabled = false; status.textContent = String(error.message); notify(); }
-    });
+    };
+    button.addEventListener('click', startJournal);
     refreshInfo();
     void loadCountdown();
     void updateCountdown();
@@ -415,9 +451,10 @@ function browserAssistantJournal(global) {
         const pending = JSON.parse(sessionStorage.getItem('assistantPendingJournal') || 'null');
         if (pending?.path === location.pathname && Date.now() - pending.createdAt < 300000) {
             sessionStorage.removeItem('assistantPendingJournal');
-            button.click();
+            void startJournal();
         }
     } catch { /* Opening the journal without auto-start remains available. */ }
+    lastNotifiedState = JSON.stringify(controller.getState());
     // Poll only the journal page; field discovery never changes platform restrictions.
     const timer = setInterval(() => {
         if (global.BrowserAssistantJournal?.current !== controller && global.BrowserAssistantJournal) {stopWatching(); return;}
@@ -480,7 +517,7 @@ if (typeof window !== 'undefined' && isSidusJournalOrigin(location.origin)) {
     if (!window.BrowserAssistantJournalListShortcut) {
         window.BrowserAssistantJournalListShortcut = true;
         document.addEventListener('keydown', event => {
-            if (!/^\/modules\/assessments\/assessments\/?$/.test(location.pathname) || !event.altKey || event.shiftKey || event.ctrlKey || event.metaKey || event.repeat || event.isComposing) return;
+            if (!/^\/modules\/assessments\/assessments\/?$/.test(location.pathname) || !event.altKey || event.ctrlKey || event.metaKey || event.repeat || event.isComposing) return;
             if (event.code !== 'KeyJ' && String(event.key).toLowerCase() !== 'j') return;
             event.preventDefault();
             window.BrowserAssistantJournal.start();

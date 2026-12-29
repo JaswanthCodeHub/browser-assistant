@@ -11,17 +11,18 @@ LANGUAGES = {
     'rust':'Rust','kotlin':'Kotlin','php':'PHP','sql':'SQL','ruby':'Ruby','swift':'Swift',
     'scala':'Scala','r':'R','dart':'Dart','bash':'Bash','html':'HTML','css':'CSS',
 }
-ALIASES = {'c++':'cpp','c#':'csharp','js':'javascript','ts':'typescript','py':'python',
-           'python3':'python','golang':'go','node.js':'javascript','nodejs':'javascript',
-           'postgres':'sql','postgresql':'sql','mysql':'sql','sqlite':'sql','tsql':'sql',
-           't-sql':'sql','mssql':'sql','oracle':'sql','plsql':'sql','shell':'bash'}
+ALIASES = {'c++':'cpp','gnu c++':'cpp','gcc c++':'cpp','g++':'cpp','c#':'csharp','js':'javascript','ts':'typescript','py':'python',
+           'python3':'python','py3':'python','c_cpp':'cpp','golang':'go','node.js':'javascript','nodejs':'javascript',
+           'jsx':'javascript','tsx':'typescript','postgres':'sql','postgresql':'sql','mysql':'sql',
+           'sqlite':'sql','sqlite3':'sql','tsql':'sql','t-sql':'sql','mssql':'sql','oracle':'sql','plsql':'sql','shell':'bash'}
 
 
 def normalize_language(value):
     if not isinstance(value, str) or not value.strip():
         return None
     value = re.sub(r'^(?:selected\s+)?language\s*:\s*', '', value.strip(), flags=re.I).lower()
-    match = re.fullmatch(r'(c\+\+|c#|t-sql|node\.?js|[a-z]+)(?:\s*(?:v)?\d[\w. -]*|\s*\([^\n]*\))?', value)
+    value = re.sub(r'\s+', ' ', value)
+    match = re.fullmatch(r'(gnu c\+\+|gcc c\+\+|g\+\+|c\+\+|c#|t-sql|c_cpp|node\.?js|[a-z]+)(?:\s*(?:gnu\+\+|v)?\d[\w. -]*)?(?:\s*\([^\n]*\))?', value)
     name = ALIASES.get(value, value)
     if name not in LANGUAGES and match:
         name = ALIASES.get(match[1], match[1])

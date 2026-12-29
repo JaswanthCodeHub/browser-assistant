@@ -4,10 +4,7 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const {parseHTML}=require('linkedom');
 const source=fs.readFileSync(`${__dirname}/content.js`,'utf8');
-function load(ctx,start,end){
-    if(!ctx.isClassQuizRoute)vm.runInContext(source.slice(source.indexOf('    function isClassQuizRoute('),source.indexOf('    let lastObservedAutomationUrl')),ctx);
-    vm.runInContext(source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start))),ctx);
-}
+function load(ctx,start,end){vm.runInContext(source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start))),ctx);}
 function fixture(html){
     const {document,window}=parseHTML(`<html><body>${html}</body></html>`);
     window.HTMLElement.prototype.getClientRects=function(){return this.hidden||this.closest('[hidden]')?[]:[{}];};
@@ -117,6 +114,29 @@ test('practice Skip requires one enabled control in the question and Submit area
     skip.removeAttribute('aria-disabled');
     document.body.append(skip);
     assert.equal(adapter.getPracticeSkip(document,question),null);
+});
+test('422 review waits for the practice Skip countdown before deferring',async()=>{
+    const {document,adapter}=fixture('<main><section><div id="options"></div><button>Submit</button><button id="skipButton" disabled>Skip</button></section></main>');
+    const location={origin:'https://learning.ccbp.in',pathname:'/primitive-coding/practice/example'};
+    const question={signature:'current',type:'mcq',selectionType:'single',text:'What is printed?',
+        options:[{text:'2'},{text:'3'}],container:document.querySelector('#options')};
+    const automation={running:true,runId:1,targetId:'ccbp-learning-practice',deferredQuestions:new Set(),
+        retriedDeferredQuestions:new Set()};
+    let waits=0,skips=0;
+    document.querySelector('#skipButton').click=()=>{skips++;};
+    const ctx=vm.createContext({document,location,automation,window:{location},
+        getAutomationContext:()=>({mode:'FULL',target:{id:'ccbp-learning-practice'}}),
+        getAutomationAdapter:()=>adapter,getAuthorizedQuestion:()=>question,
+        automationPolicy:{canExecute:()=>true},normalizeAutomationText:value=>value.trim(),
+        waitWhilePaused:async()=>automation.running&&automation.state!=='WAITING_FOR_REVIEW',
+        updateAutomationUI(){},stopAutomation:state=>{automation.running=false;automation.state=state;},
+        waitForPracticeTransition:async()=> 'next',
+        setTimeout:fn=>{if(++waits===2)document.querySelector('#skipButton').disabled=false;fn();}});
+    load(ctx,'    function hasSameQuestionOptions(','    function getAuthorizedQuestion(');
+    load(ctx,'    async function continueAfterUnverifiedQuestion(','    async function solveCompoundQuestion(');
+    assert.equal(await ctx.continueAfterUnverifiedQuestion(question,1,'HTTP 422'),true);
+    assert.equal(skips,1);
+    assert.equal(automation.deferredQuestions.has(question.signature),true);
 });
 test('native Submit detection requires a unique visible enabled control',()=>{
     const {document,adapter}=fixture('<form><button hidden type="submit">SUBMIT</button><input id="submit" type="submit" value="SUBMIT"></form>');
