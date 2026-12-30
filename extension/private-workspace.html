@@ -53,12 +53,38 @@
                     <h2>Session &amp; AI Processing State</h2>
                     <span id="pws-ai-state" class="pws-state-chip">AI Ready</span>
                 </div>
-                <p id="pws-session-detail" class="pws-muted">No supported screen-sharing session is active. External apps (Teams, Zoom, Meet, OBS, OS recorders) require manual Share-Safe activation.</p>
+                <p id="pws-session-detail" class="pws-muted">No supported screen-sharing session is active. External apps (Teams, Zoom, Meet, OBS, OS recorders) require manual Privacy or Collaborative Mode activation.</p>
                 <div class="pws-actions-grid">
                     <button type="button" id="pws-privacy-btn" class="pws-btn">Privacy Mode</button>
                     <button type="button" id="pws-share-safe-btn" class="pws-btn">Share-Safe Mode</button>
-                    <button type="button" id="pws-share-stream-btn" class="pws-btn pws-btn-accent">Share Window / Tab (Safe)</button>
+                    <button type="button" id="pws-collab-btn" class="pws-btn pws-btn-collab">Collaborative Mode</button>
+                    <button type="button" id="pws-share-stream-btn" class="pws-btn pws-btn-accent">Share Window / Tab</button>
                     <button type="button" id="pws-end-restore-btn" class="pws-btn pws-btn-restore" hidden>End Sharing &amp; Restore</button>
+                </div>
+                <label class="pws-check-row" id="pws-collab-consent-row">
+                    <input type="checkbox" id="pws-collab-consent">
+                    <span>I consent to keeping AI active with visible disclosure during authorized screen sharing</span>
+                </label>
+                <div id="pws-collab-panel" class="col-status-panel" aria-live="polite" hidden>
+                    <div class="col-status-head">
+                        <strong>BROWSER ASSISTANT</strong>
+                        <span class="col-disclosure-tag">Disclosure Visible</span>
+                    </div>
+                    <dl class="col-status-grid">
+                        <div><dt>Collaborative Mode</dt><dd id="pws-col-mode" class="col-val ok">ACTIVE</dd></div>
+                        <div><dt>AI Processing</dt><dd id="pws-col-ai" class="col-val ok">RUNNING</dd></div>
+                        <div><dt>Backend Connection</dt><dd id="pws-col-backend" class="col-val">CHECKING</dd></div>
+                        <div><dt>Screen Sharing</dt><dd id="pws-col-share" class="col-val">MANUAL</dd></div>
+                        <div><dt>Automation</dt><dd id="pws-col-auto" class="col-val ok">ENABLED</dd></div>
+                        <div><dt>Privacy Protection</dt><dd id="pws-col-privacy" class="col-val ok">ACTIVE</dd></div>
+                    </dl>
+                    <div class="col-actions-grid">
+                        <button type="button" id="pws-col-ai-btn" class="pws-btn-sm">Pause AI Processing</button>
+                        <button type="button" id="pws-col-auto-btn" class="pws-btn-sm">Stop Automation</button>
+                        <button type="button" id="pws-col-end-btn" class="pws-btn-sm">End Collaborative Session</button>
+                        <button type="button" id="pws-col-settings-btn" class="pws-btn-sm">Open Privacy Settings</button>
+                    </div>
+                    <ul id="pws-sessions-list" class="pws-sessions-list"></ul>
                 </div>
             </div>
 
@@ -196,6 +222,10 @@
                 <h2>Supported Sharing Lifecycle &amp; Limitations</h2>
                 <ul id="pws-caps-list" class="pws-check-list"></ul>
                 <p id="pws-limitation-note" class="pws-muted"></p>
+            </div>
+            <div class="pws-card">
+                <h2>Recent Mode Activity (Redacted)</h2>
+                <ul id="pws-activity-list" class="privacy-activity-log"></ul>
             </div>
         </section>
     </main>

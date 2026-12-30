@@ -310,10 +310,58 @@ function mountJournalCountdown(signal: AbortSignal) {
     };
     let privacyTaskGeneration = 0;
 
+    function isFullPrivacyLocked(): boolean {
+        const api = privacyApi();
+        if (api?.isFullPrivacyLocked) return api.isFullPrivacyLocked(privacyState);
+        return Boolean(privacyState?.phase && privacyState.phase !== 'NORMAL' && privacyState.phase !== 'COLLABORATIVE_ACTIVE');
+    }
+
+    function isCollaborativeMode(): boolean {
+        const api = privacyApi();
+        if (api?.isCollaborative) return api.isCollaborative(privacyState);
+        return privacyState?.phase === 'COLLABORATIVE_ACTIVE' || privacyState?.mode === 'collaborative' || privacyState?.collaborativeActive === true;
+    }
+
     function isPrivacyPaused(): boolean {
         const api = privacyApi();
         if (api?.isPaused) return api.isPaused(privacyState);
+        if (privacyState?.phase === 'COLLABORATIVE_ACTIVE') return privacyState?.aiPaused === true;
         return Boolean(privacyState?.aiPaused || (privacyState?.phase && privacyState.phase !== 'NORMAL'));
+    }
+
+    function syncCollaborativeDisclosure() {
+        const existing = document.getElementById('assistant-collaborative-disclosure');
+        const show = isCollaborativeMode() && privacyState?.disclosureVisible !== false;
+        if (!show) {
+            existing?.remove();
+            return;
+        }
+        const el = existing || document.createElement('div');
+        el.id = 'assistant-collaborative-disclosure';
+        el.setAttribute('role', 'status');
+        el.setAttribute('aria-live', 'polite');
+        const aiText = privacyState?.aiPaused ? 'AI Paused' : 'AI Running';
+        const autoText = privacyState?.automationEnabled === false ? 'Automation Disabled' : 'Automation Enabled';
+        const shareText = privacyState?.shareSessionActive ? 'Screen Sharing Active' : 'Disclosure Active';
+        el.textContent = `Browser Assistant · Collaborative Mode · ${aiText} · ${autoText} · ${shareText}`;
+        if (!el.isConnected && document.body) document.body.appendChild(el);
+    }
+
+    function stopRunningAutomationOnly(): number {
+        let stopped = 0;
+        if (typeof automation !== 'undefined' && automation.running) {
+            stopAutomation('COLLAB_AUTO_STOPPED');
+            stopped++;
+        }
+        if (window.BrowserAssistantJournal?.getState?.()?.running) {
+            window.BrowserAssistantJournal.stop?.();
+            stopped++;
+        }
+        if (window.BrowserAssistantAgenticMonitor?.enforcePrivacyPause) {
+            window.BrowserAssistantAgenticMonitor.enforcePrivacyPause();
+            stopped++;
+        }
+        return stopped;
     }
 
     async function redactScreenshotForPrivacy(dataUrl: string): Promise<string> {
@@ -367,7 +415,14 @@ function mountJournalCountdown(signal: AbortSignal) {
     function applyPrivacyEnforcement(nextState: any, options?: { closeSidebar?: boolean; clearTempData?: boolean }): number {
         const api = privacyApi();
         privacyState = api?.sanitizeState ? api.sanitizeState(nextState) : nextState;
-        const paused = isPrivacyPaused();
+        syncCollaborativeDisclosure();
+        if (isCollaborativeMode()) {
+            // Collaborative Mode NEVER inherits Privacy Mode shutdown, temp-data wipe, or sidebar close.
+            if (privacyState?.automationEnabled === false) stopRunningAutomationOnly();
+            if (!isCollapsed && !isHidden) render();
+            return 0;
+        }
+        const paused = isFullPrivacyLocked() || isPrivacyPaused();
         let cancelledTasks = 0;
         if (!paused) {
             if (!isCollapsed && !isHidden) render();
@@ -488,7 +543,8 @@ function mountJournalCountdown(signal: AbortSignal) {
             if (saved?.[stateKey]) {
                 const loaded = api?.sanitizeState ? api.sanitizeState(saved[stateKey]) : saved[stateKey];
                 privacyState = loaded;
-                if (isPrivacyPaused()) applyPrivacyEnforcement(loaded, { closeSidebar: true, clearTempData: false });
+                syncCollaborativeDisclosure();
+                if (isFullPrivacyLocked()) applyPrivacyEnforcement(loaded, { closeSidebar: true, clearTempData: false });
             }
         }).catch(() => {});
         chrome.storage?.local?.onChanged?.addListener?.(changes => {
@@ -497,13 +553,16 @@ function mountJournalCountdown(signal: AbortSignal) {
             }
             if (changes[stateKey]?.newValue) {
                 const next = api?.sanitizeState ? api.sanitizeState(changes[stateKey].newValue) : changes[stateKey].newValue;
-                const wasPaused = isPrivacyPaused();
+                const wasLocked = isFullPrivacyLocked();
                 privacyState = next;
-                if (isPrivacyPaused()) {
-                    applyPrivacyEnforcement(next, { closeSidebar: !wasPaused, clearTempData: false });
-                } else if (wasPaused) {
+                syncCollaborativeDisclosure();
+                if (isFullPrivacyLocked()) {
+                    applyPrivacyEnforcement(next, { closeSidebar: !wasLocked, clearTempData: false });
+                } else if (wasLocked) {
                     if (journalCountdownBadge) journalCountdownBadge.style.display = '';
                     if (!isCollapsed && !isHidden) render();
+                } else if (isCollaborativeMode() && next?.automationEnabled === false) {
+                    stopRunningAutomationOnly();
                 }
             }
         });
@@ -1124,14 +1183,26 @@ function mountJournalCountdown(signal: AbortSignal) {
                 sendResponse({ ok: true, cleared });
                 return false;
             }
+            if (request.action === 'privacy:stopAutomationOnly') {
+                if (request.state) {
+                    privacyState = privacyApi()?.sanitizeState ? privacyApi()!.sanitizeState(request.state) : request.state;
+                }
+                const cancelledTasks = stopRunningAutomationOnly();
+                syncCollaborativeDisclosure();
+                sendResponse({ ok: true, cancelledTasks });
+                return false;
+            }
             if (request.action === 'privacy:stateChanged' && request.state) {
-                const wasPaused = isPrivacyPaused();
+                const wasLocked = isFullPrivacyLocked();
                 privacyState = privacyApi()?.sanitizeState ? privacyApi()!.sanitizeState(request.state) : request.state;
-                if (isPrivacyPaused()) {
-                    applyPrivacyEnforcement(privacyState, { closeSidebar: !wasPaused, clearTempData: false });
-                } else if (wasPaused) {
+                syncCollaborativeDisclosure();
+                if (isFullPrivacyLocked()) {
+                    applyPrivacyEnforcement(privacyState, { closeSidebar: !wasLocked, clearTempData: false });
+                } else if (wasLocked) {
                     if (journalCountdownBadge) journalCountdownBadge.style.display = '';
                     if (!isCollapsed && !isHidden) render();
+                } else if (isCollaborativeMode() && privacyState?.automationEnabled === false) {
+                    stopRunningAutomationOnly();
                 }
                 sendResponse({ ok: true });
                 return false;
@@ -3500,8 +3571,16 @@ function mountJournalCountdown(signal: AbortSignal) {
     }
 
     function toggleDirectAutomation(fromButton = false) {
-        if (typeof isPrivacyPaused === 'function' && isPrivacyPaused()) {
+        if (typeof isFullPrivacyLocked === 'function' && isFullPrivacyLocked()) {
             showAutomationNotice?.('Privacy Mode is active. Restore Assistant before starting automation.');
+            return;
+        }
+        if (typeof isCollaborativeMode === 'function' && isCollaborativeMode() && privacyState?.automationEnabled === false) {
+            showAutomationNotice?.('Automation is disabled in Collaborative Mode. Enable it in popup or Private Workspace.');
+            return;
+        }
+        if (typeof isPrivacyPaused === 'function' && isPrivacyPaused()) {
+            showAutomationNotice?.('AI processing is paused. Resume AI Processing before starting automation.');
             return;
         }
         if (directRunStarting) return;
@@ -3557,8 +3636,16 @@ function mountJournalCountdown(signal: AbortSignal) {
     }
 
     function runSingleQuestionAutomation(submitAfterAnswer: boolean) {
-        if (typeof isPrivacyPaused === 'function' && isPrivacyPaused()) {
+        if (typeof isFullPrivacyLocked === 'function' && isFullPrivacyLocked()) {
             showAutomationNotice?.('Privacy Mode is active. Restore Assistant before running automation.');
+            return;
+        }
+        if (typeof isCollaborativeMode === 'function' && isCollaborativeMode() && privacyState?.automationEnabled === false) {
+            showAutomationNotice?.('Automation is disabled in Collaborative Mode. Enable it in popup or Private Workspace.');
+            return;
+        }
+        if (typeof isPrivacyPaused === 'function' && isPrivacyPaused()) {
+            showAutomationNotice?.('AI processing is paused. Resume AI Processing before running automation.');
             return;
         }
         if (directRunStarting) return;
@@ -4786,7 +4873,8 @@ function mountJournalCountdown(signal: AbortSignal) {
     // ── Render ────────────────────────────────────────────────────────────────
     function render() {
         if (disposed) return;
-        if (typeof isPrivacyPaused === 'function' && isPrivacyPaused()) {
+        if (typeof syncCollaborativeDisclosure === 'function') syncCollaborativeDisclosure();
+        if (typeof isFullPrivacyLocked === 'function' && isFullPrivacyLocked()) {
             if (!isCollapsed) {
                 renderPrivacyLockedPanel();
                 return;
@@ -5792,6 +5880,6 @@ function mountJournalCountdown(signal: AbortSignal) {
             }
         });
         backendObserver.observe(document.body || document.documentElement, { childList: true, subtree: true });
-        lifecycle.signal.addEventListener('abort', () => backendObserver.disconnect());
+        lifecycle.signal.addEventListener('abort', () => { backendObserver.disconnect(); document.getElementById('assistant-collaborative-disclosure')?.remove(); });
     }
 })();

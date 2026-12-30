@@ -1,3 +1,12 @@
+# Browser Assistant 3.4.0
+
+- Upgraded Share-Safe Mode with independent **Collaborative Mode (AI Active During Screen Sharing)**:
+  - **Three Independent States (`NORMAL`, `PRIVACY`, `COLLABORATIVE_ACTIVE`)**: Explicit consent activates Collaborative Mode so AI processing, backend connectivity, and permitted browser automation stay active during authorized screen-sharing sessions without inheriting Privacy Mode's automatic shutdown or temp-data wipe. Privacy Mode remains fully independent and fail-closed.
+  - **Visible AI Disclosure & Status Panel**: Displays an active `#assistant-collaborative-disclosure` status bar on shared webpages and a live 6-row `BROWSER ASSISTANT` status panel in both the popup and Private Workspace (`Collaborative Mode: ACTIVE`, `AI Processing: RUNNING/PAUSED`, `Backend Connection: CONNECTED/OFFLINE`, `Screen Sharing: ACTIVE (N)/MANUAL`, `Automation: ENABLED/DISABLED`, `Privacy Protection: ACTIVE`), paired with real controls (`Pause/Resume AI Processing`, `Stop/Enable Automation`, `End Collaborative Session`, `Open Privacy Settings`) and a redacted activity log.
+  - **Multi-Session Sharing & Backend Separation**: Safely tracks multiple concurrent `getDisplayMedia` and Presentation Workspace sessions, handles permission denial and unexpected `track.onended`, sends `X-Assistant-Mode: collaborative` without disabling API routes, and rejects `X-Assistant-Mode: privacy` server-side with HTTP `423`.
+  - **Restart Safety & Security Preserved**: Restores `COLLABORATIVE_ACTIVE` after restart (honestly clearing dead MediaStreams), keeps API-key/password/email/phone redaction and Private Workspace note/token leak prevention active, and never claims stealth operation, proctoring bypass, OS capture exclusion, or universal detection of third-party apps (Teams, Zoom, Meet, OBS, OS recorders).
+- Added regression coverage in `extension/collaborative-mode.test.cts`, `scripts/test_collaborative_browser.cjs`, and `server/test_privacy_redaction.py`.
+
 # Browser Assistant 3.3.0
 
 - Added a dedicated **Private Workspace** window (`private-workspace.html`) separating personal settings, API configuration, and Private Notes from shared webpage tabs:

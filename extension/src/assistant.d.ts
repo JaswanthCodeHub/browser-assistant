@@ -50,6 +50,9 @@ interface AssistantMessage {
     noteId?: string;
     taskId?: string;
     config?: Record<string, unknown>;
+    enabled?: boolean;
+    label?: string;
+    consentAccepted?: boolean;
 }
 
 interface AssistantMessageResponse {
@@ -355,9 +358,14 @@ interface Window {
         readonly PRESERVED_PREFERENCE_KEYS: readonly string[];
         defaultState(): any;
         defaultSettings(): any;
+        isCollaborative?(state: any): boolean;
+        isFullPrivacyLocked?(state: any): boolean;
         isPaused(state: any): boolean;
         sanitizeState(raw: unknown, options?: {recoverRestart?: boolean}): any;
         sanitizeSettings(raw: unknown): any;
+        sanitizeSessions?(raw: unknown): any[];
+        sanitizeActivityLog?(raw: unknown): any[];
+        appendActivity?(state: any, event: string, detail: string, now?: number): any[];
         transitionState(current: any, targetPhase: string, options?: any): {ok: true; state: any} | {ok: false; error: string};
         parseShortcut(raw: unknown): any;
         normalizeShortcut(raw: unknown): string;

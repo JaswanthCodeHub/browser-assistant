@@ -641,10 +641,12 @@
             const privacyKey = window.BrowserAssistantPrivacy?.STATE_KEY || 'assistantPrivacyState';
             const saved = await chrome.storage.local.get(['assistantAgenticEnabled', privacyKey]).catch(() => null);
             if (myGeneration !== mountGeneration) return;
+            const rawPrivacy = saved?.[privacyKey] as { aiPaused?: boolean; phase?: string; automationEnabled?: boolean } | undefined;
             const privacyPaused = window.BrowserAssistantPrivacy?.isPaused
-                ? window.BrowserAssistantPrivacy.isPaused(saved?.[privacyKey])
-                : Boolean(saved?.[privacyKey]?.aiPaused || (saved?.[privacyKey]?.phase && saved[privacyKey].phase !== 'NORMAL'));
-            if (privacyPaused) return;
+                ? window.BrowserAssistantPrivacy.isPaused(rawPrivacy)
+                : Boolean(rawPrivacy?.aiPaused || (rawPrivacy?.phase && rawPrivacy.phase !== 'NORMAL' && rawPrivacy.phase !== 'COLLABORATIVE_ACTIVE'));
+            const collabAutoBlocked = rawPrivacy?.phase === 'COLLABORATIVE_ACTIVE' && rawPrivacy?.automationEnabled === false;
+            if (privacyPaused || collabAutoBlocked) return;
             if (saved && 'assistantAgenticEnabled' in saved && saved.assistantAgenticEnabled !== true) return;
         }
         if (myGeneration !== mountGeneration || document.getElementById(ROOT_ID)) return;

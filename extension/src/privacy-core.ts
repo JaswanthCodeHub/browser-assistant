@@ -9,9 +9,24 @@ type PrivacyPhase =
     | 'CANCELLING_AUTOMATION'
     | 'CLEARING_DATA'
     | 'WAITING_FOR_USER_AUTH'
-    | 'RESTORING_NORMAL';
+    | 'RESTORING_NORMAL'
+    | 'COLLABORATIVE_ACTIVE';
 
-type PrivacyModeKind = 'normal' | 'privacy' | 'share-safe';
+type PrivacyModeKind = 'normal' | 'privacy' | 'share-safe' | 'collaborative';
+
+interface ShareSessionRecord {
+    id: string;
+    source: string;
+    label: string;
+    startedAt: number;
+}
+
+interface PrivacyActivityRecord {
+    at: number;
+    event: string;
+    mode: PrivacyModeKind;
+    detail: string;
+}
 
 interface PrivacyTransitionRecord {
     from: PrivacyPhase;
@@ -24,10 +39,16 @@ interface PrivacyRuntimeState {
     phase: PrivacyPhase;
     mode: PrivacyModeKind;
     aiPaused: boolean;
+    collaborativeActive: boolean;
+    automationEnabled: boolean;
+    disclosureVisible: boolean;
+    privacyProtectionActive: boolean;
+    userConsentAccepted: boolean;
     shareSafeActive: boolean;
     shareSessionActive: boolean;
     shareSessionSource: string;
     activeSessionId: string;
+    activeSessions: ShareSessionRecord[];
     activationReason: string;
     revision: number;
     activatedAt: number | null;
@@ -39,6 +60,7 @@ interface PrivacyRuntimeState {
     lastError: string;
     updatedAt: number;
     transitions: PrivacyTransitionRecord[];
+    activityLog: PrivacyActivityRecord[];
 }
 
 interface PrivacySettings {
@@ -122,13 +144,14 @@ interface PrivacyShortcutParts {
     ]);
 
     const ALLOWED_TRANSITIONS: Record<PrivacyPhase, ReadonlyArray<PrivacyPhase>> = {
-        NORMAL: ['PRIVACY_ACTIVATED'],
+        NORMAL: ['PRIVACY_ACTIVATED', 'COLLABORATIVE_ACTIVE'],
         PRIVACY_ACTIVATED: ['STOPPING_AI', 'PRIVACY_ACTIVATED'],
         STOPPING_AI: ['CANCELLING_AUTOMATION', 'PRIVACY_ACTIVATED'],
         CANCELLING_AUTOMATION: ['CLEARING_DATA', 'PRIVACY_ACTIVATED'],
         CLEARING_DATA: ['WAITING_FOR_USER_AUTH', 'PRIVACY_ACTIVATED'],
-        WAITING_FOR_USER_AUTH: ['RESTORING_NORMAL', 'PRIVACY_ACTIVATED'],
-        RESTORING_NORMAL: ['NORMAL', 'PRIVACY_ACTIVATED'],
+        WAITING_FOR_USER_AUTH: ['RESTORING_NORMAL', 'PRIVACY_ACTIVATED', 'COLLABORATIVE_ACTIVE'],
+        RESTORING_NORMAL: ['NORMAL', 'PRIVACY_ACTIVATED', 'COLLABORATIVE_ACTIVE'],
+        COLLABORATIVE_ACTIVE: ['COLLABORATIVE_ACTIVE', 'NORMAL', 'PRIVACY_ACTIVATED'],
     };
 
     const RESERVED_SHORTCUTS = new Set([
@@ -160,10 +183,16 @@ interface PrivacyShortcutParts {
             phase: 'NORMAL',
             mode: 'normal',
             aiPaused: false,
+            collaborativeActive: false,
+            automationEnabled: true,
+            disclosureVisible: false,
+            privacyProtectionActive: true,
+            userConsentAccepted: false,
             shareSafeActive: false,
             shareSessionActive: false,
             shareSessionSource: '',
             activeSessionId: '',
+            activeSessions: [],
             activationReason: '',
             revision: 0,
             activatedAt: null,
@@ -175,6 +204,7 @@ interface PrivacyShortcutParts {
             lastError: '',
             updatedAt: 0,
             transitions: [],
+            activityLog: [],
         };
     }
 
@@ -200,13 +230,76 @@ interface PrivacyShortcutParts {
             || value === 'CANCELLING_AUTOMATION'
             || value === 'CLEARING_DATA'
             || value === 'WAITING_FOR_USER_AUTH'
-            || value === 'RESTORING_NORMAL';
+            || value === 'RESTORING_NORMAL'
+            || value === 'COLLABORATIVE_ACTIVE';
+    }
+
+    function isCollaborative(state: Partial<PrivacyRuntimeState> | null | undefined): boolean {
+        if (!state) return false;
+        return state.phase === 'COLLABORATIVE_ACTIVE' || state.mode === 'collaborative' || state.collaborativeActive === true;
+    }
+
+    function isFullPrivacyLocked(state: Partial<PrivacyRuntimeState> | null | undefined): boolean {
+        if (!state) return false;
+        return Boolean(state.phase && state.phase !== 'NORMAL' && state.phase !== 'COLLABORATIVE_ACTIVE');
     }
 
     function isPaused(state: Partial<PrivacyRuntimeState> | null | undefined): boolean {
         if (!state) return false;
+        if (state.phase === 'COLLABORATIVE_ACTIVE') return state.aiPaused === true;
         if (state.aiPaused === true) return true;
         return Boolean(state.phase && state.phase !== 'NORMAL');
+    }
+
+    function sanitizeSessions(raw: unknown): ShareSessionRecord[] {
+        if (!Array.isArray(raw)) return [];
+        const seen = new Set<string>();
+        const out: ShareSessionRecord[] = [];
+        for (const item of raw) {
+            if (!item || typeof item !== 'object') continue;
+            const rec = item as Record<string, unknown>;
+            const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim().slice(0, 80) : '';
+            if (!id || seen.has(id)) continue;
+            seen.add(id);
+            out.push({
+                id,
+                source: typeof rec.source === 'string' ? rec.source.slice(0, 48) : 'manual',
+                label: typeof rec.label === 'string' ? rec.label.slice(0, 120) : 'Screen sharing session',
+                startedAt: Number.isFinite(Number(rec.startedAt)) ? Math.round(Number(rec.startedAt)) : Date.now(),
+            });
+            if (out.length >= 12) break;
+        }
+        return out;
+    }
+
+    function sanitizeActivityLog(raw: unknown): PrivacyActivityRecord[] {
+        if (!Array.isArray(raw)) return [];
+        return raw
+            .filter((item): item is PrivacyActivityRecord => {
+                if (!item || typeof item !== 'object') return false;
+                const rec = item as Record<string, unknown>;
+                return Number.isFinite(Number(rec.at)) && typeof rec.event === 'string' && typeof rec.detail === 'string';
+            })
+            .slice(-30)
+            .map(rec => ({
+                at: Number(rec.at),
+                event: rec.event.slice(0, 64),
+                mode: (rec.mode === 'privacy' || rec.mode === 'share-safe' || rec.mode === 'collaborative') ? rec.mode : 'normal',
+                detail: rec.detail.slice(0, 160),
+            }));
+    }
+
+    function appendActivity(
+        state: PrivacyRuntimeState,
+        event: string,
+        detail: string,
+        now = Date.now(),
+    ): PrivacyActivityRecord[] {
+        const cleanDetail = redactSensitiveText(String(detail || '')).text.slice(0, 160);
+        return [
+            ...sanitizeActivityLog(state.activityLog),
+            { at: now, event: String(event || 'state').slice(0, 64), mode: state.mode, detail: cleanDetail },
+        ].slice(-30);
     }
 
     function sanitizeState(raw: unknown, options?: { recoverRestart?: boolean }): PrivacyRuntimeState {
@@ -215,22 +308,40 @@ interface PrivacyShortcutParts {
         const obj = raw as Record<string, unknown>;
         let phase: PrivacyPhase = isValidPhase(obj.phase) ? obj.phase : 'NORMAL';
         const mode: PrivacyModeKind =
-            obj.mode === 'privacy' || obj.mode === 'share-safe' ? obj.mode : (phase === 'NORMAL' ? 'normal' : 'privacy');
+            phase === 'COLLABORATIVE_ACTIVE'
+                ? 'collaborative'
+                : (obj.mode === 'privacy' || obj.mode === 'share-safe' || obj.mode === 'collaborative'
+                    ? obj.mode
+                    : (phase === 'NORMAL' ? 'normal' : 'privacy'));
         const revision = Number.isInteger(Number(obj.revision)) && Number(obj.revision) >= 0 ? Number(obj.revision) : 0;
-        let shareSessionActive = obj.shareSessionActive === true;
+        let activeSessions = sanitizeSessions(obj.activeSessions);
+        let shareSessionActive = obj.shareSessionActive === true || activeSessions.length > 0;
         let awaitingRestoreAfterShare = obj.awaitingRestoreAfterShare === true;
-        let aiPaused = obj.aiPaused === true || phase !== 'NORMAL';
+        let aiPaused = phase === 'COLLABORATIVE_ACTIVE'
+            ? obj.aiPaused === true
+            : (obj.aiPaused === true || phase !== 'NORMAL');
+        let activationReason = typeof obj.activationReason === 'string' ? obj.activationReason.slice(0, 180) : '';
 
-        // Fail closed after browser restart or SW termination mid-transition:
-        // never silently resume into NORMAL if Privacy Mode was engaged.
         if (options?.recoverRestart) {
-            if (phase !== 'NORMAL' && phase !== 'WAITING_FOR_USER_AUTH') {
-                phase = 'WAITING_FOR_USER_AUTH';
-                aiPaused = true;
-            }
-            if (shareSessionActive) {
-                shareSessionActive = false;
-                awaitingRestoreAfterShare = true;
+            if (phase === 'COLLABORATIVE_ACTIVE') {
+                // Collaborative Mode survives restart with AI running/paused as the user left it.
+                // Transient MediaStream sessions cannot survive browser restart, so clear them honestly.
+                if (activeSessions.length > 0 || shareSessionActive) {
+                    activeSessions = [];
+                    shareSessionActive = false;
+                    activationReason = 'Collaborative Mode restored after restart (previous browser share ended).';
+                }
+            } else {
+                // Fail closed only for Privacy Mode mid-transition crashes.
+                if (phase !== 'NORMAL' && phase !== 'WAITING_FOR_USER_AUTH') {
+                    phase = 'WAITING_FOR_USER_AUTH';
+                    aiPaused = true;
+                }
+                if (shareSessionActive) {
+                    activeSessions = [];
+                    shareSessionActive = false;
+                    awaitingRestoreAfterShare = true;
+                }
             }
         }
 
@@ -249,15 +360,22 @@ interface PrivacyShortcutParts {
                 at: Number(rec.at),
             }));
 
+        const collaborativeActive = phase === 'COLLABORATIVE_ACTIVE';
         return {
             phase,
-            mode: phase === 'NORMAL' ? 'normal' : mode,
+            mode: phase === 'NORMAL' ? 'normal' : (collaborativeActive ? 'collaborative' : (mode === 'collaborative' ? 'privacy' : mode)),
             aiPaused: phase === 'NORMAL' ? false : aiPaused,
-            shareSafeActive: phase !== 'NORMAL' && (obj.shareSafeActive === true || mode === 'share-safe'),
+            collaborativeActive,
+            automationEnabled: collaborativeActive ? (obj.automationEnabled !== false) : (phase === 'NORMAL'),
+            disclosureVisible: collaborativeActive,
+            privacyProtectionActive: true,
+            userConsentAccepted: obj.userConsentAccepted === true,
+            shareSafeActive: phase !== 'NORMAL' && !collaborativeActive && (obj.shareSafeActive === true || mode === 'share-safe'),
             shareSessionActive,
             shareSessionSource: typeof obj.shareSessionSource === 'string' ? obj.shareSessionSource.slice(0, 64) : '',
             activeSessionId: typeof obj.activeSessionId === 'string' ? obj.activeSessionId.slice(0, 80) : '',
-            activationReason: typeof obj.activationReason === 'string' ? obj.activationReason.slice(0, 180) : '',
+            activeSessions,
+            activationReason,
             revision,
             activatedAt: Number.isFinite(Number(obj.activatedAt)) && obj.activatedAt !== null ? Number(obj.activatedAt) : null,
             lastClearedAt: Number.isFinite(Number(obj.lastClearedAt)) && obj.lastClearedAt !== null ? Number(obj.lastClearedAt) : null,
@@ -272,6 +390,7 @@ interface PrivacyShortcutParts {
             lastError: typeof obj.lastError === 'string' ? obj.lastError.slice(0, 240) : '',
             updatedAt: Number.isFinite(Number(obj.updatedAt)) ? Math.max(0, Math.round(Number(obj.updatedAt))) : 0,
             transitions,
+            activityLog: sanitizeActivityLog(obj.activityLog),
         };
     }
 
@@ -300,6 +419,9 @@ interface PrivacyShortcutParts {
         if (targetPhase === 'NORMAL' && options?.authorized !== true) {
             return { ok: false, error: 'Explicit user authorization is required to enter Normal Mode.' };
         }
+        if (targetPhase === 'COLLABORATIVE_ACTIVE' && current.phase !== 'COLLABORATIVE_ACTIVE' && options?.authorized !== true) {
+            return { ok: false, error: 'Explicit user consent is required to activate Collaborative Mode.' };
+        }
         const reason = String(options?.reason || `${current.phase} -> ${targetPhase}`).slice(0, 120);
         const transitions = [
             ...current.transitions,
@@ -311,23 +433,49 @@ interface PrivacyShortcutParts {
             ...patch,
             phase: targetPhase,
             revision: current.revision + 1,
-            aiPaused: targetPhase === 'NORMAL' ? false : true,
+            privacyProtectionActive: true,
             updatedAt: now,
             transitions,
         };
-        if (targetPhase === 'NORMAL') {
+        if (targetPhase === 'COLLABORATIVE_ACTIVE') {
+            next.mode = 'collaborative';
+            next.collaborativeActive = true;
+            next.disclosureVisible = true;
+            next.shareSafeActive = false;
+            next.awaitingRestoreAfterShare = false;
+            next.userConsentAccepted = patch.userConsentAccepted ?? true;
+            next.aiPaused = patch.aiPaused !== undefined ? Boolean(patch.aiPaused) : (current.phase === 'COLLABORATIVE_ACTIVE' ? current.aiPaused : false);
+            next.automationEnabled = patch.automationEnabled !== undefined ? Boolean(patch.automationEnabled) : (current.phase === 'COLLABORATIVE_ACTIVE' ? current.automationEnabled : true);
+            next.activeSessions = sanitizeSessions(patch.activeSessions ?? current.activeSessions);
+            next.shareSessionActive = patch.shareSessionActive !== undefined ? Boolean(patch.shareSessionActive) : next.activeSessions.length > 0;
+            next.lastError = '';
+        } else if (targetPhase === 'NORMAL') {
             next.mode = 'normal';
+            next.aiPaused = false;
+            next.collaborativeActive = false;
+            next.automationEnabled = true;
+            next.disclosureVisible = false;
             next.shareSafeActive = false;
             next.shareSessionActive = false;
             next.shareSessionSource = '';
             next.activeSessionId = '';
+            next.activeSessions = [];
             next.activationReason = '';
             next.activatedAt = null;
             next.interruptedTasksCount = 0;
             next.interruptedTaskSummary = '';
             next.awaitingRestoreAfterShare = false;
             next.lastError = '';
+        } else {
+            next.aiPaused = true;
+            next.collaborativeActive = false;
+            next.automationEnabled = false;
+            next.disclosureVisible = false;
+            if (targetPhase === 'PRIVACY_ACTIVATED') {
+                next.activeSessions = [];
+            }
         }
+        next.activityLog = appendActivity(next, targetPhase, reason, now);
         return { ok: true, state: next };
     }
 
@@ -685,7 +833,11 @@ interface PrivacyShortcutParts {
     }
 
     function formatPrivacyStatusLabel(state: Partial<PrivacyRuntimeState> | null | undefined): string {
-        if (!state || !isPaused(state)) return 'Normal Mode';
+        if (!state) return 'Normal Mode';
+        if (state.phase === 'COLLABORATIVE_ACTIVE' || state.mode === 'collaborative' || state.collaborativeActive === true) {
+            return 'Collaborative Mode';
+        }
+        if (!isPaused(state)) return 'Normal Mode';
         if (state.phase === 'PRIVACY_ACTIVATED' || state.phase === 'STOPPING_AI'
             || state.phase === 'CANCELLING_AUTOMATION' || state.phase === 'CLEARING_DATA') {
             return 'Pausing Assistant…';
@@ -704,9 +856,14 @@ interface PrivacyShortcutParts {
         PRESERVED_PREFERENCE_KEYS,
         defaultState,
         defaultSettings,
+        isCollaborative,
+        isFullPrivacyLocked,
         isPaused,
         sanitizeState,
         sanitizeSettings,
+        sanitizeSessions,
+        sanitizeActivityLog,
+        appendActivity,
         transitionState,
         parseShortcut,
         normalizeShortcut,

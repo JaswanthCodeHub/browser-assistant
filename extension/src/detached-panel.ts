@@ -170,7 +170,10 @@
     function renderDetachedPrivacyLocked() {
         const api = (globalThis as any).BrowserAssistantPrivacy;
         const label = api?.formatPrivacyStatusLabel ? api.formatPrivacyStatusLabel(currentPrivacyState) : 'Privacy Mode';
-        const isShareSafe = Boolean(currentPrivacyState?.shareSafeActive || currentPrivacyState?.mode === 'share-safe');
+        const isCollab = api?.isCollaborative
+            ? api.isCollaborative(currentPrivacyState)
+            : currentPrivacyState?.phase === 'COLLABORATIVE_ACTIVE';
+        const isShareSafe = !isCollab && Boolean(currentPrivacyState?.shareSafeActive || currentPrivacyState?.mode === 'share-safe');
         status.textContent = `${label} · AI Processing Paused`;
         countdown.hidden = true;
         shell.replaceChildren();
@@ -180,21 +183,25 @@
         const body = document.createElement('div');
         body.className = 'assistant-privacy-body';
         const pill = document.createElement('div');
-        pill.className = `assistant-privacy-pill ${isShareSafe ? 'share-safe' : 'privacy'}`;
+        pill.className = `assistant-privacy-pill ${isCollab ? 'collaborative' : (isShareSafe ? 'share-safe' : 'privacy')}`;
         const dot = document.createElement('span');
         dot.className = 'assistant-privacy-dot';
         const strong = document.createElement('strong');
-        strong.textContent = 'AI Processing Paused';
+        strong.textContent = isCollab ? 'AI Processing Paused (Collaborative Mode)' : 'AI Processing Paused';
         pill.append(dot, strong);
         const msg = document.createElement('p');
         msg.className = 'assistant-privacy-desc';
-        msg.textContent = currentPrivacyState?.interruptedTaskSummary || 'All AI requests, captures, and automation are paused.';
+        msg.textContent = isCollab
+            ? 'You paused AI processing while keeping Collaborative Mode active. Resume when ready.'
+            : (currentPrivacyState?.interruptedTaskSummary || 'All AI requests, captures, and automation are paused.');
         const restoreBtn = document.createElement('button');
         restoreBtn.type = 'button';
         restoreBtn.className = 'assistant-btn assistant-privacy-restore-btn';
-        restoreBtn.textContent = 'Restore Assistant';
+        restoreBtn.textContent = isCollab ? 'Resume AI Processing' : 'Restore Assistant';
         restoreBtn.addEventListener('click', () => {
-            void chrome.runtime.sendMessage({ action: 'privacy:restore', authorized: true }).catch(() => {});
+            void chrome.runtime.sendMessage(isCollab
+                ? { action: 'collaborative:resumeAi' }
+                : { action: 'privacy:restore', authorized: true }).catch(() => {});
         });
         body.append(pill, msg, restoreBtn);
         card.appendChild(body);
@@ -293,7 +300,11 @@
     function applyDetachedPrivacyState(state: any) {
         const api = (globalThis as any).BrowserAssistantPrivacy;
         currentPrivacyState = state;
-        const nextPaused = api?.isPaused ? api.isPaused(state) : Boolean(state?.aiPaused || (state?.phase && state.phase !== 'NORMAL'));
+        const nextPaused = api?.isPaused
+            ? api.isPaused(state)
+            : (state?.phase === 'COLLABORATIVE_ACTIVE'
+                ? state?.aiPaused === true
+                : Boolean(state?.aiPaused || (state?.phase && state.phase !== 'NORMAL')));
         const wasPaused = privacyPaused;
         privacyPaused = nextPaused;
         if (privacyPaused) {

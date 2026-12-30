@@ -35,7 +35,15 @@ When sharing ends:
 - Restoring returns the assistant interface to `NORMAL` **without** auto-restarting any cancelled request or automation run.
 - Interrupted tasks appear in **Interrupted Tasks & Safe Recovery** inside the Private Workspace window with idempotent **Recover tab** (focuses original tab and marks task `recovered`, preventing duplicate recovery) and **Dismiss** controls.
 
-## 4. Honest Platform Limitations
+## 4. Collaborative Mode (Independent from Privacy Lock)
+
+When the user explicitly consents to **Collaborative Mode** (`COLLABORATIVE_ACTIVE`), Browser Assistant keeps AI processing, backend connectivity, and user-approved automation available during authorized screen-sharing sessions:
+- Never inherits Privacy Mode shutdown, temp-data wipe, or sidebar closing.
+- Displays a visible `#assistant-collaborative-disclosure` banner on shared webpages and a live 6-row status panel in both the popup and Private Workspace.
+- Supports independent controls (`Pause/Resume AI Processing`, `Stop/Enable Automation`, multi-session `Add/Stop Browser Share`, and `End Collaborative Session`).
+- Keeps credential/PII redaction, Private Notes isolation, and outbound leak blocking fully active.
+
+## 5. Honest Platform Limitations
 
 - **No OS/browser capture exclusion**: Standard Chrome/Edge MV3 windows cannot guarantee exclusion from OS or browser screen capture. `captureExclusionVerified` is always `false` and disclosed inside the UI. Share only the intended tab or window.
 - **External desktop apps**: Chrome/Edge MV3 provides no universal API to detect third-party screen sharing or recording (Microsoft Teams, Zoom, Google Meet, OBS Studio, Windows Snipping Tool). Activate Share-Safe Mode manually or via shortcut before sharing externally.

@@ -15,19 +15,44 @@
         <section class="popup-card privacy-card" id="privacy-control-card" aria-labelledby="privacy-title" data-privacy-mode="normal">
             <div class="privacy-card-head">
                 <div>
-                    <h2 id="privacy-title">Privacy &amp; Share-Safe</h2>
+                    <h2 id="privacy-title">Privacy &amp; Collaborative</h2>
                     <p id="privacy-subtitle" class="privacy-subtitle">AI Processing Ready</p>
                 </div>
                 <span id="privacy-status-badge" class="privacy-badge normal" role="status" aria-live="polite">Normal Mode</span>
             </div>
             <div id="privacy-session-status" class="privacy-session-status" role="status" aria-live="polite">No active sharing session · External apps require manual control</div>
             <div id="privacy-interrupted-summary" class="privacy-meta" hidden></div>
-            <div class="privacy-actions-grid">
+            <div class="privacy-actions-grid" id="privacy-mode-buttons">
                 <button type="button" id="privacy-toggle-btn" class="privacy-btn">Privacy Mode</button>
                 <button type="button" id="share-safe-toggle-btn" class="privacy-btn">Share-Safe Mode</button>
+                <button type="button" id="collaborative-mode-btn" class="privacy-btn privacy-btn-collab">Collaborative Mode</button>
+            </div>
+            <label class="privacy-consent-row" id="collaborative-consent-row">
+                <input type="checkbox" id="collaborative-consent-checkbox">
+                <span>I consent to keeping AI active with visible disclosure during authorized screen sharing</span>
+            </label>
+            <div id="collaborative-status-panel" class="col-status-panel" aria-live="polite" hidden>
+                <div class="col-status-head">
+                    <strong>BROWSER ASSISTANT</strong>
+                    <span class="col-disclosure-tag">Disclosure Visible</span>
+                </div>
+                <dl class="col-status-grid">
+                    <div><dt>Collaborative Mode</dt><dd id="col-val-mode" class="col-val ok">ACTIVE</dd></div>
+                    <div><dt>AI Processing</dt><dd id="col-val-ai" class="col-val ok">RUNNING</dd></div>
+                    <div><dt>Backend Connection</dt><dd id="col-val-backend" class="col-val">CHECKING</dd></div>
+                    <div><dt>Screen Sharing</dt><dd id="col-val-share" class="col-val">MANUAL</dd></div>
+                    <div><dt>Automation</dt><dd id="col-val-auto" class="col-val ok">ENABLED</dd></div>
+                    <div><dt>Privacy Protection</dt><dd id="col-val-privacy" class="col-val ok">ACTIVE</dd></div>
+                </dl>
+                <div class="col-actions-grid">
+                    <button type="button" id="col-ai-toggle-btn" class="privacy-btn">Pause AI Processing</button>
+                    <button type="button" id="col-auto-toggle-btn" class="privacy-btn">Stop Automation</button>
+                    <button type="button" id="col-end-btn" class="privacy-btn privacy-btn-danger">End Collaborative Session</button>
+                    <button type="button" id="col-open-settings-btn" class="privacy-btn">Open Privacy Settings</button>
+                </div>
             </div>
             <div class="privacy-actions-row">
-                <button type="button" id="share-safe-stream-btn" class="privacy-btn privacy-btn-secondary">Share Window / Tab (Safe)</button>
+                <button type="button" id="share-safe-stream-btn" class="privacy-btn privacy-btn-secondary">Share Window / Tab</button>
                 <button type="button" id="privacy-restore-btn" class="privacy-btn privacy-btn-restore" hidden>Restore Assistant</button>
             </div>
             <button type="button" id="open-private-workspace-btn" class="privacy-btn privacy-open-pws-btn">Open Private Workspace</button>
@@ -68,6 +93,10 @@
                     <strong>Sharing detection support</strong>
                     <ul id="privacy-capabilities-list"></ul>
                     <p id="privacy-limitation-note" class="privacy-meta"></p>
+                </div>
+                <div class="privacy-capabilities">
+                    <strong>Recent mode activity (redacted)</strong>
+                    <ul id="privacy-activity-list" class="privacy-activity-log"></ul>
                 </div>
             </details>
         </section>

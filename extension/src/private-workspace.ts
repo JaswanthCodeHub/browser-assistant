@@ -16,6 +16,21 @@
     const sessionDetailEl = document.getElementById('pws-session-detail');
     const privacyBtn = document.querySelector<HTMLButtonElement>('#pws-privacy-btn');
     const shareSafeBtn = document.querySelector<HTMLButtonElement>('#pws-share-safe-btn');
+    const collabBtn = document.querySelector<HTMLButtonElement>('#pws-collab-btn');
+    const collabConsentRow = document.getElementById('pws-collab-consent-row');
+    const collabConsentBox = document.querySelector<HTMLInputElement>('#pws-collab-consent');
+    const collabPanel = document.getElementById('pws-collab-panel');
+    const colAiEl = document.getElementById('pws-col-ai');
+    const colBackendEl = document.getElementById('pws-col-backend');
+    const colShareEl = document.getElementById('pws-col-share');
+    const colAutoEl = document.getElementById('pws-col-auto');
+    const colPrivacyEl = document.getElementById('pws-col-privacy');
+    const colAiBtn = document.querySelector<HTMLButtonElement>('#pws-col-ai-btn');
+    const colAutoBtn = document.querySelector<HTMLButtonElement>('#pws-col-auto-btn');
+    const colEndBtn = document.querySelector<HTMLButtonElement>('#pws-col-end-btn');
+    const colSettingsBtn = document.querySelector<HTMLButtonElement>('#pws-col-settings-btn');
+    const sessionsList = document.getElementById('pws-sessions-list');
+    const activityList = document.getElementById('pws-activity-list');
     const shareStreamBtn = document.querySelector<HTMLButtonElement>('#pws-share-stream-btn');
     const endRestoreBtn = document.querySelector<HTMLButtonElement>('#pws-end-restore-btn');
     const isolationList = document.getElementById('pws-isolation-list');
@@ -73,7 +88,38 @@
     let snapshot: any = null;
     let editingNoteId: string | null = null;
     let recordingShortcut = false;
-    let activeShareStream: MediaStream | null = null;
+    let backendStatus: 'checking' | 'connected' | 'offline' | 'paused' = 'checking';
+    const activeShareStreams = new Map<string, MediaStream>();
+
+    function updateCollabBackendUi() {
+        if (!colBackendEl) return;
+        if (backendStatus === 'connected') { colBackendEl.textContent = 'CONNECTED'; colBackendEl.className = 'col-val ok'; }
+        else if (backendStatus === 'offline') { colBackendEl.textContent = 'OFFLINE'; colBackendEl.className = 'col-val off'; }
+        else if (backendStatus === 'paused') { colBackendEl.textContent = 'PAUSED'; colBackendEl.className = 'col-val warn'; }
+        else { colBackendEl.textContent = 'CHECKING'; colBackendEl.className = 'col-val'; }
+    }
+
+    async function probeBackendHealth() {
+        const ps = snapshot?.privacyState;
+        const isCollab = privApi()?.isCollaborative ? privApi().isCollaborative(ps) : ps?.phase === 'COLLABORATIVE_ACTIVE';
+        const isFullLock = privApi()?.isFullPrivacyLocked
+            ? privApi().isFullPrivacyLocked(ps)
+            : Boolean(ps?.phase && ps.phase !== 'NORMAL' && ps.phase !== 'COLLABORATIVE_ACTIVE');
+        if (isFullLock && !isCollab) {
+            backendStatus = 'paused';
+            updateCollabBackendUi();
+            return;
+        }
+        backendStatus = 'checking';
+        updateCollabBackendUi();
+        try {
+            const res = await chrome.runtime.sendMessage({ action: 'privateWorkspace:testConnection' });
+            backendStatus = res?.ok ? 'connected' : 'offline';
+        } catch {
+            backendStatus = 'offline';
+        }
+        updateCollabBackendUi();
+    }
 
     function setBanner(text: string, isError = false) {
         if (!statusBanner) return;
@@ -120,11 +166,20 @@
     }
 
     function renderIsolation(report: any, privacyState: any) {
+        const isCollab = privApi()?.isCollaborative
+            ? privApi().isCollaborative(privacyState)
+            : privacyState?.phase === 'COLLABORATIVE_ACTIVE';
+        const isFullLock = privApi()?.isFullPrivacyLocked
+            ? privApi().isFullPrivacyLocked(privacyState)
+            : Boolean(privacyState?.phase && privacyState.phase !== 'NORMAL' && privacyState.phase !== 'COLLABORATIVE_ACTIVE');
+        const paused = privApi()?.isPaused ? privApi().isPaused(privacyState) : Boolean(privacyState?.aiPaused || isFullLock);
         if (captureDisclosureEl) {
             captureDisclosureEl.textContent = report?.captureDisclosure || pwsApi()?.CAPTURE_DISCLOSURE || '';
         }
         if (isolationBadge) {
-            isolationBadge.textContent = privacyState?.aiPaused ? 'Share-Safe Locked' : 'Isolated';
+            isolationBadge.textContent = isCollab
+                ? 'Collaborative · Protected'
+                : (isFullLock ? 'Share-Safe Locked' : 'Isolated');
         }
         if (!isolationList) return;
         isolationList.replaceChildren();
@@ -133,8 +188,12 @@
             [Boolean(report?.notesExcludedFromAiPayloads), 'Private Notes excluded from outbound AI requests'],
             [Boolean(report?.credentialsExcludedFromWebpageDom), 'API tokens excluded from webpage DOM & content-script messages'],
             [Boolean(report?.sessionStateTrustedContextsOnly), 'Window session state restricted to trusted extension contexts'],
-            [Boolean(report?.aiRequestsBlocked), report?.aiRequestsBlocked ? 'AI requests actively blocked (paused)' : 'AI requests permitted (Normal Mode)'],
-            [Boolean(report?.pendingScreenshotsBlocked), report?.pendingScreenshotsBlocked ? 'Screenshot captures actively blocked (paused)' : 'Screenshot captures permitted on user scan'],
+            [isCollab ? !paused : !report?.aiRequestsBlocked, isCollab
+                ? (paused ? 'AI processing paused manually inside Collaborative Mode' : 'AI requests allowed in Collaborative Mode (visible disclosure ON)')
+                : (report?.aiRequestsBlocked ? 'AI requests actively blocked (paused)' : 'AI requests permitted (Normal Mode)')],
+            [isCollab ? privacyState?.automationEnabled !== false : !report?.pendingScreenshotsBlocked, isCollab
+                ? (privacyState?.automationEnabled === false ? 'Browser automation disabled in Collaborative Mode' : 'Permitted browser automation enabled in Collaborative Mode')
+                : (report?.pendingScreenshotsBlocked ? 'Screenshot captures actively blocked (paused)' : 'Screenshot captures permitted on user scan')],
             [false, 'OS/browser screen-capture exclusion is NOT claimed (standard window)'],
         ];
         for (const [ok, text] of items) {
@@ -146,6 +205,62 @@
             span.textContent = text;
             li.append(dot, span);
             isolationList.appendChild(li);
+        }
+    }
+
+    function renderActivityLog(log: any[]) {
+        if (!activityList) return;
+        activityList.replaceChildren();
+        const entries = Array.isArray(log) ? [...log].reverse().slice(0, 20) : [];
+        if (!entries.length) {
+            const empty = document.createElement('li');
+            empty.className = 'pws-muted';
+            empty.textContent = 'No mode transitions recorded yet.';
+            activityList.appendChild(empty);
+            return;
+        }
+        for (const entry of entries) {
+            const li = document.createElement('li');
+            const msg = document.createElement('span');
+            msg.textContent = `${entry.event}: ${entry.detail}`;
+            const time = document.createElement('span');
+            time.className = 'pws-muted';
+            time.textContent = new Date(entry.at || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            li.append(msg, time);
+            activityList.appendChild(li);
+        }
+    }
+
+    function renderSessions(sessions: any[]) {
+        if (!sessionsList) return;
+        sessionsList.replaceChildren();
+        const list = Array.isArray(sessions) ? sessions : [];
+        if (!list.length) {
+            const empty = document.createElement('li');
+            empty.className = 'pws-muted';
+            empty.textContent = 'No linked browser sharing session (manual Collaborative Mode active).';
+            sessionsList.appendChild(empty);
+            return;
+        }
+        for (const s of list) {
+            const li = document.createElement('li');
+            const label = document.createElement('span');
+            label.textContent = `${s.label || s.source || 'Screen share'} · started ${new Date(s.startedAt || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+            const rmBtn = document.createElement('button');
+            rmBtn.type = 'button';
+            rmBtn.className = 'pws-btn-sm';
+            rmBtn.textContent = 'Detach';
+            rmBtn.addEventListener('click', async () => {
+                const stream = activeShareStreams.get(s.id);
+                if (stream) {
+                    for (const track of stream.getTracks()) track.stop();
+                    activeShareStreams.delete(s.id);
+                }
+                const res = await sendBg({ action: 'collaborative:removeSession', sessionId: s.id, shareSessionSource: s.source });
+                if (res?.ok) await loadSnapshot();
+            });
+            li.append(label, rmBtn);
+            sessionsList.appendChild(li);
         }
     }
 
@@ -290,19 +405,27 @@
         snapshot = data;
         const privacyState = data?.privacyState || privApi()?.defaultState?.();
         const privacySettings = data?.privacySettings || privApi()?.defaultSettings?.();
-        const paused = privApi()?.isPaused ? privApi().isPaused(privacyState) : Boolean(privacyState?.aiPaused);
-        const isShareSafe = paused && (privacyState?.shareSafeActive || privacyState?.mode === 'share-safe');
-        const modeClass = !paused ? 'normal' : (isShareSafe ? 'share-safe' : 'privacy');
+        const isCollab = privApi()?.isCollaborative ? privApi().isCollaborative(privacyState) : privacyState?.phase === 'COLLABORATIVE_ACTIVE';
+        const isFullLock = privApi()?.isFullPrivacyLocked
+            ? privApi().isFullPrivacyLocked(privacyState)
+            : Boolean(privacyState?.phase && privacyState.phase !== 'NORMAL' && privacyState.phase !== 'COLLABORATIVE_ACTIVE');
+        const paused = privApi()?.isPaused ? privApi().isPaused(privacyState) : Boolean(privacyState?.aiPaused || isFullLock);
+        const isShareSafe = isFullLock && (privacyState?.shareSafeActive || privacyState?.mode === 'share-safe');
+        const modeClass = isCollab ? 'collaborative' : (!isFullLock ? 'normal' : (isShareSafe ? 'share-safe' : 'privacy'));
+        const sessions: any[] = Array.isArray(privacyState?.activeSessions) ? privacyState.activeSessions : [];
+        const autoEnabled = privacyState?.automationEnabled !== false;
         applyThemeFromSettings(data?.theme);
 
         if (modeBadge) {
             modeBadge.className = `privacy-badge ${modeClass}`;
             modeBadge.textContent = privApi()?.formatPrivacyStatusLabel
                 ? privApi().formatPrivacyStatusLabel(privacyState)
-                : (!paused ? 'Normal Mode' : (isShareSafe ? 'Share-Safe Mode' : 'Privacy Mode'));
+                : (isCollab ? 'Collaborative Mode' : (!isFullLock ? 'Normal Mode' : (isShareSafe ? 'Share-Safe Mode' : 'Privacy Mode')));
         }
         if (aiStateEl) {
-            aiStateEl.textContent = paused ? 'AI Paused' : 'AI Ready';
+            aiStateEl.textContent = isCollab
+                ? (paused ? 'AI Paused (Collab)' : 'AI RUNNING')
+                : (paused ? 'AI Paused' : 'AI Ready');
             aiStateEl.className = `pws-state-chip ${modeClass}`;
         }
         if (sharedTabEl) {
@@ -310,33 +433,62 @@
             sharedTabEl.textContent = tab?.origin ? `${tab.title || tab.origin} (${tab.origin})` : 'No active shared web tab';
         }
         if (sharedSessionEl) {
-            sharedSessionEl.textContent = privacyState?.shareSessionActive
-                ? `Active session: ${privacyState.shareSessionSource === 'presentation-workspace' ? 'Presentation Workspace' : 'Browser screen share'}`
-                : privacyState?.awaitingRestoreAfterShare
-                    ? 'Sharing ended · Waiting for restore'
-                    : 'No active browser sharing session';
+            sharedSessionEl.textContent = isCollab
+                ? (sessions.length > 0
+                    ? `${sessions.length} collaborative share session(s) · Disclosure visible`
+                    : 'Manual Collaborative Mode · Disclosure visible')
+                : privacyState?.shareSessionActive
+                    ? `Active session: ${privacyState.shareSessionSource === 'presentation-workspace' ? 'Presentation Workspace' : 'Browser screen share'}`
+                    : privacyState?.awaitingRestoreAfterShare
+                        ? 'Sharing ended · Waiting for restore'
+                        : 'No active browser sharing session';
         }
         if (privateMetaEl) {
             const count = Array.isArray(data?.notes) ? data.notes.length : 0;
             privateMetaEl.textContent = `${count} private note${count === 1 ? '' : 's'} · API config isolated locally`;
         }
         if (sessionDetailEl) {
-            sessionDetailEl.textContent = paused
-                ? (privacyState?.interruptedTaskSummary || 'AI requests, screenshots, and automation are paused.')
-                : 'No supported screen-sharing session is active. External apps (Teams, Zoom, Meet, OBS, OS recorders) require manual Share-Safe activation.';
+            sessionDetailEl.textContent = isCollab
+                ? 'Collaborative Mode keeps AI processing and permitted automation available while displaying an active disclosure banner and redacting credentials.'
+                : (paused
+                    ? (privacyState?.interruptedTaskSummary || 'AI requests, screenshots, and automation are paused.')
+                    : 'No supported screen-sharing session is active. External apps (Teams, Zoom, Meet, OBS, OS recorders) require manual Privacy or Collaborative Mode activation.');
         }
-        if (privacyBtn) privacyBtn.classList.toggle('active', paused && !isShareSafe);
+        if (privacyBtn) privacyBtn.classList.toggle('active', isFullLock && !isShareSafe);
         if (shareSafeBtn) shareSafeBtn.classList.toggle('active', isShareSafe);
+        if (collabBtn) {
+            collabBtn.classList.toggle('active', isCollab);
+            collabBtn.textContent = isCollab ? 'Collaborative Active' : 'Collaborative Mode';
+        }
+        if (collabConsentRow) collabConsentRow.hidden = isCollab;
+        if (collabConsentBox && privacyState?.userConsentAccepted && !isCollab) collabConsentBox.checked = true;
+        if (collabPanel) collabPanel.hidden = !isCollab;
+        if (isCollab) {
+            if (colAiEl) { colAiEl.textContent = paused ? 'PAUSED' : 'RUNNING'; colAiEl.className = `col-val ${paused ? 'warn' : 'ok'}`; }
+            if (colShareEl) {
+                colShareEl.textContent = sessions.length > 0 ? `ACTIVE (${sessions.length})` : (privacyState?.shareSessionActive ? 'ACTIVE' : 'MANUAL');
+                colShareEl.className = `col-val ${(sessions.length > 0 || privacyState?.shareSessionActive) ? 'ok' : ''}`;
+            }
+            if (colAutoEl) { colAutoEl.textContent = autoEnabled ? 'ENABLED' : 'DISABLED'; colAutoEl.className = `col-val ${autoEnabled ? 'ok' : 'warn'}`; }
+            if (colPrivacyEl) { colPrivacyEl.textContent = privacyState?.privacyProtectionActive !== false ? 'ACTIVE' : 'OFF'; colPrivacyEl.className = 'col-val ok'; }
+            if (colAiBtn) colAiBtn.textContent = paused ? 'Resume AI Processing' : 'Pause AI Processing';
+            if (colAutoBtn) colAutoBtn.textContent = autoEnabled ? 'Stop Automation' : 'Enable Automation';
+            updateCollabBackendUi();
+            renderSessions(sessions);
+        }
         if (endRestoreBtn) {
-            endRestoreBtn.hidden = !paused && !activeShareStream;
-            endRestoreBtn.textContent = activeShareStream ? 'End Sharing & Restore' : 'Restore Assistant & Resume';
+            endRestoreBtn.hidden = isCollab || (!isFullLock && activeShareStreams.size === 0);
+            endRestoreBtn.textContent = activeShareStreams.size > 0 ? 'End Sharing & Restore' : 'Restore Assistant & Resume';
         }
         if (shareStreamBtn) {
-            shareStreamBtn.textContent = activeShareStream ? 'Stop Browser Share' : 'Share Window / Tab (Safe)';
+            shareStreamBtn.textContent = activeShareStreams.size > 0
+                ? `Stop Browser Share (${activeShareStreams.size})`
+                : (isCollab ? 'Add Browser Share' : 'Share Window / Tab');
         }
 
         renderIsolation(data?.isolation, privacyState);
-        renderInterruptedTasks(data?.interruptedTasks || [], paused);
+        renderActivityLog(privacyState?.activityLog || []);
+        renderInterruptedTasks(data?.interruptedTasks || [], isFullLock);
         renderNotes(data?.notes || []);
 
         const cfg = data?.config || {};
@@ -373,14 +525,21 @@
 
     async function loadSnapshot() {
         const res = await sendBg({ action: 'privateWorkspace:getState' });
-        if (res?.ok) renderSnapshot(res);
+        if (res?.ok) {
+            renderSnapshot(res);
+            if (privApi()?.isCollaborative?.(res.privacyState)) void probeBackendHealth();
+        }
     }
 
-    async function stopActiveStreamIfAny() {
-        if (activeShareStream) {
-            for (const track of activeShareStream.getTracks()) track.stop();
-            activeShareStream = null;
-            await sendBg({ action: 'privacy:shareSessionEnded', shareSessionSource: 'media-stream' });
+    async function stopActiveStreamsIfAny(isCollab: boolean) {
+        for (const [id, stream] of activeShareStreams.entries()) {
+            for (const track of stream.getTracks()) track.stop();
+            activeShareStreams.delete(id);
+            await sendBg({
+                action: isCollab ? 'collaborative:removeSession' : 'privacy:shareSessionEnded',
+                shareSessionSource: 'media-stream',
+                sessionId: id,
+            });
         }
     }
 
@@ -399,34 +558,98 @@
             await loadSnapshot();
         }
     });
+    collabBtn?.addEventListener('click', async () => {
+        if (privApi()?.isCollaborative?.(snapshot?.privacyState)) {
+            setBanner('Collaborative Mode is already active. Use End Collaborative Session to return to Normal Mode.');
+            return;
+        }
+        if (!collabConsentBox?.checked) {
+            collabConsentBox?.focus();
+            setBanner('Check the consent box first to activate Collaborative Mode with visible AI disclosure.', true);
+            return;
+        }
+        const res = await sendBg({
+            action: 'collaborative:activate',
+            consentAccepted: true,
+            reason: 'Activated Collaborative Mode from Private Workspace',
+        });
+        if (res?.ok) {
+            setBanner('Collaborative Mode active. AI processing continues with visible disclosure and credential protection.');
+            await loadSnapshot();
+        }
+    });
+    colAiBtn?.addEventListener('click', async () => {
+        const paused = privApi()?.isPaused ? privApi().isPaused(snapshot?.privacyState) : Boolean(snapshot?.privacyState?.aiPaused);
+        const res = await sendBg({ action: paused ? 'collaborative:resumeAi' : 'collaborative:pauseAi' });
+        if (res?.ok) {
+            setBanner(paused ? 'AI processing resumed in Collaborative Mode.' : 'AI processing paused while backend remains connected.');
+            await loadSnapshot();
+        }
+    });
+    colAutoBtn?.addEventListener('click', async () => {
+        const nextEnabled = snapshot?.privacyState?.automationEnabled === false;
+        const res = await sendBg({ action: 'collaborative:setAutomation', enabled: nextEnabled });
+        if (res?.ok) {
+            setBanner(nextEnabled ? 'Automation enabled in Collaborative Mode.' : 'Automation disabled. AI text analysis remains available.');
+            await loadSnapshot();
+        }
+    });
+    colEndBtn?.addEventListener('click', async () => {
+        await stopActiveStreamsIfAny(true);
+        const res = await sendBg({ action: 'collaborative:end', authorized: true });
+        if (res?.ok) {
+            setBanner('Collaborative session ended cleanly. Returned to Normal Mode.');
+            await loadSnapshot();
+        }
+    });
+    colSettingsBtn?.addEventListener('click', () => {
+        switchTab('pws-tab-privacy');
+    });
     shareStreamBtn?.addEventListener('click', async () => {
-        if (activeShareStream) {
-            await stopActiveStreamIfAny();
-            setBanner('Browser sharing ended. Assistant remains locked until you click Restore.');
+        const isCollab = Boolean(privApi()?.isCollaborative?.(snapshot?.privacyState));
+        if (activeShareStreams.size > 0) {
+            await stopActiveStreamsIfAny(isCollab);
+            setBanner(isCollab
+                ? 'Browser sharing stopped. Collaborative Mode stays active.'
+                : 'Browser sharing ended. Assistant remains locked until you click Restore.');
             await loadSnapshot();
             return;
         }
         if (!navigator.mediaDevices?.getDisplayMedia) {
-            setBanner('getDisplayMedia is unavailable here. Use Share-Safe Mode manually.', true);
+            setBanner('getDisplayMedia is unavailable here. Use manual mode controls instead.', true);
             return;
         }
         try {
             const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
-            activeShareStream = stream;
             const sessionId = typeof crypto?.randomUUID === 'function' ? crypto.randomUUID() : `share_${Date.now()}`;
+            activeShareStreams.set(sessionId, stream);
             stream.getVideoTracks()[0]?.addEventListener('ended', async () => {
-                activeShareStream = null;
-                await sendBg({ action: 'privacy:shareSessionEnded', shareSessionSource: 'media-stream', sessionId });
-                setBanner('Screen sharing ended. Click Restore Assistant & Resume when ready.');
+                activeShareStreams.delete(sessionId);
+                const stillCollab = Boolean(privApi()?.isCollaborative?.(snapshot?.privacyState));
+                await sendBg({
+                    action: stillCollab ? 'collaborative:removeSession' : 'privacy:shareSessionEnded',
+                    shareSessionSource: 'media-stream',
+                    sessionId,
+                });
+                setBanner(stillCollab
+                    ? 'Screen sharing ended. Collaborative Mode remains active.'
+                    : 'Screen sharing ended. Click Restore Assistant & Resume when ready.');
                 await loadSnapshot();
             }, { once: true });
             await sendBg({
                 action: 'privacy:shareSessionStarted',
+                mode: isCollab ? 'collaborative' : 'share-safe',
+                consentAccepted: isCollab ? true : undefined,
                 shareSessionSource: 'media-stream',
                 sessionId,
-                reason: 'Browser screen-sharing session started from Private Workspace',
+                label: 'Browser screen share',
+                reason: isCollab
+                    ? 'Collaborative screen-sharing session started from Private Workspace'
+                    : 'Browser screen-sharing session started from Private Workspace',
             });
-            setBanner('Screen sharing linked. Share-Safe Mode stays locked until you restore.');
+            setBanner(isCollab
+                ? 'Screen sharing linked to Collaborative Mode. AI stays active with visible disclosure.'
+                : 'Screen sharing linked. Share-Safe Mode stays locked until you restore.');
             await loadSnapshot();
         } catch (err) {
             const msg = err instanceof Error ? err.message : 'Screen share cancelled.';
@@ -434,7 +657,7 @@
         }
     });
     endRestoreBtn?.addEventListener('click', async () => {
-        await stopActiveStreamIfAny();
+        await stopActiveStreamsIfAny(false);
         const res = await sendBg({ action: 'privacy:restore', authorized: true });
         if (res?.ok) {
             setBanner('Assistant restored and settings intact. Review interrupted tasks below — nothing restarts automatically.');

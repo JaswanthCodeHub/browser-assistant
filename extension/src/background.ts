@@ -148,9 +148,28 @@ chrome.windows?.onRemoved?.addListener?.(windowId => {
     })().catch(() => {});
 });
 
+function isCollaborativeNow(): boolean {
+    const api = privacyApi();
+    if (api?.isCollaborative) return api.isCollaborative(privacyStateCache);
+    return privacyStateCache?.phase === 'COLLABORATIVE_ACTIVE' || privacyStateCache?.mode === 'collaborative' || privacyStateCache?.collaborativeActive === true;
+}
+
+function isFullPrivacyLockedNow(): boolean {
+    const api = privacyApi();
+    if (api?.isFullPrivacyLocked) return api.isFullPrivacyLocked(privacyStateCache);
+    return Boolean(privacyStateCache?.phase && privacyStateCache.phase !== 'NORMAL' && privacyStateCache.phase !== 'COLLABORATIVE_ACTIVE');
+}
+
+function isAutomationBlockedNow(): boolean {
+    if (isFullPrivacyLockedNow()) return true;
+    if (isCollaborativeNow()) return privacyStateCache?.automationEnabled === false;
+    return isPrivacyPausedNow();
+}
+
 function isPrivacyPausedNow(): boolean {
     const api = privacyApi();
     if (api?.isPaused) return api.isPaused(privacyStateCache);
+    if (privacyStateCache?.phase === 'COLLABORATIVE_ACTIVE') return privacyStateCache?.aiPaused === true;
     return Boolean(privacyStateCache?.aiPaused || (privacyStateCache?.phase && privacyStateCache.phase !== 'NORMAL'));
 }
 
@@ -222,15 +241,19 @@ function privacyStatusPayload() {
     };
 }
 
+let aiPauseEpoch = 0;
+
 function createRequestAbortScope(requestTimeoutMs: number, path: string, tabId?: number, origin?: string, dedupeKey?: string) {
     const timeoutSignal = typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(requestTimeoutMs) : undefined;
+    const pauseEpoch = aiPauseEpoch;
     if (typeof AbortController !== 'function') {
         return {
             id: ++activeAiRequestSeq,
             revision: privacyStateCache?.revision ?? 0,
+            pauseEpoch,
             signal: timeoutSignal as AbortSignal,
             isTimedOut: () => Boolean(timeoutSignal?.aborted),
-            isAborted: () => Boolean(timeoutSignal?.aborted),
+            isAborted: () => Boolean(timeoutSignal?.aborted) || pauseEpoch !== aiPauseEpoch,
             dispose: () => {},
         };
     }
@@ -256,6 +279,7 @@ function createRequestAbortScope(requestTimeoutMs: number, path: string, tabId?:
     return {
         id,
         revision,
+        pauseEpoch,
         signal,
         isTimedOut: () => timedOut,
         isAborted: () => controller.signal.aborted,
@@ -268,6 +292,7 @@ function createRequestAbortScope(requestTimeoutMs: number, path: string, tabId?:
 }
 
 function abortActiveAiRequests(reason = 'Privacy Mode activated'): Array<{ path: string; tabId?: number; origin?: string; dedupeKey?: string }> {
+    aiPauseEpoch += 1;
     const cancelled: Array<{ path: string; tabId?: number; origin?: string; dedupeKey?: string }> = [];
     for (const [id, entry] of [...activeAiControllers.entries()]) {
         if (!entry.controller.signal.aborted) {
@@ -283,6 +308,20 @@ function abortActiveAiRequests(reason = 'Privacy Mode activated'): Array<{ path:
 
 async function updatePrivacyBadge(): Promise<void> {
     if (!chrome.action) return;
+    if (isCollaborativeNow()) {
+        const pausedByUser = isPrivacyPausedNow();
+        const text = pausedByUser ? 'C·P' : 'COL';
+        const color = pausedByUser ? '#b45309' : '#0f766e';
+        const title = pausedByUser
+            ? 'Browser Assistant · Collaborative Mode (AI Paused by User)'
+            : 'Browser Assistant · Collaborative Mode Active (AI Running · Disclosure Visible)';
+        await Promise.all([
+            chrome.action.setBadgeText?.({ text })?.catch?.(() => {}),
+            chrome.action.setBadgeBackgroundColor?.({ color })?.catch?.(() => {}),
+            chrome.action.setTitle?.({ title })?.catch?.(() => {}),
+        ]);
+        return;
+    }
     if (!isPrivacyPausedNow()) {
         await updateJournalBadge();
         return;
@@ -480,16 +519,173 @@ async function activatePrivacyMode(options: {
     });
 }
 
-async function markShareSessionEnded(source = 'media-stream') {
+async function activateCollaborativeMode(options: {
+    consentAccepted?: boolean;
+    reason?: string;
+    session?: { id?: string; source?: string; label?: string };
+    automationEnabled?: boolean;
+}) {
     return serializePrivacyTransition(async () => {
         await ensurePrivacyLoaded();
+        if (options.consentAccepted !== true) {
+            return { ok: false, status: 403, error: 'Explicit consent is required to activate Collaborative Mode.' };
+        }
+        const api = privacyApi();
+        const existingSessions: any[] = Array.isArray(privacyStateCache.activeSessions) ? [...privacyStateCache.activeSessions] : [];
+        if (options.session?.source) {
+            const sessionId = (typeof options.session.id === 'string' && options.session.id.trim())
+                ? options.session.id.trim().slice(0, 80)
+                : (typeof crypto?.randomUUID === 'function' ? crypto.randomUUID() : `col_${Date.now()}`);
+            if (!existingSessions.some(s => s.id === sessionId)) {
+                existingSessions.push({
+                    id: sessionId,
+                    source: String(options.session.source).slice(0, 48),
+                    label: String(options.session.label || 'Authorized sharing session').slice(0, 120),
+                    startedAt: Date.now(),
+                });
+            }
+        }
+        const reason = String(options.reason || 'Collaborative Mode activated (AI active with visible disclosure)').slice(0, 180);
+        await advancePrivacyPhase('COLLABORATIVE_ACTIVE', reason, {
+            mode: 'collaborative',
+            collaborativeActive: true,
+            aiPaused: false,
+            disclosureVisible: true,
+            privacyProtectionActive: true,
+            userConsentAccepted: true,
+            automationEnabled: options.automationEnabled !== undefined ? Boolean(options.automationEnabled) : true,
+            activeSessions: existingSessions,
+            shareSessionActive: existingSessions.length > 0,
+            shareSessionSource: existingSessions.at(-1)?.source || privacyStateCache.shareSessionSource || 'manual',
+            activeSessionId: existingSessions.at(-1)?.id || '',
+            activationReason: reason,
+            activatedAt: privacyStateCache.activatedAt || Date.now(),
+        }, true);
+        void api;
+        void updatePrivacyBadge();
+        await broadcastPrivacyState();
+        return privacyStatusPayload();
+    });
+}
+
+async function setCollaborativeAiPaused(paused: boolean, reason?: string) {
+    return serializePrivacyTransition(async () => {
+        await ensurePrivacyLoaded();
+        if (!isCollaborativeNow()) {
+            return { ok: false, status: 409, error: 'Collaborative Mode is not active.' };
+        }
+        if (paused) {
+            abortActiveAiRequests(reason || 'AI paused by user in Collaborative Mode');
+        }
+        await advancePrivacyPhase('COLLABORATIVE_ACTIVE', reason || (paused ? 'AI processing paused by user' : 'AI processing resumed by user'), {
+            aiPaused: paused,
+        }, true);
+        void updatePrivacyBadge();
+        await broadcastPrivacyState();
+        return privacyStatusPayload();
+    });
+}
+
+async function setCollaborativeAutomation(enabled: boolean) {
+    return serializePrivacyTransition(async () => {
+        await ensurePrivacyLoaded();
+        if (!isCollaborativeNow()) {
+            return { ok: false, status: 409, error: 'Collaborative Mode is not active.' };
+        }
+        await advancePrivacyPhase('COLLABORATIVE_ACTIVE', enabled ? 'Automation enabled in Collaborative Mode' : 'Automation stopped in Collaborative Mode', {
+            automationEnabled: enabled,
+        }, true);
+        if (!enabled && chrome.tabs?.query) {
+            const tabs = await chrome.tabs.query({}).catch(() => []);
+            await Promise.all(tabs.map(tab => Number.isInteger(tab?.id)
+                ? chrome.tabs.sendMessage(tab.id!, { action: 'privacy:stopAutomationOnly', state: privacyStateCache }, { frameId: 0 }).catch(() => null)
+                : null));
+        }
+        await broadcastPrivacyState();
+        return privacyStatusPayload();
+    });
+}
+
+async function addCollaborativeSession(session: { id?: string; source?: string; label?: string }) {
+    return serializePrivacyTransition(async () => {
+        await ensurePrivacyLoaded();
+        if (!isCollaborativeNow()) {
+            return { ok: false, status: 409, error: 'Activate Collaborative Mode before attaching a collaborative session.' };
+        }
+        const id = (typeof session.id === 'string' && session.id.trim())
+            ? session.id.trim().slice(0, 80)
+            : (typeof crypto?.randomUUID === 'function' ? crypto.randomUUID() : `col_${Date.now()}`);
+        const source = String(session.source || 'media-stream').slice(0, 48);
+        const label = String(session.label || (source === 'presentation-workspace' ? 'Presentation Workspace' : 'Browser screen share')).slice(0, 120);
+        const current: any[] = Array.isArray(privacyStateCache.activeSessions) ? [...privacyStateCache.activeSessions] : [];
+        const nextSessions = current.some(s => s.id === id) ? current : [...current, { id, source, label, startedAt: Date.now() }];
+        await advancePrivacyPhase('COLLABORATIVE_ACTIVE', `Sharing session started: ${label}`, {
+            activeSessions: nextSessions,
+            shareSessionActive: nextSessions.length > 0,
+            shareSessionSource: source,
+            activeSessionId: id,
+        }, true);
+        void updatePrivacyBadge();
+        await broadcastPrivacyState();
+        return privacyStatusPayload();
+    });
+}
+
+async function removeCollaborativeSession(sessionId?: string, source?: string) {
+    return serializePrivacyTransition(async () => {
+        await ensurePrivacyLoaded();
+        if (!isCollaborativeNow()) return privacyStatusPayload();
+        const current: any[] = Array.isArray(privacyStateCache.activeSessions) ? [...privacyStateCache.activeSessions] : [];
+        const nextSessions = sessionId
+            ? current.filter(s => s.id !== sessionId)
+            : (source ? current.filter(s => s.source !== source) : []);
+        const latest = nextSessions.at(-1);
+        await advancePrivacyPhase('COLLABORATIVE_ACTIVE', 'Sharing session ended (AI state unchanged)', {
+            activeSessions: nextSessions,
+            shareSessionActive: nextSessions.length > 0,
+            shareSessionSource: latest?.source || '',
+            activeSessionId: latest?.id || '',
+        }, true);
+        void updatePrivacyBadge();
+        await broadcastPrivacyState();
+        return privacyStatusPayload();
+    });
+}
+
+async function endCollaborativeMode(authorized = true) {
+    return serializePrivacyTransition(async () => {
+        await ensurePrivacyLoaded();
+        if (!authorized) {
+            return { ok: false, status: 403, error: 'Explicit user authorization is required to end Collaborative Mode.' };
+        }
+        if (privacyStateCache.phase === 'NORMAL') return privacyStatusPayload();
+        if (!isCollaborativeNow()) {
+            return { ok: false, status: 409, error: `Cannot end Collaborative Mode while in state ${privacyStateCache.phase}.` };
+        }
+        await advancePrivacyPhase('NORMAL', 'Collaborative session ended cleanly', {}, true);
+        void updatePrivacyBadge();
+        await broadcastPrivacyState('restored');
+        return privacyStatusPayload();
+    });
+}
+
+async function markShareSessionEnded(source = 'media-stream', sessionId?: string) {
+    if (isCollaborativeNow()) {
+        return removeCollaborativeSession(sessionId, source);
+    }
+    return serializePrivacyTransition(async () => {
+        await ensurePrivacyLoaded();
+        if (isCollaborativeNow()) {
+            return privacyStatusPayload();
+        }
         if (!isPrivacyPausedNow()) {
             return privacyStatusPayload();
         }
-        // Never auto-restore Normal Mode when sharing ends: keep locked and require explicit user authorization.
+        // Never auto-restore Normal Mode when sharing ends in Privacy Mode.
         privacyStateCache = {
             ...privacyStateCache,
             shareSessionActive: false,
+            activeSessions: [],
             awaitingRestoreAfterShare: true,
             activationReason: `${source === 'presentation-workspace' ? 'Presentation Workspace' : 'Screen sharing'} ended. Review before restoring Assistant.`,
             updatedAt: Date.now(),
@@ -562,6 +758,14 @@ async function userClearSensitiveData(scope: string, sender: chrome.runtime.Mess
 
 (globalThis as any).onPresentationWorkspaceSessionChanged = async (event: 'started' | 'stopped') => {
     await ensurePrivacyLoaded();
+    if (isCollaborativeNow()) {
+        if (event === 'started') {
+            await addCollaborativeSession({ source: 'presentation-workspace', label: 'Presentation Workspace' });
+        } else {
+            await removeCollaborativeSession(undefined, 'presentation-workspace');
+        }
+        return;
+    }
     if (event === 'started' && privacySettingsCache.autoPauseOnPresentationStart === true) {
         await activatePrivacyMode({
             mode: 'share-safe',
@@ -1017,7 +1221,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                 return { ok: true };
             }
             if (request.action === 'privateWorkspace:testConnection') {
-                if (isPrivacyPausedNow()) {
+                if (isFullPrivacyLockedNow()) {
                     return { ok: false, status: 423, error: 'Privacy Mode is active. Restore Assistant before testing backend health.' };
                 }
                 const conn = await backendConnection();
@@ -1048,8 +1252,8 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                 return { ok: true, interruptedTasks: [] };
             }
             if (request.action === 'privateWorkspace:recoverTask') {
-                if (isPrivacyPausedNow()) {
-                    return { ok: false, status: 423, error: 'Restore Normal Mode before recovering an interrupted task.' };
+                if (isFullPrivacyLockedNow() || isPrivacyPausedNow()) {
+                    return { ok: false, status: 423, error: 'Resume AI Processing / Restore Assistant before recovering an interrupted task.' };
                 }
                 const targetId = String(request.taskId || '');
                 if (!targetId || recoveringTaskIds.has(targetId)) {
@@ -1077,6 +1281,53 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         })().then(sendResponse).catch(error => sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }));
         return true;
     }
+    if (request.action.startsWith('collaborative:')) {
+        if (sender.id !== chrome.runtime.id) {
+            sendResponse({ ok: false, error: 'Blocked untrusted collaborative sender.' });
+            return false;
+        }
+        const isExtensionPage = isTrustedExtensionOrigin(sender);
+        (async () => {
+            await ensurePrivacyLoaded();
+            if (request.action === 'collaborative:activate') {
+                if (!isExtensionPage && request.source !== 'shortcut') {
+                    return { ok: false, status: 403, error: 'Open popup or Private Workspace to enable Collaborative Mode.' };
+                }
+                return await activateCollaborativeMode({
+                    consentAccepted: request.consentAccepted === true || request.authorized === true,
+                    reason: typeof request.reason === 'string' ? request.reason : undefined,
+                    automationEnabled: request.enabled !== undefined ? Boolean(request.enabled) : undefined,
+                    session: request.shareSessionSource
+                        ? { id: request.sessionId, source: request.shareSessionSource, label: request.label }
+                        : undefined,
+                });
+            }
+            if (request.action === 'collaborative:pauseAi') {
+                return await setCollaborativeAiPaused(true, typeof request.reason === 'string' ? request.reason : undefined);
+            }
+            if (request.action === 'collaborative:resumeAi') {
+                return await setCollaborativeAiPaused(false, typeof request.reason === 'string' ? request.reason : undefined);
+            }
+            if (request.action === 'collaborative:setAutomation') {
+                return await setCollaborativeAutomation(request.enabled === true);
+            }
+            if (request.action === 'collaborative:addSession') {
+                return await addCollaborativeSession({
+                    id: request.sessionId,
+                    source: request.shareSessionSource,
+                    label: request.label,
+                });
+            }
+            if (request.action === 'collaborative:removeSession') {
+                return await removeCollaborativeSession(request.sessionId, request.shareSessionSource);
+            }
+            if (request.action === 'collaborative:end') {
+                return await endCollaborativeMode(request.authorized !== false);
+            }
+            return { ok: false, error: `Unknown collaborative action: ${request.action}` };
+        })().then(sendResponse).catch(error => sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+        return true;
+    }
     if (request.action.startsWith('privacy:')) {
         if (sender.id !== chrome.runtime.id) {
             sendResponse({ ok: false, error: 'Blocked untrusted privacy sender.' });
@@ -1095,7 +1346,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                 });
             }
             if (request.action === 'privacy:toggle') {
-                if (isPrivacyPausedNow()) {
+                if (isFullPrivacyLockedNow()) {
                     return await restoreNormalMode(request.authorized !== false, request.source || 'shortcut');
                 }
                 return await activatePrivacyMode({
@@ -1108,6 +1359,21 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                 return await restoreNormalMode(request.authorized === true, isExtensionPage ? 'extension-ui' : 'user-gesture');
             }
             if (request.action === 'privacy:shareSessionStarted') {
+                if (request.mode === 'collaborative' || isCollaborativeNow()) {
+                    const sessionInfo = {
+                        id: typeof request.sessionId === 'string' ? request.sessionId : undefined,
+                        source: typeof request.shareSessionSource === 'string' ? request.shareSessionSource : 'media-stream',
+                        label: typeof request.label === 'string' ? request.label : 'Browser screen share',
+                    };
+                    if (isCollaborativeNow()) {
+                        return await addCollaborativeSession(sessionInfo);
+                    }
+                    return await activateCollaborativeMode({
+                        consentAccepted: request.consentAccepted === true || request.authorized === true,
+                        reason: typeof request.reason === 'string' ? request.reason : 'Collaborative screen-sharing session started',
+                        session: sessionInfo,
+                    });
+                }
                 return await activatePrivacyMode({
                     mode: 'share-safe',
                     reason: typeof request.reason === 'string' ? request.reason : 'Supported screen-sharing session started',
@@ -1116,7 +1382,10 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                 });
             }
             if (request.action === 'privacy:shareSessionEnded') {
-                return await markShareSessionEnded(typeof request.shareSessionSource === 'string' ? request.shareSessionSource : 'media-stream');
+                return await markShareSessionEnded(
+                    typeof request.shareSessionSource === 'string' ? request.shareSessionSource : 'media-stream',
+                    typeof request.sessionId === 'string' ? request.sessionId : undefined,
+                );
             }
             if (request.action === 'privacy:updateSettings') {
                 if (!isExtensionPage) {
@@ -1192,7 +1461,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         return true;
     }
     if (request.action === 'orderingDrag') {
-        if (isPrivacyPausedNow()) { sendResponse({ ok: false, error: 'Privacy Mode is active. Automation is paused.' }); return false; }
+        if (isAutomationBlockedNow()) { sendResponse({ ok: false, error: isCollaborativeNow() ? 'Automation is disabled in Collaborative Mode.' : 'Privacy Mode is active. Automation is paused.' }); return false; }
         if (!sender.tab || sender.id !== chrome.runtime.id || !sender.url?.startsWith('https://learning.ccbp.in/')) {
             sendResponse({ ok: false }); return false;
         }
@@ -1204,7 +1473,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         return true;
     }
     if (['focusOnlineIde','inspectOnlineIde','runOnlineIde','onlineIdeStatus'].includes(request.action)) {
-        if (isPrivacyPausedNow()) { sendResponse({ ok: false, error: 'Privacy Mode is active. IDE automation is paused.' }); return false; }
+        if (isAutomationBlockedNow()) { sendResponse({ ok: false, error: isCollaborativeNow() ? 'Automation is disabled in Collaborative Mode.' : 'Privacy Mode is active. IDE automation is paused.' }); return false; }
         const questionPath = /^\/question\/([a-f0-9-]{36})\/?$/i;
         let questionId;
         try {
@@ -1262,7 +1531,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         return true;
     }
     if (request.action === 'pasteEditorCode') {
-        if (isPrivacyPausedNow()) { sendResponse({ ok: false, error: 'Privacy Mode is active. Editor actions are paused.' }); return false; }
+        if (isAutomationBlockedNow()) { sendResponse({ ok: false, error: isCollaborativeNow() ? 'Automation is disabled in Collaborative Mode.' : 'Privacy Mode is active. Editor actions are paused.' }); return false; }
         let senderUrl: URL | null = null;
         try { senderUrl = new URL(sender.url || sender.tab?.url || ''); } catch { /* Invalid sender rejected below. */ }
         if (!sender.tab?.id || sender.id !== chrome.runtime.id || !senderUrl
@@ -1337,7 +1606,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         return true;
     }
     if (request.action === 'codingEditor') {
-        if (isPrivacyPausedNow()) { sendResponse({ ok: false, error: 'Privacy Mode is active. Editor access is paused.' }); return false; }
+        if (isAutomationBlockedNow()) { sendResponse({ ok: false, error: isCollaborativeNow() ? 'Automation is disabled in Collaborative Mode.' : 'Privacy Mode is active. Editor access is paused.' }); return false; }
         let protocol = '';
         try { protocol = new URL(sender.url).protocol; } catch { /* Invalid senders are rejected below. */ }
         if (!sender.tab || sender.id !== chrome.runtime.id || !['https:', 'http:'].includes(protocol)
@@ -1460,14 +1729,18 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
             sendResponse({error: 'Open the extension history page to view or clear saved history.'});
             return false;
         }
-        const allowWhilePaused = request.path === '/history' && method === 'DELETE'
-            && sender.url === chrome.runtime.getURL('history.html');
+        const allowWhilePaused = (request.path === '/history' && method === 'DELETE'
+            && sender.url === chrome.runtime.getURL('history.html'))
+            || (isCollaborativeNow() && request.path === '/health' && method === 'GET');
         if (isPrivacyPausedNow() && !allowWhilePaused) {
+            const msg = isCollaborativeNow()
+                ? 'AI processing is paused by user in Collaborative Mode.'
+                : 'Privacy Mode is active. AI processing and background network requests are paused.';
             sendResponse({
                 ok: false,
                 status: 423,
-                error: 'Privacy Mode is active. AI processing and background network requests are paused.',
-                data: { detail: { code: 'privacy_mode_active', message: 'Privacy Mode is active. AI processing is paused.' } },
+                error: msg,
+                data: { detail: { code: isCollaborativeNow() ? 'collaborative_ai_paused' : 'privacy_mode_active', message: msg } },
             });
             return false;
         }
@@ -1502,7 +1775,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         const abortScope = createRequestAbortScope(requestTimeoutMs, request.path, sender.tab?.id, originForMeta, dedupeKey);
         const doFetch = async () => {
             if (chrome.storage?.local?.get && !privacyLoadedDone) await ensurePrivacyLoaded();
-            if ((isPrivacyPausedNow() && !allowWhilePaused) || abortScope.isAborted() || (!allowWhilePaused && abortScope.revision !== (privacyStateCache?.revision ?? 0))) {
+            if ((isPrivacyPausedNow() && !allowWhilePaused) || abortScope.isAborted() || (!allowWhilePaused && abortScope.pauseEpoch !== aiPauseEpoch)) {
                 throw new DOMException('Privacy Mode activated', 'AbortError');
             }
             if (longRequest && pws?.containsPrivateDataLeak && chrome.storage?.local?.get) {
@@ -1523,8 +1796,11 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
             const connection = await backendConnection();
             const send = () => fetch(`${connection.url}${request.path}`, {
                 signal: abortScope.signal, method,
-                headers: {"Content-Type": "application/json",
-                    ...(connection.token ? {Authorization: `Bearer ${connection.token}`} : {})},
+                headers: {
+                    "Content-Type": "application/json",
+                    ...(isCollaborativeNow() ? { "X-Assistant-Mode": "collaborative" } : {}),
+                    ...(connection.token ? {Authorization: `Bearer ${connection.token}`} : {}),
+                },
                 body,
                 // A redirect must never move a private request to another server.
                 redirect: 'error',
@@ -1533,11 +1809,11 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                 return await send();
             } catch (firstError) {
                 if (abortScope.isTimedOut() || abortScope.isAborted() || firstError?.name === 'AbortError' || firstError?.name === 'TimeoutError'
-                    || (isPrivacyPausedNow() && !allowWhilePaused) || (!allowWhilePaused && abortScope.revision !== (privacyStateCache?.revision ?? 0))) {
+                    || (isPrivacyPausedNow() && !allowWhilePaused) || (!allowWhilePaused && abortScope.pauseEpoch !== aiPauseEpoch)) {
                     throw firstError;
                 }
                 await new Promise(resolve => setTimeout(resolve, 600));
-                if (abortScope.isAborted() || (isPrivacyPausedNow() && !allowWhilePaused) || (!allowWhilePaused && abortScope.revision !== (privacyStateCache?.revision ?? 0))) {
+                if (abortScope.isAborted() || (isPrivacyPausedNow() && !allowWhilePaused) || (!allowWhilePaused && abortScope.pauseEpoch !== aiPauseEpoch)) {
                     throw new DOMException('Privacy Mode activated', 'AbortError');
                 }
                 return send();
@@ -1545,7 +1821,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         };
         doFetch()
             .then(async (response) => {
-                if ((isPrivacyPausedNow() && !allowWhilePaused) || abortScope.isAborted() || (!allowWhilePaused && abortScope.revision !== (privacyStateCache?.revision ?? 0))) {
+                if ((isPrivacyPausedNow() && !allowWhilePaused) || abortScope.isAborted() || (!allowWhilePaused && abortScope.pauseEpoch !== aiPauseEpoch)) {
                     sendResponse({ ok: false, status: 499, error: 'Request cancelled because Privacy Mode is active.' });
                     return;
                 }
@@ -1611,8 +1887,8 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                 return false;
             }
             const isAgentCancelRoute = (/^\/agent\/tasks\/[a-zA-Z0-9_-]{1,64}\/cancel$/.test(path) && method === 'POST') || sessionDeleteMatch;
-            if (isPrivacyPausedNow() && !isAgentCancelRoute) {
-                sendResponse({ok: false, status: 423, error: 'Privacy Mode is active. Agentic processing is paused.'});
+            if ((isFullPrivacyLockedNow() || isAutomationBlockedNow()) && !isAgentCancelRoute) {
+                sendResponse({ok: false, status: 423, error: isCollaborativeNow() ? 'Automation is disabled in Collaborative Mode.' : 'Privacy Mode is active. Agentic processing is paused.'});
                 return false;
             }
             (async () => {

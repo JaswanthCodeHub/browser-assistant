@@ -1,5 +1,8 @@
 import unittest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 import local_security
+import main as server_main
 
 
 class PrivacyRedactionTests(unittest.TestCase):
@@ -44,6 +47,39 @@ class PrivacyRedactionTests(unittest.TestCase):
         self.assertIn("[REDACTED_PHONE]", cleaned)
         self.assertIn("2026-12-31", cleaned)
         self.assertIn("best password hashing algorithm", cleaned)
+
+    def test_assistant_mode_header_and_health_modes(self):
+        client = TestClient(server_main.app)
+        health = client.get("/health")
+        self.assertEqual(health.status_code, 200)
+        payload = health.json()
+        self.assertEqual(payload.get("assistant_modes_supported"), ["normal", "privacy", "collaborative"])
+        self.assertIs(payload.get("privacy_pause_enforced_server_side"), False)
+        self.assertIs(payload.get("collaborative_mode_supported"), True)
+
+        # Explicitly marked Privacy Mode AI requests are rejected with HTTP 423.
+        blocked = client.post("/ask", json={"question": "test"}, headers={"X-Assistant-Mode": "privacy"})
+        self.assertEqual(blocked.status_code, 423)
+        self.assertEqual(blocked.json().get("detail", {}).get("code"), "privacy_mode_active")
+
+        # Collaborative Mode requests are never blocked with HTTP 423 by Privacy middleware.
+        app = FastAPI()
+        local_security.install_local_guards(app)
+
+        @app.post("/ask")
+        async def _fake_ask():
+            return {"ok": True, "mode": "collaborative"}
+
+        mw_client = TestClient(app)
+        self.assertEqual(
+            mw_client.post("/ask", headers={"X-Assistant-Mode": "privacy"}).status_code,
+            423,
+        )
+        ok_collab = mw_client.post("/ask", headers={"X-Assistant-Mode": "collaborative"})
+        self.assertEqual(ok_collab.status_code, 200)
+        self.assertEqual(ok_collab.json(), {"ok": True, "mode": "collaborative"})
+        ok_normal = mw_client.post("/ask")
+        self.assertEqual(ok_normal.status_code, 200)
 
 
 if __name__ == "__main__":

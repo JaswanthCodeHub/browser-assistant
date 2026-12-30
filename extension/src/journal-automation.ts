@@ -391,21 +391,25 @@ function browserAssistantJournal(global) {
         finally { if (run === generation) {submitting = false; if (!waitingForTimer) {running = false; global.BrowserAssistantJournalBusy = false; button.disabled = false;} notify();} }
     }
     let privacyPaused = false;
+    let collabAutomationStopped = false;
     const syncJournalPrivacyFlag = (val: any) => {
         privacyPaused = global.BrowserAssistantPrivacy?.isPaused
             ? global.BrowserAssistantPrivacy.isPaused(val)
-            : Boolean(val?.aiPaused || (val?.phase && val.phase !== 'NORMAL'));
-        if (privacyPaused) {
+            : Boolean(val?.aiPaused || (val?.phase && val.phase !== 'NORMAL' && val.phase !== 'COLLABORATIVE_ACTIVE'));
+        collabAutomationStopped = Boolean(val?.phase === 'COLLABORATIVE_ACTIVE' && val?.automationEnabled === false);
+        if (privacyPaused || collabAutomationStopped) {
             try { sessionStorage.removeItem('assistantPendingJournal'); } catch {}
             controller.stop();
-            panel.style.display = 'none';
+            if (privacyPaused && val?.phase !== 'COLLABORATIVE_ACTIVE') panel.style.display = 'none';
         }
     };
     const startJournal = async () => {
         if (running) return;
-        if (privacyPaused) {
+        if (privacyPaused || collabAutomationStopped) {
             controller.stop();
-            status.textContent = 'Privacy Mode is active. Journal generation is paused.';
+            status.textContent = collabAutomationStopped
+                ? 'Automation is disabled in Collaborative Mode. Re-enable it in popup or Private Workspace.'
+                : 'Privacy Mode is active. Journal generation is paused.';
             notify();
             return;
         }

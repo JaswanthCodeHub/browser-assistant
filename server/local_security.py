@@ -388,6 +388,13 @@ def install_local_guards(
             scheme, _, supplied = request.headers.get('authorization', '').partition(' ')
             if scheme.lower() != 'bearer' or not supplied or not hmac.compare_digest(supplied.encode(), api_token.encode()):
                 return JSONResponse({'detail': 'API authorization is required.'}, status_code=401)
+        if path in {'/solve', '/solve-vision', '/ask', '/journal'}:
+            assistant_mode = (request.headers.get('x-assistant-mode') or '').strip().lower()
+            if assistant_mode == 'privacy':
+                return JSONResponse(
+                    {'detail': {'code': 'privacy_mode_active', 'message': 'Privacy Mode is active; AI request rejected by server.'}},
+                    status_code=423,
+                )
         if path in {'/solve', '/solve-vision', '/journal'} or is_agent_route or is_mcp_route or is_oauth_route:
             client_host = request.client.host if request.client else 'local'
             group = ('vision' if path == '/solve-vision'

@@ -17,7 +17,7 @@ function startMockServer() {
             requests.push({ method: req.method, url: req.url });
             if (req.url === '/health') {
                 res.writeHead(200, { 'content-type': 'application/json' });
-                res.end(JSON.stringify({ status: 'ok', version: '3.3.0', groq_configured: true, gemini_configured: false }));
+                res.end(JSON.stringify({ status: 'ok', version: '3.4.0', groq_configured: true, gemini_configured: false }));
                 return;
             }
             res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -83,7 +83,7 @@ async function runPrivateWorkspaceE2E(label, launchOpts) {
         await pwsPage.locator('#pws-save-config-btn').click();
         await pwsPage.waitForFunction(() => document.getElementById('pws-config-status')?.textContent?.includes('saved'));
         await pwsPage.locator('#pws-test-conn-btn').click();
-        await pwsPage.waitForFunction(() => document.getElementById('pws-config-status')?.textContent?.includes('v3.3.0'));
+        await pwsPage.waitForFunction(() => document.getElementById('pws-config-status')?.textContent?.includes('v3.4.0'));
 
         // 4. Activate Share-Safe Mode from Private Workspace -> closes Shared Workspace floating panel & stops AI calls
         await pwsPage.locator('#pws-tab-overview').click();

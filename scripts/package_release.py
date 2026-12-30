@@ -39,7 +39,7 @@ def release_files():
         'tools/dev_agent/coordinator.py', 'tools/dev_agent/test_coordinator.py', 'tools/dev_agent/README.md',
         'scripts/mark_workspace_build.cjs','scripts/start_journal_assistant.ps1','scripts/smoke_backend.py','scripts/test_extension.cjs','scripts/test_separate_panel.cjs',
         'scripts/test_presentation_workspace.cjs', 'scripts/test_coding_context_browser.cjs', 'scripts/test_practice_safety.cjs', 'scripts/test_topin_browser.cjs', 'scripts/test_ui_controls_browser.cjs',
-        'scripts/test_keyboard_shortcuts.cjs', 'scripts/test_panel_tone.cjs', 'scripts/test_privacy_browser.cjs', 'scripts/test_private_workspace_browser.cjs',
+        'scripts/test_keyboard_shortcuts.cjs', 'scripts/test_panel_tone.cjs', 'scripts/test_privacy_browser.cjs', 'scripts/test_private_workspace_browser.cjs', 'scripts/test_collaborative_browser.cjs',
         'scripts/test_classroom_browser.cjs', 'scripts/test_manual_scan_browser.cjs', 'scripts/test_external_ide_browser.cjs', 'scripts/test_pseudocode_browser.cjs', 'scripts/test_sentence_scan_browser.cjs', 'scripts/test_keyword_transform_browser.cjs',
         'scripts/test_writing_browser.cjs', 'scripts/test_vision_recovery_browser.cjs', 'scripts/test_phase2_browser.cjs', '.github/workflows/ci.yml','.github/workflows/release.yml')))
     return [('extension',extension),('backend',BACKEND),('source',source)]
