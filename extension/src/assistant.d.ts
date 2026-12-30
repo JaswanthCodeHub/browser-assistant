@@ -32,6 +32,20 @@ interface AssistantMessage {
     origins?: string[];
     origin?: string;
     tokenRequired?: boolean;
+    mode?: string;
+    reason?: string;
+    shareSessionSource?: string;
+    authorized?: boolean;
+    scope?: string;
+    settings?: Record<string, unknown>;
+    source?: string;
+    sessionId?: string;
+    closeSidebar?: boolean;
+    revision?: number;
+    state?: unknown;
+    screenHint?: unknown;
+    settingsPatch?: Record<string, unknown>;
+    command?: string;
 }
 
 interface AssistantMessageResponse {
@@ -324,7 +338,34 @@ interface Window {
     BrowserAssistantAgenticMonitor?: {
         mount(): Promise<void>;
         unmount(): void;
+        enforcePrivacyPause?(): void;
         getSnapshot(): {mounted: boolean; open?: boolean; state: string; originAllowed: boolean; backendVerified?: boolean | null};
+    };
+    BrowserAssistantPrivacy?: {
+        readonly STATE_KEY: string;
+        readonly SETTINGS_KEY: string;
+        readonly DEFAULT_SHORTCUT: string;
+        readonly TEMP_SENSITIVE_LOCAL_KEYS: readonly string[];
+        readonly TEMP_SENSITIVE_SESSION_KEYS: readonly string[];
+        readonly TEMP_SENSITIVE_SITE_SESSION_KEYS: readonly string[];
+        readonly PRESERVED_PREFERENCE_KEYS: readonly string[];
+        defaultState(): any;
+        defaultSettings(): any;
+        isPaused(state: any): boolean;
+        sanitizeState(raw: unknown, options?: {recoverRestart?: boolean}): any;
+        sanitizeSettings(raw: unknown): any;
+        transitionState(current: any, targetPhase: string, options?: any): {ok: true; state: any} | {ok: false; error: string};
+        parseShortcut(raw: unknown): any;
+        normalizeShortcut(raw: unknown): string;
+        matchesShortcut(event: KeyboardEvent | Partial<KeyboardEvent>, shortcut: string): boolean;
+        formatShortcutFromEvent(event: KeyboardEvent | Partial<KeyboardEvent>): string | null;
+        redactSensitiveText(input: string, settings?: any): {text: string; counts: any};
+        redactPayloadForAi<T>(routePath: string, body: T, settings?: any): {sanitizedBody: T; counts: any};
+        sanitizeUrlForAi(rawUrl: string): {url: string; redacted: boolean};
+        collectSensitiveFieldRects(doc: Document, win?: Window): Array<{x: number; y: number; width: number; height: number}>;
+        redactScreenshotDataUrl(dataUrl: string, rects: Array<{x: number; y: number; width: number; height: number}>): Promise<string>;
+        getShareCapabilities(): {items: Array<{id: string; label: string; supported: boolean; mode: 'automatic' | 'manual'; detail: string}>; limitationNotice: string};
+        formatPrivacyStatusLabel(state: any): string;
     };
     ace?: { edit?(node: Element): AssistantAceEditor };
     EditorView?: { findFromDOM?(node: Element): { state?: { doc?: { length: number; toString(): string } }; dispatch?(tr: unknown): void } };

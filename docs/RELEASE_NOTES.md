@@ -1,3 +1,12 @@
+# Browser Assistant 3.2.0
+
+- Added production-grade **Privacy Mode** and **Share-Safe Mode** across the extension and backend:
+  - **Real Pause & Cancellation**: Serialized privacy state machine (`NORMAL` -> `PRIVACY_ACTIVATED` -> `STOPPING_AI` -> `CANCELLING_AUTOMATION` -> `CLEARING_DATA` -> `WAITING_FOR_USER_AUTH` -> `RESTORING_NORMAL` -> `NORMAL`) with monotonic revision guards, `AbortController` cancellation of active AI/Agentic requests (no retries after abort), screenshot capture blocking/discarding, automation/editor/journal/Agentic shutdown, background polling pause, and sidebar closing.
+  - **Share-Safe Lifecycle & Shortcuts**: Dedicated Share-Safe Mode toggle, configurable keyboard shortcut (default `Alt+Shift+P` with interactive Recorder), optional global command `privacy-share-safe-toggle` (`chrome://extensions/shortcuts`), opt-in Presentation Workspace auto-pause, and explicit `getDisplayMedia` browser share session tracking that stays locked awaiting user restore when sharing ends. Clearly discloses that external desktop apps (Teams, Zoom, Meet, OBS, OS recorders) require manual activation.
+  - **Sensitive Data Protection**: Client-side and backend defense-in-depth redaction for API keys/tokens/JWTs/PEM blocks, password assignments, emails, phone numbers, and URL secrets; canvas masking for visible sensitive form fields in screenshots; temporary cache cleanup (`assistantAskMemory`, generated code cache, remembered backend questions, and tab session resume state) while preserving user preferences; and user-controlled saved history deletion.
+  - **Browser Restart Safety & Modern UI**: Mid-transition or active Privacy Mode persists across restarts and fails closed to `WAITING_FOR_USER_AUTH`. Added accessible light/dark UI across popup, floating panel locked view, detached window, and history viewer.
+- Added regression coverage in `extension/privacy-mode.test.cts`, `scripts/test_privacy_browser.cjs`, and `server/test_privacy_redaction.py`.
+
 # Browser Assistant 3.1.13
 
 - Fixed `HTTP 422: An independent solve could not confirm a valid displayed option.` on MCQs whose displayed radio/checkbox options contain shuffled embedded prefixes such as `Option C:` on row `A` and `Option A:` on row `B` (`server/vision_images.py`, `server/main.py`):

@@ -638,8 +638,13 @@
         if (!document.body || document.getElementById(ROOT_ID)) return;
         const myGeneration = ++mountGeneration;
         if (chrome.storage?.local) {
-            const saved = await chrome.storage.local.get(['assistantAgenticEnabled']).catch(() => null);
+            const privacyKey = window.BrowserAssistantPrivacy?.STATE_KEY || 'assistantPrivacyState';
+            const saved = await chrome.storage.local.get(['assistantAgenticEnabled', privacyKey]).catch(() => null);
             if (myGeneration !== mountGeneration) return;
+            const privacyPaused = window.BrowserAssistantPrivacy?.isPaused
+                ? window.BrowserAssistantPrivacy.isPaused(saved?.[privacyKey])
+                : Boolean(saved?.[privacyKey]?.aiPaused || (saved?.[privacyKey]?.phase && saved[privacyKey].phase !== 'NORMAL'));
+            if (privacyPaused) return;
             if (saved && 'assistantAgenticEnabled' in saved && saved.assistantAgenticEnabled !== true) return;
         }
         if (myGeneration !== mountGeneration || document.getElementById(ROOT_ID)) return;
@@ -723,9 +728,28 @@
         currentTask = null;
     }
 
+    function enforcePrivacyPause() {
+        planningGeneration += 1;
+        recoveryGeneration += 1;
+        activeAbort?.abort();
+        if (currentTask?.id) {
+            const targetId = String(currentTask.id);
+            cancelledTaskIds.add(targetId);
+            sendAgentMessageBestEffort({
+                action: 'agent:api',
+                path: `/agent/tasks/${targetId}/cancel`,
+                method: 'POST',
+                body: {},
+            });
+        }
+        statusMessage = '';
+        unmount();
+    }
+
     window.BrowserAssistantAgenticMonitor = Object.freeze({
         mount,
         unmount,
+        enforcePrivacyPause,
         getSnapshot: () => ({mounted: Boolean(host?.isConnected), open: isOpen, state: currentTask?.state || 'IDLE', originAllowed, backendVerified}),
     });
 

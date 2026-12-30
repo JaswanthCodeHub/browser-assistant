@@ -1,10 +1,457 @@
 // Background script for Browser Assistant
-importScripts('editor-bridge.js', 'presentation-workspace.js', 'detached-panel-background.js');
+importScripts('privacy-core.js', 'editor-bridge.js', 'presentation-workspace.js', 'detached-panel-background.js');
 if (typeof initPresentationWorkspaceBackground === 'function') initPresentationWorkspaceBackground();
 // A local build writes its release marker after all the scripts are ready.
 // Read the files from Chrome's own extension folder, independently of FastAPI.
 let updateCheckRunning = false;
 let lastWorkspaceCheck = -Infinity;
+
+// ── Privacy & Share-Safe authoritative service-worker controller ─────────────
+const privacyApi = () => (typeof globalThis !== 'undefined' ? (globalThis as any).BrowserAssistantPrivacy : undefined);
+let privacyStateCache: any = privacyApi()?.defaultState?.() || {
+    phase: 'NORMAL', mode: 'normal', aiPaused: false, shareSafeActive: false,
+    shareSessionActive: false, shareSessionSource: '', activeSessionId: '',
+    activationReason: '', revision: 0, activatedAt: null, lastClearedAt: null,
+    lastClearedItems: [], interruptedTasksCount: 0, interruptedTaskSummary: '',
+    awaitingRestoreAfterShare: false, lastError: '', updatedAt: 0, transitions: [],
+};
+let privacySettingsCache: any = privacyApi()?.defaultSettings?.() || {
+    shortcut: 'Alt+Shift+P', closeSidebarOnPrivacy: true, clearTempDataOnPrivacy: true,
+    autoPauseOnPresentationStart: false, redactApiKeys: true, redactPasswords: true,
+    redactEmails: true, redactPhones: true, redactSensitiveScreenRegions: true, updatedAt: 0,
+};
+let privacyLoadedPromise: Promise<void> | null = null;
+let privacyLoadedDone = false;
+let privacyTransitionQueue: Promise<unknown> = Promise.resolve();
+let activeAiRequestSeq = 0;
+const activeAiControllers = new Map<number, { controller: AbortController; path: string; tabId?: number; revision: number }>();
+
+function isPrivacyPausedNow(): boolean {
+    const api = privacyApi();
+    if (api?.isPaused) return api.isPaused(privacyStateCache);
+    return Boolean(privacyStateCache?.aiPaused || (privacyStateCache?.phase && privacyStateCache.phase !== 'NORMAL'));
+}
+
+function serializePrivacyTransition<T>(action: () => Promise<T>): Promise<T> {
+    const result = privacyTransitionQueue.then(action);
+    privacyTransitionQueue = result.catch(() => undefined);
+    return result;
+}
+
+async function ensurePrivacyLoaded(recoverRestart = false): Promise<void> {
+    if (!chrome.storage?.local?.get) return;
+    if (!privacyLoadedPromise || recoverRestart) {
+        const loader = (async () => {
+            const api = privacyApi();
+            const stateKey = api?.STATE_KEY || 'assistantPrivacyState';
+            const settingsKey = api?.SETTINGS_KEY || 'assistantPrivacySettings';
+            const saved = await chrome.storage.local.get([stateKey, settingsKey]).catch(() => ({} as Record<string, unknown>));
+            if (saved && stateKey in saved && api?.sanitizeState) {
+                privacyStateCache = api.sanitizeState(saved[stateKey], { recoverRestart });
+            } else if (saved && saved[stateKey] && typeof saved[stateKey] === 'object') {
+                privacyStateCache = { ...privacyStateCache, ...(saved[stateKey] as object) };
+            }
+            if (saved && settingsKey in saved && api?.sanitizeSettings) {
+                privacySettingsCache = api.sanitizeSettings(saved[settingsKey]);
+            }
+            if (recoverRestart && isPrivacyPausedNow()) {
+                await persistPrivacyState(privacyStateCache);
+                void updatePrivacyBadge();
+            }
+        })();
+        if (!recoverRestart) privacyLoadedPromise = loader;
+        await loader;
+        privacyLoadedDone = true;
+        return;
+    }
+    if (!privacyLoadedDone) await privacyLoadedPromise;
+}
+
+async function persistPrivacyState(nextState: any): Promise<void> {
+    privacyStateCache = nextState;
+    const key = privacyApi()?.STATE_KEY || 'assistantPrivacyState';
+    if (chrome.storage?.local?.set) {
+        await chrome.storage.local.set({ [key]: nextState }).catch(() => {});
+    }
+}
+
+async function persistPrivacySettings(nextSettings: any): Promise<void> {
+    privacySettingsCache = nextSettings;
+    const key = privacyApi()?.SETTINGS_KEY || 'assistantPrivacySettings';
+    if (chrome.storage?.local?.set) {
+        await chrome.storage.local.set({ [key]: nextSettings }).catch(() => {});
+    }
+}
+
+function privacyCapabilitiesPayload() {
+    return privacyApi()?.getShareCapabilities?.() || {
+        items: [],
+        limitationNotice: 'External screen-sharing or recording software cannot be universally detected by browser extensions. Activate Share-Safe Mode manually before sharing externally.',
+    };
+}
+
+function privacyStatusPayload() {
+    return {
+        ok: true,
+        state: privacyStateCache,
+        settings: privacySettingsCache,
+        capabilities: privacyCapabilitiesPayload(),
+        activeRequestCount: activeAiControllers.size,
+    };
+}
+
+function createRequestAbortScope(requestTimeoutMs: number, path: string, tabId?: number) {
+    const timeoutSignal = typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(requestTimeoutMs) : undefined;
+    if (typeof AbortController !== 'function') {
+        return {
+            id: ++activeAiRequestSeq,
+            revision: privacyStateCache?.revision ?? 0,
+            signal: timeoutSignal as AbortSignal,
+            isTimedOut: () => Boolean(timeoutSignal?.aborted),
+            isAborted: () => Boolean(timeoutSignal?.aborted),
+            dispose: () => {},
+        };
+    }
+    const controller = new AbortController();
+    const id = ++activeAiRequestSeq;
+    const revision = privacyStateCache?.revision ?? 0;
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let signal: AbortSignal;
+    if (timeoutSignal && typeof (AbortSignal as any).any === 'function') {
+        timeoutSignal.addEventListener?.('abort', () => { timedOut = true; }, { once: true });
+        signal = (AbortSignal as any).any([controller.signal, timeoutSignal]);
+    } else if (timeoutSignal) {
+        signal = controller.signal;
+        timer = setTimeout(() => {
+            timedOut = true;
+            try { controller.abort(new DOMException('Request timed out', 'TimeoutError')); }
+            catch { controller.abort(); }
+        }, requestTimeoutMs);
+    } else {
+        signal = controller.signal;
+        timer = setTimeout(() => {
+            timedOut = true;
+            try { controller.abort(new DOMException('Request timed out', 'TimeoutError')); }
+            catch { controller.abort(); }
+        }, requestTimeoutMs);
+    }
+    activeAiControllers.set(id, { controller, path, tabId, revision });
+    return {
+        id,
+        revision,
+        signal,
+        isTimedOut: () => timedOut,
+        isAborted: () => controller.signal.aborted,
+        dispose: () => {
+            if (timer !== null) clearTimeout(timer);
+            activeAiControllers.delete(id);
+        },
+    };
+}
+
+function abortActiveAiRequests(reason = 'Privacy Mode activated'): number {
+    let cancelled = 0;
+    for (const [id, entry] of [...activeAiControllers.entries()]) {
+        if (!entry.controller.signal.aborted) {
+            try { entry.controller.abort(new DOMException(reason, 'AbortError')); }
+            catch { entry.controller.abort(); }
+            cancelled++;
+        }
+        activeAiControllers.delete(id);
+    }
+    return cancelled;
+}
+
+async function updatePrivacyBadge(): Promise<void> {
+    if (!chrome.action) return;
+    if (!isPrivacyPausedNow()) {
+        await updateJournalBadge();
+        return;
+    }
+    const isShareSafe = Boolean(privacyStateCache?.shareSafeActive || privacyStateCache?.mode === 'share-safe');
+    const text = isShareSafe ? 'SHS' : 'PRV';
+    const color = isShareSafe ? '#0369a1' : '#b45309';
+    const title = isShareSafe
+        ? 'Browser Assistant · Share-Safe Mode Active (AI Paused)'
+        : 'Browser Assistant · Privacy Mode Active (AI Paused)';
+    await Promise.all([
+        chrome.action.setBadgeText?.({ text })?.catch?.(() => {}),
+        chrome.action.setBadgeBackgroundColor?.({ color })?.catch?.(() => {}),
+        chrome.action.setTitle?.({ title })?.catch?.(() => {}),
+    ]);
+}
+
+async function clearTemporarySensitiveStorage(): Promise<string[]> {
+    const api = privacyApi();
+    const localKeys: string[] = [...(api?.TEMP_SENSITIVE_LOCAL_KEYS || [
+        'assistantAskMemory',
+        'assistantLastGeneratedCode',
+        'assistantBackendSolutionsByKey',
+        'assistantRememberedBackendQuestions',
+    ])];
+    const cleared: string[] = [];
+    if (chrome.storage?.local?.remove) {
+        await chrome.storage.local.remove(localKeys).catch(() => {});
+        cleared.push(...localKeys);
+    }
+    return cleared;
+}
+
+async function broadcastPrivacyState(command?: 'stop' | 'restored'): Promise<{ tabCount: number; stoppedAutomation: number }> {
+    let tabCount = 0;
+    let stoppedAutomation = 0;
+    if (chrome.tabs?.query) {
+        const tabs = await chrome.tabs.query({}).catch(() => []);
+        const results = await Promise.all(tabs.map(async tab => {
+            if (!Number.isInteger(tab?.id)) return null;
+            tabCount++;
+            try {
+                const payload = command === 'stop'
+                    ? {
+                        action: 'privacy:enforceStop',
+                        state: privacyStateCache,
+                        closeSidebar: privacySettingsCache.closeSidebarOnPrivacy !== false,
+                        clearTempData: privacySettingsCache.clearTempDataOnPrivacy !== false,
+                    }
+                    : { action: 'privacy:stateChanged', state: privacyStateCache };
+                return await Promise.race([
+                    chrome.tabs.sendMessage(tab.id!, payload, { frameId: 0 }),
+                    new Promise(resolve => setTimeout(() => resolve(null), 250)),
+                ]);
+            } catch {
+                return null;
+            }
+        }));
+        for (const res of results) {
+            if (res && typeof res === 'object') {
+                const r = res as { cancelledTasks?: number };
+                if (Number.isFinite(r.cancelledTasks)) stoppedAutomation += Number(r.cancelledTasks);
+            }
+        }
+    }
+    if (typeof chrome.runtime?.sendMessage === 'function') {
+        try {
+            const p = chrome.runtime.sendMessage({ action: 'privacy:stateChanged', state: privacyStateCache });
+            if (p && typeof (p as Promise<unknown>).catch === 'function') (p as Promise<unknown>).catch(() => {});
+        } catch { /* No open popup/extension pages. */ }
+    }
+    return { tabCount, stoppedAutomation };
+}
+
+async function closeDetachedPanelForPrivacy(): Promise<boolean> {
+    if (typeof detachedPanelSession !== 'function' || !chrome.storage?.session?.remove) return false;
+    try {
+        const session = await detachedPanelSession();
+        if (!session) return false;
+        await chrome.storage.session.remove(DETACHED_PANEL_KEY).catch(() => {});
+        await chrome.storage.local?.set?.({ [DETACHED_PANEL_MODE]: 'floating' }).catch(() => {});
+        await releasePanelTab(session).catch(() => {});
+        if (chrome.windows?.remove && typeof session.windowId === 'number') {
+            await chrome.windows.remove(session.windowId).catch(() => {});
+        }
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+async function advancePrivacyPhase(targetPhase: string, reason: string, patch?: Record<string, unknown>, authorized = false) {
+    const api = privacyApi();
+    if (!api?.transitionState) {
+        privacyStateCache = {
+            ...privacyStateCache,
+            ...(patch || {}),
+            phase: targetPhase,
+            aiPaused: targetPhase !== 'NORMAL',
+            revision: (privacyStateCache.revision || 0) + 1,
+            updatedAt: Date.now(),
+        };
+        await persistPrivacyState(privacyStateCache);
+        return privacyStateCache;
+    }
+    const result = api.transitionState(privacyStateCache, targetPhase, { reason, patch, authorized });
+    if (!result.ok) throw new Error(result.error);
+    await persistPrivacyState(result.state);
+    return result.state;
+}
+
+async function activatePrivacyMode(options: {
+    mode?: 'privacy' | 'share-safe';
+    reason?: string;
+    shareSessionSource?: string;
+    sessionId?: string;
+    closeDetached?: boolean;
+}) {
+    return serializePrivacyTransition(async () => {
+        await ensurePrivacyLoaded();
+        const mode: 'privacy' | 'share-safe' = options.mode === 'share-safe' ? 'share-safe' : 'privacy';
+        const reason = String(options.reason || (mode === 'share-safe' ? 'Share-Safe Mode activated' : 'Privacy Mode activated')).slice(0, 180);
+        const shareSessionSource = typeof options.shareSessionSource === 'string' ? options.shareSessionSource.slice(0, 64) : 'manual';
+        const shareSessionActive = shareSessionSource === 'presentation-workspace' || shareSessionSource === 'media-stream';
+        const sessionId = typeof options.sessionId === 'string' && options.sessionId
+            ? options.sessionId.slice(0, 80)
+            : (shareSessionActive ? (typeof crypto?.randomUUID === 'function' ? crypto.randomUUID() : `share_${Date.now()}`) : '');
+        const activatedAt = Date.now();
+
+        // Step 1: PRIVACY_ACTIVATED (locks all AI/capture/automation gates immediately)
+        await advancePrivacyPhase('PRIVACY_ACTIVATED', reason, {
+            mode,
+            aiPaused: true,
+            shareSafeActive: mode === 'share-safe' || Boolean(privacyStateCache.shareSafeActive && isPrivacyPausedNow()),
+            shareSessionActive: shareSessionActive || Boolean(privacyStateCache.shareSessionActive),
+            shareSessionSource: shareSessionActive ? shareSessionSource : (privacyStateCache.shareSessionSource || shareSessionSource),
+            activeSessionId: sessionId || privacyStateCache.activeSessionId || '',
+            activationReason: reason,
+            activatedAt: privacyStateCache.activatedAt || activatedAt,
+            awaitingRestoreAfterShare: false,
+            lastError: '',
+        });
+        void updatePrivacyBadge();
+
+        // Step 2: STOPPING_AI (abort every in-flight AI / Agentic network request)
+        const cancelledAi = abortActiveAiRequests(reason);
+        await advancePrivacyPhase('STOPPING_AI', `Cancelled ${cancelledAi} active AI request(s)`);
+
+        // Step 3: CANCELLING_AUTOMATION (stop tab automation, journals, agentic monitors, close sidebar/detached panel)
+        const broadcastRes = await broadcastPrivacyState('stop');
+        const shouldCloseDetached = options.closeDetached !== false && shareSessionSource !== 'presentation-workspace';
+        const closedDetached = shouldCloseDetached ? await closeDetachedPanelForPrivacy() : false;
+        await advancePrivacyPhase('CANCELLING_AUTOMATION', `Stopped automation on ${broadcastRes.tabCount} tab(s)`);
+
+        // Step 4: CLEARING_DATA (clear temporary sensitive screenshots, page context, and session state; preserve preferences)
+        let clearedItems: string[] = [];
+        if (privacySettingsCache.clearTempDataOnPrivacy !== false) {
+            clearedItems = await clearTemporarySensitiveStorage();
+        }
+        const totalInterrupted = cancelledAi + broadcastRes.stoppedAutomation + (closedDetached ? 1 : 0);
+        const summaryParts: string[] = [];
+        if (cancelledAi) summaryParts.push(`${cancelledAi} AI request${cancelledAi === 1 ? '' : 's'} cancelled`);
+        if (broadcastRes.stoppedAutomation) summaryParts.push(`${broadcastRes.stoppedAutomation} tab task${broadcastRes.stoppedAutomation === 1 ? '' : 's'} stopped`);
+        if (closedDetached) summaryParts.push('separate panel closed');
+        const interruptedTaskSummary = summaryParts.length ? summaryParts.join(', ') : 'All AI & automation gates paused';
+        await advancePrivacyPhase('CLEARING_DATA', clearedItems.length ? `Cleared ${clearedItems.length} temp cache key(s)` : 'Temp cache cleanup skipped per setting', {
+            lastClearedAt: clearedItems.length ? Date.now() : privacyStateCache.lastClearedAt,
+            lastClearedItems: clearedItems.length ? clearedItems : privacyStateCache.lastClearedItems,
+            interruptedTasksCount: totalInterrupted,
+            interruptedTaskSummary,
+        });
+
+        // Step 5: WAITING_FOR_USER_AUTH (stay locked until explicit user restoration)
+        await advancePrivacyPhase('WAITING_FOR_USER_AUTH', 'Waiting for explicit user authorization to restore');
+        void updatePrivacyBadge();
+        await broadcastPrivacyState();
+        return privacyStatusPayload();
+    });
+}
+
+async function markShareSessionEnded(source = 'media-stream') {
+    return serializePrivacyTransition(async () => {
+        await ensurePrivacyLoaded();
+        if (!isPrivacyPausedNow()) {
+            return privacyStatusPayload();
+        }
+        // Never auto-restore Normal Mode when sharing ends: keep locked and require explicit user authorization.
+        privacyStateCache = {
+            ...privacyStateCache,
+            shareSessionActive: false,
+            awaitingRestoreAfterShare: true,
+            activationReason: `${source === 'presentation-workspace' ? 'Presentation Workspace' : 'Screen sharing'} ended. Review before restoring Assistant.`,
+            updatedAt: Date.now(),
+        };
+        await persistPrivacyState(privacyStateCache);
+        void updatePrivacyBadge();
+        await broadcastPrivacyState();
+        return privacyStatusPayload();
+    });
+}
+
+async function restoreNormalMode(authorized: boolean, source = 'user') {
+    return serializePrivacyTransition(async () => {
+        await ensurePrivacyLoaded();
+        if (authorized !== true) {
+            return { ok: false, status: 403, error: 'Explicit user authorization is required to restore Normal Mode.' };
+        }
+        if (privacyStateCache.phase === 'NORMAL') {
+            return privacyStatusPayload();
+        }
+        if (privacyStateCache.phase !== 'WAITING_FOR_USER_AUTH') {
+            return { ok: false, status: 409, error: `Cannot restore while Assistant is in state ${privacyStateCache.phase}.` };
+        }
+        await advancePrivacyPhase('RESTORING_NORMAL', `Authorized by ${source}`, {}, true);
+        await advancePrivacyPhase('NORMAL', 'Restored Normal Mode (queued tasks are not auto-restarted)', {}, true);
+        void updatePrivacyBadge();
+        await broadcastPrivacyState('restored');
+        return privacyStatusPayload();
+    });
+}
+
+async function userClearSensitiveData(scope: string, sender: chrome.runtime.MessageSender) {
+    await ensurePrivacyLoaded();
+    const cleared: string[] = [];
+    if (scope === 'temp' || scope === 'all-local') {
+        cleared.push(...await clearTemporarySensitiveStorage());
+        if (chrome.tabs?.query) {
+            const tabs = await chrome.tabs.query({}).catch(() => []);
+            await Promise.all(tabs.map(tab => Number.isInteger(tab?.id)
+                ? chrome.tabs.sendMessage(tab.id!, { action: 'privacy:clearTabTempData' }, { frameId: 0 }).catch(() => null)
+                : null));
+        }
+        privacyStateCache = {
+            ...privacyStateCache,
+            lastClearedAt: Date.now(),
+            lastClearedItems: cleared,
+            updatedAt: Date.now(),
+        };
+        await persistPrivacyState(privacyStateCache);
+        await broadcastPrivacyState();
+        return { ok: true, cleared, state: privacyStateCache };
+    }
+    if (scope === 'history') {
+        const extBase = typeof chrome.runtime.getURL === 'function' ? chrome.runtime.getURL('') : '';
+        if (!extBase || !sender.url?.startsWith(extBase)) {
+            return { ok: false, status: 403, error: 'Open the extension popup or history page to delete saved history.' };
+        }
+        const connection = await backendConnection();
+        const response = await fetch(`${connection.url}/history`, {
+            signal: AbortSignal.timeout(8000),
+            method: 'DELETE',
+            headers: connection.token ? { Authorization: `Bearer ${connection.token}` } : {},
+            redirect: 'error',
+        });
+        if (!response.ok) return { ok: false, status: response.status, error: 'Could not delete saved history from backend.' };
+        return { ok: true, cleared: ['backend:scan_history'], state: privacyStateCache };
+    }
+    return { ok: false, status: 400, error: 'Unsupported deletion scope.' };
+}
+
+(globalThis as any).onPresentationWorkspaceSessionChanged = async (event: 'started' | 'stopped') => {
+    await ensurePrivacyLoaded();
+    if (event === 'started' && privacySettingsCache.autoPauseOnPresentationStart === true) {
+        await activatePrivacyMode({
+            mode: 'share-safe',
+            reason: 'Presentation Workspace session started',
+            shareSessionSource: 'presentation-workspace',
+            closeDetached: false,
+        });
+    } else if (event === 'stopped' && privacyStateCache.shareSessionSource === 'presentation-workspace' && isPrivacyPausedNow()) {
+        await markShareSessionEnded('presentation-workspace');
+    }
+};
+
+chrome.storage?.local?.onChanged?.addListener?.(changes => {
+    const settingsKey = privacyApi()?.SETTINGS_KEY || 'assistantPrivacySettings';
+    const stateKey = privacyApi()?.STATE_KEY || 'assistantPrivacyState';
+    if (changes[settingsKey]) {
+        const api = privacyApi();
+        privacySettingsCache = api?.sanitizeSettings ? api.sanitizeSettings(changes[settingsKey].newValue) : privacySettingsCache;
+    }
+    if (changes[stateKey] && changes[stateKey].newValue) {
+        const api = privacyApi();
+        if (api?.sanitizeState) privacyStateCache = api.sanitizeState(changes[stateKey].newValue);
+    }
+});
+void ensurePrivacyLoaded(true);
 function parseIpv4Host(hostname: string): number[] | null {
     const clean = hostname.replace(/\.$/, '').toLowerCase();
     if (/^\d+$/.test(clean)) {
@@ -106,7 +553,7 @@ async function workspaceVersionFile(file: string) {
     return response.ok ? (await response.json()).version : null;
 }
 async function checkWorkspaceUpdate() {
-    if (updateCheckRunning || Date.now() - lastWorkspaceCheck < 2500) return;
+    if (updateCheckRunning || isPrivacyPausedNow() || Date.now() - lastWorkspaceCheck < 2500) return;
     updateCheckRunning = true;
     lastWorkspaceCheck = Date.now();
     let preparedAny = false;
@@ -200,15 +647,19 @@ function ensurePanelsAttachedAndRestored() {
 chrome.alarms.create('assistant-workspace-update',{periodInMinutes:0.5});
 chrome.alarms.onAlarm.addListener(alarm => {
     if (alarm.name !== 'assistant-workspace-update') return;
+    if (isPrivacyPausedNow()) {
+        void updatePrivacyBadge();
+        return;
+    }
     void checkWorkspaceUpdate();
     void updateJournalBadge();
 });
 chrome.runtime.onInstalled.addListener(details => {
-    void ensurePanelsAttachedAndRestored();
+    void ensurePrivacyLoaded(true).then(() => ensurePanelsAttachedAndRestored());
     if (details.reason === 'update') void clearRetiredReminderSettings();
 });
 chrome.runtime.onStartup?.addListener(() => {
-    void ensurePanelsAttachedAndRestored();
+    void ensurePrivacyLoaded(true).then(() => ensurePanelsAttachedAndRestored());
 });
 chrome.tabs?.onActivated?.addListener(info => {
     void ensureTabAttached(info.tabId);
@@ -249,6 +700,7 @@ function activeJournalTimers(data: AssistantJournalTimerData, now = Date.now()):
 }
 
 async function updateJournalBadge() {
+    if (isPrivacyPausedNow()) return;
     const storage = chrome.storage?.local;
     if (!storage || !chrome.action) return;
     const revision = ++journalBadgeRevision;
@@ -277,6 +729,12 @@ void updateJournalBadge();
 // Browser-level shortcuts from manifest.commands. They still work when a site
 // swallows keydown events or focus sits in a subframe.
 chrome.commands?.onCommand.addListener(async (command: string) => {
+    if (command === 'privacy-share-safe-toggle') {
+        await ensurePrivacyLoaded();
+        if (isPrivacyPausedNow()) await restoreNormalMode(true, 'command');
+        else await activatePrivacyMode({ mode: 'share-safe', reason: 'Share-Safe shortcut activated', shareSessionSource: 'shortcut' });
+        return;
+    }
     if (command === 'agentic-toggle') {
         const [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true});
         if (!tab?.id) return;
@@ -308,9 +766,69 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         sendResponse({error:'Invalid extension message'}); return false;
     }
     if (request.action === 'checkWorkspaceUpdate' && sender.id === chrome.runtime.id) {
-        sendResponse({ok:true});
-        void checkWorkspaceUpdate();
+        sendResponse({ok:true, paused: isPrivacyPausedNow()});
+        if (!isPrivacyPausedNow()) void checkWorkspaceUpdate();
         return false;
+    }
+    if (request.action.startsWith('privacy:')) {
+        if (sender.id !== chrome.runtime.id) {
+            sendResponse({ ok: false, error: 'Blocked untrusted privacy sender.' });
+            return false;
+        }
+        const extBase = typeof chrome.runtime.getURL === 'function' ? chrome.runtime.getURL('') : '';
+        const isExtensionPage = !sender.tab?.id && Boolean(extBase && sender.url?.startsWith(extBase));
+        (async () => {
+            await ensurePrivacyLoaded();
+            if (request.action === 'privacy:getState') return privacyStatusPayload();
+            if (request.action === 'privacy:activate') {
+                return await activatePrivacyMode({
+                    mode: request.mode === 'share-safe' ? 'share-safe' : 'privacy',
+                    reason: typeof request.reason === 'string' ? request.reason : undefined,
+                    shareSessionSource: typeof request.shareSessionSource === 'string' ? request.shareSessionSource : 'manual',
+                    sessionId: typeof request.sessionId === 'string' ? request.sessionId : undefined,
+                });
+            }
+            if (request.action === 'privacy:toggle') {
+                if (isPrivacyPausedNow()) {
+                    return await restoreNormalMode(request.authorized !== false, request.source || 'shortcut');
+                }
+                return await activatePrivacyMode({
+                    mode: request.mode === 'privacy' ? 'privacy' : 'share-safe',
+                    reason: request.source === 'shortcut' ? 'Share-Safe keyboard shortcut' : 'Share-Safe Mode activated',
+                    shareSessionSource: request.source === 'shortcut' ? 'shortcut' : 'manual',
+                });
+            }
+            if (request.action === 'privacy:restore') {
+                return await restoreNormalMode(request.authorized === true, isExtensionPage ? 'extension-ui' : 'user-gesture');
+            }
+            if (request.action === 'privacy:shareSessionStarted') {
+                return await activatePrivacyMode({
+                    mode: 'share-safe',
+                    reason: typeof request.reason === 'string' ? request.reason : 'Supported screen-sharing session started',
+                    shareSessionSource: typeof request.shareSessionSource === 'string' ? request.shareSessionSource : 'media-stream',
+                    sessionId: typeof request.sessionId === 'string' ? request.sessionId : undefined,
+                });
+            }
+            if (request.action === 'privacy:shareSessionEnded') {
+                return await markShareSessionEnded(typeof request.shareSessionSource === 'string' ? request.shareSessionSource : 'media-stream');
+            }
+            if (request.action === 'privacy:updateSettings') {
+                if (!isExtensionPage && !sender.tab?.id) {
+                    return { ok: false, status: 403, error: 'Unauthorized settings sender.' };
+                }
+                const api = privacyApi();
+                const merged = { ...privacySettingsCache, ...(request.settings || {}), updatedAt: Date.now() };
+                const sanitized = api?.sanitizeSettings ? api.sanitizeSettings(merged) : merged;
+                await persistPrivacySettings(sanitized);
+                await broadcastPrivacyState();
+                return privacyStatusPayload();
+            }
+            if (request.action === 'privacy:clearSensitiveData') {
+                return await userClearSensitiveData(typeof request.scope === 'string' ? request.scope : 'temp', sender);
+            }
+            return { ok: false, error: `Unknown privacy action: ${request.action}` };
+        })().then(sendResponse).catch(error => sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+        return true;
     }
     if (request.action === 'history:open') {
         if (sender.id !== chrome.runtime.id) {
@@ -350,6 +868,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         return false;
     }
     if (request.action === 'mcqSnippets') {
+        if (isPrivacyPausedNow()) { sendResponse({ ok: false, error: 'Privacy Mode is active. Page inspection is paused.' }); return false; }
         let allowed = false;
         // Chrome's document URL may retain the route where this SPA first
         // loaded. This read-only bridge must also work after in-page navigation
@@ -367,6 +886,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         return true;
     }
     if (request.action === 'orderingDrag') {
+        if (isPrivacyPausedNow()) { sendResponse({ ok: false, error: 'Privacy Mode is active. Automation is paused.' }); return false; }
         if (!sender.tab || sender.id !== chrome.runtime.id || !sender.url?.startsWith('https://learning.ccbp.in/')) {
             sendResponse({ ok: false }); return false;
         }
@@ -378,6 +898,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         return true;
     }
     if (['focusOnlineIde','inspectOnlineIde','runOnlineIde','onlineIdeStatus'].includes(request.action)) {
+        if (isPrivacyPausedNow()) { sendResponse({ ok: false, error: 'Privacy Mode is active. IDE automation is paused.' }); return false; }
         const questionPath = /^\/question\/([a-f0-9-]{36})\/?$/i;
         let questionId;
         try {
@@ -435,6 +956,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         return true;
     }
     if (request.action === 'pasteEditorCode') {
+        if (isPrivacyPausedNow()) { sendResponse({ ok: false, error: 'Privacy Mode is active. Editor actions are paused.' }); return false; }
         let senderUrl: URL | null = null;
         try { senderUrl = new URL(sender.url || sender.tab?.url || ''); } catch { /* Invalid sender rejected below. */ }
         if (!sender.tab?.id || sender.id !== chrome.runtime.id || !senderUrl
@@ -509,6 +1031,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         return true;
     }
     if (request.action === 'codingEditor') {
+        if (isPrivacyPausedNow()) { sendResponse({ ok: false, error: 'Privacy Mode is active. Editor access is paused.' }); return false; }
         let protocol = '';
         try { protocol = new URL(sender.url).protocol; } catch { /* Invalid senders are rejected below. */ }
         if (!sender.tab || sender.id !== chrome.runtime.id || !['https:', 'http:'].includes(protocol)
@@ -573,12 +1096,20 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         if (sender.id !== chrome.runtime.id || !sender.tab || !/^https?:\/\//.test(sender.url || sender.tab.url || '')) {
             sendResponse({error:'Screenshot access is not authorized.'}); return false;
         }
+        if (isPrivacyPausedNow()) {
+            sendResponse({error:'Privacy Mode is active. Screenshot capture is paused.'});
+            return false;
+        }
+        const captureRevision = privacyStateCache?.revision ?? 0;
         // A tab can lose focus while capture is queued. Never capture another
         // tab/window and send that screenshot with the requesting page's URL.
         const activeTab = () => chrome.tabs.query({active:true,windowId:sender.tab.windowId});
         const isTarget = active => active.length === 1 && active[0].id === sender.tab.id
             && (!request.url || active[0].url === request.url);
         activeTab().then(active => {
+            if (isPrivacyPausedNow() || (privacyStateCache?.revision ?? 0) !== captureRevision) {
+                sendResponse({error:'Privacy Mode activated. Screenshot capture was cancelled.'}); return;
+            }
             if (!isTarget(active)) {
                 sendResponse({error:'The requesting tab is no longer active. Focus it and try Vision Scan again.'}); return;
             }
@@ -586,9 +1117,11 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
             if (chrome.runtime.lastError) {
                 console.error("Capture failed:", chrome.runtime.lastError.message);
                 sendResponse({ error: chrome.runtime.lastError.message });
+            } else if (isPrivacyPausedNow() || (privacyStateCache?.revision ?? 0) !== captureRevision) {
+                sendResponse({ error: 'Privacy Mode activated. Screenshot was discarded.' });
             } else {
-                void activeTab().then(current => sendResponse(isTarget(current) ? {dataUrl}
-                    : {error:'The selected tab changed during capture. Try Vision Scan again.'}))
+                void activeTab().then(current => sendResponse((!isPrivacyPausedNow() && (privacyStateCache?.revision ?? 0) === captureRevision && isTarget(current)) ? {dataUrl}
+                    : {error: isPrivacyPausedNow() ? 'Privacy Mode activated. Screenshot was discarded.' : 'The selected tab changed during capture. Try Vision Scan again.'}))
                     .catch(() => sendResponse({error:'Could not verify the active screenshot tab.'}));
             }
             });
@@ -613,8 +1146,23 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
             sendResponse({error: 'Open the extension history page to view or clear saved history.'});
             return false;
         }
+        const allowWhilePaused = request.path === '/history' && method === 'DELETE'
+            && sender.url === chrome.runtime.getURL('history.html');
+        if (isPrivacyPausedNow() && !allowWhilePaused) {
+            sendResponse({
+                ok: false,
+                status: 423,
+                error: 'Privacy Mode is active. AI processing and background network requests are paused.',
+                data: { detail: { code: 'privacy_mode_active', message: 'Privacy Mode is active. AI processing is paused.' } },
+            });
+            return false;
+        }
+        const api = privacyApi();
+        const sanitized = api?.redactPayloadForAi
+            ? api.redactPayloadForAi(request.path, request.body, privacySettingsCache)
+            : { sanitizedBody: request.body, counts: { total: 0 } };
         let body;
-        try { body = request.body === undefined ? undefined : JSON.stringify(request.body); }
+        try { body = sanitized.sanitizedBody === undefined ? undefined : JSON.stringify(sanitized.sanitizedBody); }
         catch { sendResponse({error:'Invalid API request body'}); return false; }
         // Chrome documents an API pulse for bounded long-running operations.
         // Keep only an active inference request alive; never run an idle timer.
@@ -622,10 +1170,15 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         const keepAlive = longRequest && typeof chrome.runtime.getPlatformInfo === 'function'
             ? setInterval(()=>chrome.runtime.getPlatformInfo(()=>{ void chrome.runtime.lastError; }),25000) : null;
         const requestTimeoutMs = longRequest ? 360000 : 8000;
+        const abortScope = createRequestAbortScope(requestTimeoutMs, request.path, sender.tab?.id);
         const doFetch = async () => {
+            if (chrome.storage?.local?.get && !privacyLoadedDone) await ensurePrivacyLoaded();
+            if ((isPrivacyPausedNow() && !allowWhilePaused) || abortScope.isAborted() || (!allowWhilePaused && abortScope.revision !== (privacyStateCache?.revision ?? 0))) {
+                throw new DOMException('Privacy Mode activated', 'AbortError');
+            }
             const connection = await backendConnection();
             const send = () => fetch(`${connection.url}${request.path}`, {
-                signal: AbortSignal.timeout(requestTimeoutMs), method,
+                signal: abortScope.signal, method,
                 headers: {"Content-Type": "application/json",
                     ...(connection.token ? {Authorization: `Bearer ${connection.token}`} : {})},
                 body,
@@ -635,23 +1188,34 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
             try {
                 return await send();
             } catch (firstError) {
-                if (firstError?.name === 'TimeoutError') throw firstError;
+                if (abortScope.isTimedOut() || abortScope.isAborted() || firstError?.name === 'AbortError' || firstError?.name === 'TimeoutError'
+                    || (isPrivacyPausedNow() && !allowWhilePaused) || (!allowWhilePaused && abortScope.revision !== (privacyStateCache?.revision ?? 0))) {
+                    throw firstError;
+                }
                 await new Promise(resolve => setTimeout(resolve, 600));
+                if (abortScope.isAborted() || (isPrivacyPausedNow() && !allowWhilePaused) || (!allowWhilePaused && abortScope.revision !== (privacyStateCache?.revision ?? 0))) {
+                    throw new DOMException('Privacy Mode activated', 'AbortError');
+                }
                 return send();
             }
         };
         doFetch()
             .then(async (response) => {
+                if ((isPrivacyPausedNow() && !allowWhilePaused) || abortScope.isAborted() || (!allowWhilePaused && abortScope.revision !== (privacyStateCache?.revision ?? 0))) {
+                    sendResponse({ ok: false, status: 499, error: 'Request cancelled because Privacy Mode is active.' });
+                    return;
+                }
                 const text = await response.text();
                 let data;
                 try { data = text ? JSON.parse(text) : {}; }
                 catch { data = { detail: text || "Unexpected server response" }; }
                 sendResponse({ ok: response.ok, status: response.status, data });
             })
-            .catch(error => sendResponse({ error: error.name === 'TimeoutError' ? 'Backend request timed out.'
+            .catch(error => sendResponse({ error: abortScope.isTimedOut() || error?.name === 'TimeoutError' ? 'Backend request timed out.'
+                : abortScope.isAborted() || error?.name === 'AbortError' ? 'Request cancelled because Privacy Mode is active.'
                 : /backend URL|Backend connection|loopback URL/.test(error.message) ? error.message
                 : 'Backend is offline. Check the configured server.' }))
-            .finally(()=>{if(keepAlive !== null)clearInterval(keepAlive);});
+            .finally(()=>{abortScope.dispose(); if(keepAlive !== null)clearInterval(keepAlive);});
         return true;
     }
 
@@ -671,6 +1235,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         }
         if (request.action === 'agent:bootstrap') {
             (async () => {
+                if (isPrivacyPausedNow()) return {ok: false, enabled: false, error: 'Privacy Mode is active.'};
                 if (!sender.tab?.id || !/^https?:\/\//.test(sender.url || sender.tab.url || '')) {
                     return {ok: false, enabled: false, error: 'Agentic bootstrap requires a web tab.'};
                 }
@@ -699,6 +1264,11 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                 || (taskMatch && (method === 'GET' || (method === 'POST' && /\/(approve|cancel|pause|resume|step|recover|omnimind-save|omnimind-checkpoint)$/.test(path))));
             if (!routeAllowed) {
                 sendResponse({error: 'Blocked Agentic API path or method'});
+                return false;
+            }
+            const isAgentCancelRoute = (/^\/agent\/tasks\/[a-zA-Z0-9_-]{1,64}\/cancel$/.test(path) && method === 'POST') || sessionDeleteMatch;
+            if (isPrivacyPausedNow() && !isAgentCancelRoute) {
+                sendResponse({ok: false, status: 423, error: 'Privacy Mode is active. Agentic processing is paused.'});
                 return false;
             }
             (async () => {
@@ -745,14 +1315,27 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                 }
                 const {url, token} = await agenticConnection();
                 if (!token) return {ok: false, status: 401, error: 'Agentic API token is required in popup settings.'};
+                const api = privacyApi();
+                const redactedAgent = api?.redactPayloadForAi
+                    ? api.redactPayloadForAi(path, request.body, privacySettingsCache)
+                    : { sanitizedBody: request.body };
                 let body: string | undefined;
-                try { body = request.body === undefined ? undefined : JSON.stringify(request.body); }
+                try { body = redactedAgent.sanitizedBody === undefined ? undefined : JSON.stringify(redactedAgent.sanitizedBody); }
                 catch { return {error: 'Invalid Agentic request body'}; }
-                const response = await fetch(`${url}${path}`, {
-                    signal: AbortSignal.timeout(60000), method,
-                    headers: {'Content-Type': 'application/json', Authorization: `Bearer ${token}`},
-                    body, redirect: 'error',
-                });
+                const agentAbort = createRequestAbortScope(60000, path, sender.tab?.id);
+                let response: Response;
+                try {
+                    response = await fetch(`${url}${path}`, {
+                        signal: agentAbort.signal, method,
+                        headers: {'Content-Type': 'application/json', Authorization: `Bearer ${token}`},
+                        body, redirect: 'error',
+                    });
+                } finally {
+                    agentAbort.dispose();
+                }
+                if (isPrivacyPausedNow() && !isAgentCancelRoute) {
+                    return {ok: false, status: 499, error: 'Agentic request cancelled because Privacy Mode is active.'};
+                }
                 const text = await response.text();
                 let data;
                 try { data = text ? JSON.parse(text) : {}; }
@@ -765,6 +1348,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                 return {ok: response.ok, status: response.status, data};
             })().then(sendResponse).catch(error => sendResponse({
                 error: error.name === 'TimeoutError' ? 'Agentic request timed out.'
+                    : error.name === 'AbortError' ? 'Agentic request cancelled because Privacy Mode is active.'
                     : /backend URL|Backend connection|loopback URL/.test(error.message) ? error.message
                     : 'Agentic backend is unavailable.',
             }));

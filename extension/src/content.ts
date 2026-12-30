@@ -293,6 +293,221 @@ function mountJournalCountdown(signal: AbortSignal) {
     let isScanning = false;
     let extensionAlive = true; // false after extension reload invalidates context
     let lastFocusedEditor: HTMLElement | null = null;
+
+    // ── Privacy Mode & Share-Safe state sync (event-driven, zero polling) ────
+    const privacyApi = () => (typeof window !== 'undefined' ? window.BrowserAssistantPrivacy : undefined);
+    let privacyState: any = privacyApi()?.defaultState?.() || {
+        phase: 'NORMAL', mode: 'normal', aiPaused: false, shareSafeActive: false,
+        shareSessionActive: false, shareSessionSource: '', activeSessionId: '',
+        activationReason: '', revision: 0, activatedAt: null, lastClearedAt: null,
+        lastClearedItems: [], interruptedTasksCount: 0, interruptedTaskSummary: '',
+        awaitingRestoreAfterShare: false, lastError: '', updatedAt: 0, transitions: [],
+    };
+    let privacySettings: any = privacyApi()?.defaultSettings?.() || {
+        shortcut: 'Alt+Shift+P', closeSidebarOnPrivacy: true, clearTempDataOnPrivacy: true,
+        autoPauseOnPresentationStart: false, redactApiKeys: true, redactPasswords: true,
+        redactEmails: true, redactPhones: true, redactSensitiveScreenRegions: true, updatedAt: 0,
+    };
+    let privacyTaskGeneration = 0;
+
+    function isPrivacyPaused(): boolean {
+        const api = privacyApi();
+        if (api?.isPaused) return api.isPaused(privacyState);
+        return Boolean(privacyState?.aiPaused || (privacyState?.phase && privacyState.phase !== 'NORMAL'));
+    }
+
+    async function redactScreenshotForPrivacy(dataUrl: string): Promise<string> {
+        const api = privacyApi();
+        if (!dataUrl || !api?.collectSensitiveFieldRects || !api?.redactScreenshotDataUrl) return dataUrl;
+        if (privacySettings?.redactSensitiveScreenRegions === false) return dataUrl;
+        try {
+            const rects = api.collectSensitiveFieldRects(document, window);
+            if (!rects.length) return dataUrl;
+            return await api.redactScreenshotDataUrl(dataUrl, rects);
+        } catch {
+            return dataUrl;
+        }
+    }
+
+    function clearTabSensitiveData(includeSiteSession = true): string[] {
+        const cleared: string[] = [];
+        try {
+            if (typeof askConversation !== 'undefined') askConversation = [];
+            if (typeof askRememberedContext !== 'undefined') askRememberedContext = null;
+            if (typeof lastGeneratedCode !== 'undefined') lastGeneratedCode = null;
+            if (typeof backendSolutionsByKey !== 'undefined') backendSolutionsByKey = {};
+            if (typeof rememberedBackendStore !== 'undefined') {
+                rememberedBackendStore = { latest: null, selectedKey: '', byKey: {}, byWorkspace: {}, byQuestionId: {} };
+            }
+            if (typeof scratchpadText !== 'undefined') scratchpadText = '';
+            if (typeof customQuestionText !== 'undefined') customQuestionText = '';
+            cleared.push('tab:memory');
+        } catch { /* Safe during partial VM execution. */ }
+        if (includeSiteSession && typeof sessionStorage !== 'undefined') {
+            const keys = privacyApi()?.TEMP_SENSITIVE_SITE_SESSION_KEYS || [
+                'browserAssistantCodingBatch',
+                'browserAssistantResumeAuthorizedQa',
+                'browserAssistantDirectRun',
+                'assistantPendingJournal',
+                'browserAssistantReopenAfterUpdate',
+            ];
+            for (const key of keys) {
+                try {
+                    if (sessionStorage.getItem(key) !== null) {
+                        sessionStorage.removeItem(key);
+                        cleared.push(`session:${key}`);
+                    }
+                } catch { /* Site storage may be blocked. */ }
+            }
+        }
+        if (typeof updateAskMemoryBadge === 'function') updateAskMemoryBadge();
+        return cleared;
+    }
+
+    function applyPrivacyEnforcement(nextState: any, options?: { closeSidebar?: boolean; clearTempData?: boolean }): number {
+        const api = privacyApi();
+        privacyState = api?.sanitizeState ? api.sanitizeState(nextState) : nextState;
+        const paused = isPrivacyPaused();
+        let cancelledTasks = 0;
+        if (!paused) {
+            if (!isCollapsed && !isHidden) render();
+            return 0;
+        }
+        privacyTaskGeneration += 1;
+        if (typeof codingScanRevision !== 'undefined') codingScanRevision += 1;
+        if (isScanning) { isScanning = false; cancelledTasks += 1; }
+        if (typeof automation !== 'undefined' && automation.running) {
+            stopAutomation('PRIVACY_PAUSED');
+            cancelledTasks += 1;
+        }
+        if (typeof directRun !== 'undefined' && directRun) {
+            try { sessionStorage.removeItem(directRunKey); } catch {}
+            directRun = null;
+            cancelledTasks += 1;
+        }
+        if (window.BrowserAssistantJournal) {
+            const jState = window.BrowserAssistantJournal.getState?.();
+            if (jState?.running) cancelledTasks += 1;
+            window.BrowserAssistantJournal.stop?.();
+            window.BrowserAssistantJournal.detach?.();
+        }
+        if (window.BrowserAssistantAgenticMonitor) {
+            const snap = window.BrowserAssistantAgenticMonitor.getSnapshot?.();
+            if (snap?.mounted && snap.state && !['IDLE', 'COMPLETED', 'CANCELLED', 'FAILED'].includes(snap.state)) {
+                cancelledTasks += 1;
+            }
+            if (window.BrowserAssistantAgenticMonitor.enforcePrivacyPause) {
+                window.BrowserAssistantAgenticMonitor.enforcePrivacyPause();
+            } else {
+                window.BrowserAssistantAgenticMonitor.unmount?.();
+            }
+        }
+        if (options?.clearTempData !== false && privacySettings?.clearTempDataOnPrivacy !== false) {
+            clearTabSensitiveData(true);
+        }
+        if (typeof noticeTimer !== 'undefined') window.clearTimeout(noticeTimer);
+        document.getElementById('assistant-automation-notice')?.remove();
+        const journalEl = document.getElementById('assistant-journal');
+        if (journalEl) journalEl.style.display = 'none';
+        if (journalCountdownBadge) journalCountdownBadge.style.display = 'none';
+        if (options?.closeSidebar !== false && privacySettings?.closeSidebarOnPrivacy !== false) {
+            closePanel();
+        } else if (!isCollapsed && !isHidden) {
+            render();
+        }
+        return cancelledTasks;
+    }
+
+    function renderPrivacyLockedPanel() {
+        const api = privacyApi();
+        const label = api?.formatPrivacyStatusLabel
+            ? api.formatPrivacyStatusLabel(privacyState)
+            : (privacyState?.shareSafeActive ? 'Share-Safe Mode' : 'Privacy Mode');
+        const isShareSafe = Boolean(privacyState?.shareSafeActive || privacyState?.mode === 'share-safe');
+        const sessionText = privacyState?.shareSessionActive
+            ? `Active session: ${privacyState.shareSessionSource === 'presentation-workspace' ? 'Presentation Workspace' : 'Browser screen share'}`
+            : privacyState?.awaitingRestoreAfterShare
+                ? 'Sharing ended · Waiting for your authorization to restore'
+                : 'Manual lock · External sharing apps require manual toggle';
+        const interruptedText = privacyState?.interruptedTaskSummary
+            ? escapeHtml(privacyState.interruptedTaskSummary)
+            : 'All AI requests, captures, and automation are paused.';
+        root.innerHTML = `
+            <div class="assistant-tab assistant-privacy-locked" id="assistant-panel" role="dialog" aria-label="${escapeHtml(label)}">
+                <div class="assistant-header">
+                    <div class="assistant-title-row">
+                        <span class="assistant-mark" aria-hidden="true">${isShareSafe ? 'SH' : 'PR'}</span>
+                        <h3 class="assistant-title">${escapeHtml(label)}</h3>
+                    </div>
+                    <div class="assistant-header-actions">
+                        <button class="assistant-close" id="assistant-close-btn" type="button" aria-label="Close Browser Assistant" title="Close">&times;</button>
+                    </div>
+                </div>
+                <div class="assistant-privacy-body">
+                    <div class="assistant-privacy-pill ${isShareSafe ? 'share-safe' : 'privacy'}" role="status">
+                        <span class="assistant-privacy-dot" aria-hidden="true"></span>
+                        <strong>AI Processing Paused</strong>
+                    </div>
+                    <p class="assistant-privacy-desc">${escapeHtml(sessionText)}</p>
+                    <p class="assistant-privacy-meta">${interruptedText}</p>
+                    <div class="assistant-privacy-actions">
+                        <button type="button" class="assistant-btn assistant-privacy-restore-btn" id="assistant-privacy-restore-btn">Restore Assistant</button>
+                        <button type="button" class="assistant-btn secondary" id="assistant-privacy-clear-btn">Clear Temp Data</button>
+                    </div>
+                    <p class="assistant-privacy-note">No sensitive screen content is sent to AI providers while paused. Open the toolbar popup for Privacy Settings.</p>
+                </div>
+            </div>
+        `;
+        document.getElementById('assistant-close-btn').onclick = closePanel;
+        document.getElementById('assistant-privacy-restore-btn')?.addEventListener('click', (event) => {
+            if (!isTrustedPanelGesture(event)) return;
+            void chrome.runtime.sendMessage({ action: 'privacy:restore', authorized: true }).then(res => {
+                if (res?.ok && res.state) {
+                    privacyState = res.state;
+                    if (!isPrivacyPaused() && journalCountdownBadge) journalCountdownBadge.style.display = '';
+                    render();
+                }
+            }).catch(() => {});
+        });
+        document.getElementById('assistant-privacy-clear-btn')?.addEventListener('click', (event) => {
+            if (!isTrustedPanelGesture(event)) return;
+            clearTabSensitiveData(true);
+            void chrome.runtime.sendMessage({ action: 'privacy:clearSensitiveData', scope: 'temp' }).catch(() => {});
+            showAutomationNotice('Temporary sensitive data cleared. Preferences preserved.');
+        });
+    }
+
+    try {
+        const api = privacyApi();
+        const stateKey = api?.STATE_KEY || 'assistantPrivacyState';
+        const settingsKey = api?.SETTINGS_KEY || 'assistantPrivacySettings';
+        void chrome.storage?.local?.get?.([stateKey, settingsKey]).then(saved => {
+            if (saved?.[settingsKey]) {
+                privacySettings = api?.sanitizeSettings ? api.sanitizeSettings(saved[settingsKey]) : privacySettings;
+            }
+            if (saved?.[stateKey]) {
+                const loaded = api?.sanitizeState ? api.sanitizeState(saved[stateKey]) : saved[stateKey];
+                privacyState = loaded;
+                if (isPrivacyPaused()) applyPrivacyEnforcement(loaded, { closeSidebar: true, clearTempData: false });
+            }
+        }).catch(() => {});
+        chrome.storage?.local?.onChanged?.addListener?.(changes => {
+            if (changes[settingsKey]?.newValue) {
+                privacySettings = api?.sanitizeSettings ? api.sanitizeSettings(changes[settingsKey].newValue) : privacySettings;
+            }
+            if (changes[stateKey]?.newValue) {
+                const next = api?.sanitizeState ? api.sanitizeState(changes[stateKey].newValue) : changes[stateKey].newValue;
+                const wasPaused = isPrivacyPaused();
+                privacyState = next;
+                if (isPrivacyPaused()) {
+                    applyPrivacyEnforcement(next, { closeSidebar: !wasPaused, clearTempData: false });
+                } else if (wasPaused) {
+                    if (journalCountdownBadge) journalCountdownBadge.style.display = '';
+                    if (!isCollapsed && !isHidden) render();
+                }
+            }
+        });
+    } catch { /* Optional in minimal unit harnesses. */ }
     const richEditorSelector = '.monaco-editor,.ace_editor,.CodeMirror,.cm-editor';
     const plainEditorSelector = 'textarea[data-code-editor],textarea[name="code"],textarea[id="code"],textarea[name="source"],textarea[aria-label*="code" i],[contenteditable="true"][role="textbox"]';
     const trackFocusedEditor = (event: Event) => {
@@ -412,7 +627,8 @@ function mountJournalCountdown(signal: AbortSignal) {
         return `${remHeader}${remBody}${curHeader}${currentText.slice(0, curBudget)}`.slice(0, 24000);
     }
     async function pinAskScreen() {
-        if (isScanning) return;
+        if (isScanning || (typeof isPrivacyPaused === 'function' && isPrivacyPaused())) return;
+        const myPrivacyGen = typeof privacyTaskGeneration === 'number' ? privacyTaskGeneration : 0;
         const pageUrl = typeof location !== 'undefined' && typeof location.href === 'string' ? location.href : '';
         const pageTitle = typeof document !== 'undefined' && typeof document.title === 'string' ? document.title.trim() : '';
         const pageText = typeof readAskPageText === 'function' ? readAskPageText() : '';
@@ -423,14 +639,21 @@ function mountJournalCountdown(signal: AbortSignal) {
             try {
                 if (panelRoot?.style) panelRoot.style.visibility = 'hidden';
                 const capture = await safeSendMessage({ action: 'captureVisibleTab', url: pageUrl });
+                if (myPrivacyGen !== (typeof privacyTaskGeneration === 'number' ? privacyTaskGeneration : 0)
+                    || (typeof isPrivacyPaused === 'function' && isPrivacyPaused())) return;
                 if (capture && typeof capture.dataUrl === 'string' && capture.dataUrl.startsWith('data:image/')) {
-                    screenshotDataUrl = await compressAskScreenshot(capture.dataUrl);
+                    const masked = typeof redactScreenshotForPrivacy === 'function'
+                        ? await redactScreenshotForPrivacy(capture.dataUrl)
+                        : capture.dataUrl;
+                    screenshotDataUrl = await compressAskScreenshot(masked);
                 }
             } catch { /* Fallback to text-only memory. */ }
             finally {
                 if (panelRoot?.style) panelRoot.style.visibility = previousVisibility;
             }
         }
+        if (myPrivacyGen !== (typeof privacyTaskGeneration === 'number' ? privacyTaskGeneration : 0)
+            || (typeof isPrivacyPaused === 'function' && isPrivacyPaused())) return;
         if (!pageText && !screenshotDataUrl) {
             showError('Could not capture this screen or page text. Focus the tab and retry.');
             return;
@@ -886,6 +1109,35 @@ function mountJournalCountdown(signal: AbortSignal) {
     }, {signal: lifecycle.signal});
 
     const updateListener = (request, sender, sendResponse) => {
+        if (request.action?.startsWith('privacy:')) {
+            if (sender.id !== chrome.runtime.id || sender.tab) return false;
+            if (request.action === 'privacy:enforceStop') {
+                const cancelledTasks = applyPrivacyEnforcement(request.state, {
+                    closeSidebar: request.closeSidebar,
+                    clearTempData: request.clearTempData,
+                });
+                sendResponse({ ok: true, cancelledTasks });
+                return false;
+            }
+            if (request.action === 'privacy:clearTabTempData') {
+                const cleared = clearTabSensitiveData(true);
+                sendResponse({ ok: true, cleared });
+                return false;
+            }
+            if (request.action === 'privacy:stateChanged' && request.state) {
+                const wasPaused = isPrivacyPaused();
+                privacyState = privacyApi()?.sanitizeState ? privacyApi()!.sanitizeState(request.state) : request.state;
+                if (isPrivacyPaused()) {
+                    applyPrivacyEnforcement(privacyState, { closeSidebar: !wasPaused, clearTempData: false });
+                } else if (wasPaused) {
+                    if (journalCountdownBadge) journalCountdownBadge.style.display = '';
+                    if (!isCollapsed && !isHidden) render();
+                }
+                sendResponse({ ok: true });
+                return false;
+            }
+            return false;
+        }
         if (request.action?.startsWith('assistantPanel')) {
             if (sender.id !== chrome.runtime.id || sender.tab) return false;
             if (request.action === 'assistantPanelPing') sendResponse({ok: true});
@@ -941,7 +1193,7 @@ function mountJournalCountdown(signal: AbortSignal) {
     document.addEventListener('browser-assistant-cleanup', teardownOnExtensionCleanup, {signal: lifecycle.signal});
     chrome.runtime.onMessage.addListener(updateListener);
     function requestWorkspaceUpdate() {
-        if (!document.hidden && !disposed) void chrome.runtime.sendMessage({action:'checkWorkspaceUpdate'}).catch(() => {});
+        if (!document.hidden && !disposed && !isPrivacyPaused()) void chrome.runtime.sendMessage({action:'checkWorkspaceUpdate'}).catch(() => {});
     }
     document.addEventListener('visibilitychange', requestWorkspaceUpdate, {signal:lifecycle.signal});
     window.addEventListener('focus', requestWorkspaceUpdate, {signal:lifecycle.signal});
@@ -1135,6 +1387,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             navigationCleanup.push(()=>{if(history[method]===wrapped)history[method]=original;});
         }
         const navigationTimer = setInterval(() => {
+            if (isPrivacyPaused()) return;
             if (window.location.href !== lastObservedAutomationUrl) revalidateAutomationAfterNavigation();
         }, 500);
         navigationCleanup.push(()=>clearInterval(navigationTimer));
@@ -1875,6 +2128,7 @@ function mountJournalCountdown(signal: AbortSignal) {
     }
 
     async function resumeCodingBatch() {
+        if (typeof isPrivacyPaused === 'function' && isPrivacyPaused()) return false;
         let saved;
         try { saved = JSON.parse(sessionStorage.getItem(CODING_BATCH_KEY) || 'null'); } catch { return false; }
         if (!saved) return false;
@@ -2803,8 +3057,15 @@ function mountJournalCountdown(signal: AbortSignal) {
     // Route local API traffic through the extension service worker instead of
     // the page context, so visited sites cannot directly access the API.
     async function apiRequest(path: string, method = 'POST', body?: object) {
+        if (typeof isPrivacyPaused === 'function' && isPrivacyPaused()) {
+            throw new Error('Privacy Mode is active. AI processing is paused.');
+        }
+        const api = typeof window !== 'undefined' ? window.BrowserAssistantPrivacy : undefined;
+        const outgoing = api?.redactPayloadForAi
+            ? api.redactPayloadForAi(path, body, typeof privacySettings !== 'undefined' ? privacySettings : undefined).sanitizedBody
+            : body;
         const response = await safeSendMessage(
-            { action: 'apiRequest', path, method, body },
+            { action: 'apiRequest', path, method, body: outgoing },
             370000,
         );
         if (!response) throw new Error('Local server did not respond');
@@ -2864,6 +3125,7 @@ function mountJournalCountdown(signal: AbortSignal) {
     }
 
     async function checkServer() {
+        if (isPrivacyPaused()) return;
         let online = false;
         try {
             const res = await apiRequest('/health', 'GET');
@@ -2877,7 +3139,7 @@ function mountJournalCountdown(signal: AbortSignal) {
     // Check once on load
     checkServer();
     const backendStatusTimer = window.setInterval(() => {
-        if (!document.hidden && (!serverOnline || !isCollapsed || (backendVersion && backendVersion !== extensionVersion))) {
+        if (!isPrivacyPaused() && !document.hidden && (!serverOnline || !isCollapsed || (backendVersion && backendVersion !== extensionVersion))) {
             void checkServer();
         }
     }, 6000);
@@ -3238,6 +3500,10 @@ function mountJournalCountdown(signal: AbortSignal) {
     }
 
     function toggleDirectAutomation(fromButton = false) {
+        if (typeof isPrivacyPaused === 'function' && isPrivacyPaused()) {
+            showAutomationNotice?.('Privacy Mode is active. Restore Assistant before starting automation.');
+            return;
+        }
         if (directRunStarting) return;
         const journal = window.BrowserAssistantJournal;
         if (journal?.matches() && journal.getState().running) {
@@ -3291,6 +3557,10 @@ function mountJournalCountdown(signal: AbortSignal) {
     }
 
     function runSingleQuestionAutomation(submitAfterAnswer: boolean) {
+        if (typeof isPrivacyPaused === 'function' && isPrivacyPaused()) {
+            showAutomationNotice?.('Privacy Mode is active. Restore Assistant before running automation.');
+            return;
+        }
         if (directRunStarting) return;
         const journal = window.BrowserAssistantJournal;
         if (automation.running || directRun || (journal?.matches() && journal.getState().running)) {
@@ -3393,6 +3663,13 @@ function mountJournalCountdown(signal: AbortSignal) {
     document.addEventListener('keydown', (e) => {
         // Block held-key auto-repeat to prevent rapid-fire race conditions
         if (e.repeat || e.isComposing) return;
+        const pApi = typeof privacyApi === 'function' ? privacyApi() : undefined;
+        if (pApi?.matchesShortcut && pApi.matchesShortcut(e, typeof privacySettings !== 'undefined' ? privacySettings.shortcut : pApi.DEFAULT_SHORTCUT)) {
+            e.preventDefault();
+            e.stopPropagation();
+            void chrome.runtime?.sendMessage?.({ action: 'privacy:toggle', source: 'shortcut', authorized: true })?.catch?.(() => {});
+            return;
+        }
         if (panelToken && (e.key === '`' || e.key === ']' || e.key === '[')) return;
         const active = document.activeElement;
         const nonTypingInputTypes = new Set(['radio', 'checkbox', 'button', 'submit', 'reset', 'image', 'file']);
@@ -3484,11 +3761,18 @@ function mountJournalCountdown(signal: AbortSignal) {
     }
 
     async function captureFullPageScreenshots(requestUrl: string): Promise<string[]> {
+        if (typeof isPrivacyPaused === 'function' && isPrivacyPaused()) {
+            throw new Error('Privacy Mode is active. Screenshot capture is paused.');
+        }
+        const myPrivacyGen = typeof privacyTaskGeneration === 'number' ? privacyTaskGeneration : 0;
         if (typeof window?.scrollTo !== 'function' || !document?.documentElement) {
             if (!panelToken && typeof requestAnimationFrame === 'function') await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             const single = await safeSendMessage({ action: "captureVisibleTab", url: requestUrl });
+            if (myPrivacyGen !== (typeof privacyTaskGeneration === 'number' ? privacyTaskGeneration : 0)
+                || (typeof isPrivacyPaused === 'function' && isPrivacyPaused())) throw new Error('Privacy Mode activated.');
             if (!single?.dataUrl || single.error) throw new Error(single?.error || 'Screenshot capture failed');
-            const encoded = typeof compressCapturedScreenshot === 'function' ? await compressCapturedScreenshot(single.dataUrl, 1280, true) : single.dataUrl;
+            const masked = typeof redactScreenshotForPrivacy === 'function' ? await redactScreenshotForPrivacy(single.dataUrl) : single.dataUrl;
+            const encoded = typeof compressCapturedScreenshot === 'function' ? await compressCapturedScreenshot(masked, 1280, true) : masked;
             return [encoded];
         }
         const docEl = document.scrollingElement || document.documentElement;
@@ -3555,6 +3839,8 @@ function mountJournalCountdown(signal: AbortSignal) {
                     setLoading(`Scanning page top to bottom (${i + 1}/${uniqueTargets.length})…`);
                 }
                 const response = await safeSendMessage({ action: "captureVisibleTab", url: requestUrl });
+                if (myPrivacyGen !== (typeof privacyTaskGeneration === 'number' ? privacyTaskGeneration : 0)
+                    || (typeof isPrivacyPaused === 'function' && isPrivacyPaused())) throw new Error('Privacy Mode activated.');
                 if (!response?.dataUrl || response.error) {
                     if (captures.length > 0 && /MAX_CAPTURE_VISIBLE_TAB|quota/i.test(String(response?.error || ''))) {
                         break;
@@ -3563,7 +3849,8 @@ function mountJournalCountdown(signal: AbortSignal) {
                 }
                 if (!seenData.has(response.dataUrl)) {
                     seenData.add(response.dataUrl);
-                    const encoded = typeof compressCapturedScreenshot === 'function' ? await compressCapturedScreenshot(response.dataUrl, 1280, true) : response.dataUrl;
+                    const masked = typeof redactScreenshotForPrivacy === 'function' ? await redactScreenshotForPrivacy(response.dataUrl) : response.dataUrl;
+                    const encoded = typeof compressCapturedScreenshot === 'function' ? await compressCapturedScreenshot(masked, 1280, true) : masked;
                     captures.push(encoded);
                 }
             }
@@ -3576,6 +3863,11 @@ function mountJournalCountdown(signal: AbortSignal) {
 
     async function visionScan(continueExistingScan: boolean | string = false, requestedLanguage = null, practiceType = selectedMode,
         fallbackContext?: Awaited<ReturnType<typeof prepareVisionQuestionContext>>) {
+        if (typeof isPrivacyPaused === 'function' && isPrivacyPaused()) {
+            showError?.('Privacy Mode is active. Vision Scan is paused.');
+            return;
+        }
+        const myPrivacyGen = typeof privacyTaskGeneration === 'number' ? privacyTaskGeneration : 0;
         const allowRunning = continueExistingScan === true || Boolean(fallbackContext);
         if (isScanning && !allowRunning) return;
         const explicitLanguageArg = typeof continueExistingScan === 'string' ? continueExistingScan : requestedLanguage;
@@ -3616,8 +3908,13 @@ function mountJournalCountdown(signal: AbortSignal) {
                 if (!panelToken) await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
                 if (fallbackContext) await assertVisionQuestionCurrent(context);
                 const response = await safeSendMessage({ action: "captureVisibleTab", url: context.url });
+                if (myPrivacyGen !== (typeof privacyTaskGeneration === 'number' ? privacyTaskGeneration : 0)
+                    || (typeof isPrivacyPaused === 'function' && isPrivacyPaused())) return;
                 if (!response?.dataUrl || response.error) throw new Error(response?.error || 'Screenshot capture failed');
-                const encoded = typeof compressCapturedScreenshot === 'function' ? await compressCapturedScreenshot(response.dataUrl, 1440, false) : response.dataUrl;
+                const masked = typeof redactScreenshotForPrivacy === 'function'
+                    ? await redactScreenshotForPrivacy(response.dataUrl)
+                    : response.dataUrl;
+                const encoded = typeof compressCapturedScreenshot === 'function' ? await compressCapturedScreenshot(masked, 1440, false) : masked;
                 images = [encoded];
             }
             root.style.visibility = panelVisibility;
@@ -3699,6 +3996,8 @@ function mountJournalCountdown(signal: AbortSignal) {
             }
 
             const data = res.data;
+            if (myPrivacyGen !== (typeof privacyTaskGeneration === 'number' ? privacyTaskGeneration : 0)
+                || (typeof isPrivacyPaused === 'function' && isPrivacyPaused())) return;
             await assertVisionQuestionCurrent(context);
             let parsed;
             try {
@@ -3852,6 +4151,11 @@ function mountJournalCountdown(signal: AbortSignal) {
 
     // ── Page text scan ────────────────────────────────────────────────────────
     async function scanPage(requestedLanguage = null) {
+        if (typeof isPrivacyPaused === 'function' && isPrivacyPaused()) {
+            showError?.('Privacy Mode is active. Text Scan is paused.');
+            return;
+        }
+        const myPrivacyGen = typeof privacyTaskGeneration === 'number' ? privacyTaskGeneration : 0;
         if (isScanning) return;
         requestedLanguage = requestedLanguage || (typeof document === 'undefined' || typeof document.getElementById !== 'function'
             ? '' : (document.getElementById('assistant-code-language') as HTMLInputElement | null)?.value?.trim()) || null;
@@ -3964,6 +4268,8 @@ function mountJournalCountdown(signal: AbortSignal) {
             }
 
             const data = res.data;
+            if (myPrivacyGen !== (typeof privacyTaskGeneration === 'number' ? privacyTaskGeneration : 0)
+                || (typeof isPrivacyPaused === 'function' && isPrivacyPaused())) return;
             await assertVisionQuestionCurrent(context);
             if ((context.codingContext || codingQuestion) && (context.codingContext?.language || codingQuestion?.language) !== 'web' && data.code_reviewed !== true) {
                 throw new Error('The coding solution could not be verified against the problem description.');
@@ -4001,6 +4307,11 @@ function mountJournalCountdown(signal: AbortSignal) {
     }
 
     async function askQuestion() {
+        if (typeof isPrivacyPaused === 'function' && isPrivacyPaused()) {
+            showError?.('Privacy Mode is active. Ask is paused.');
+            return;
+        }
+        const myPrivacyGen = typeof privacyTaskGeneration === 'number' ? privacyTaskGeneration : 0;
         if (isScanning) return;
         const input = document.getElementById('assistant-question-input') as HTMLInputElement | null;
         const question = input?.value.trim() || customQuestionText.trim();
@@ -4106,8 +4417,12 @@ function mountJournalCountdown(signal: AbortSignal) {
                 try {
                     if (panelRoot?.style) panelRoot.style.visibility = 'hidden';
                     const capture = await safeSendMessage({ action: 'captureVisibleTab', url: pageUrl });
+                    if (myPrivacyGen !== (typeof privacyTaskGeneration === 'number' ? privacyTaskGeneration : 0)
+                        || (typeof isPrivacyPaused === 'function' && isPrivacyPaused())) return;
                     if (capture && typeof capture.dataUrl === 'string' && capture.dataUrl.startsWith('data:image/')) {
-                        screenshotDataUrl = capture.dataUrl;
+                        screenshotDataUrl = typeof redactScreenshotForPrivacy === 'function'
+                            ? await redactScreenshotForPrivacy(capture.dataUrl)
+                            : capture.dataUrl;
                     } else {
                         screenUnavailable = true;
                     }
@@ -4152,6 +4467,8 @@ function mountJournalCountdown(signal: AbortSignal) {
             }
 
             const response = await apiRequest('/ask', 'POST', payload);
+            if (myPrivacyGen !== (typeof privacyTaskGeneration === 'number' ? privacyTaskGeneration : 0)
+                || (typeof isPrivacyPaused === 'function' && isPrivacyPaused())) return;
             const askDetail = response.data?.detail;
             if (!response.ok) throw new Error(typeof askDetail === 'string' ? askDetail : (!Array.isArray(askDetail) && askDetail?.message) || 'Question request failed.');
 
@@ -4469,6 +4786,20 @@ function mountJournalCountdown(signal: AbortSignal) {
     // ── Render ────────────────────────────────────────────────────────────────
     function render() {
         if (disposed) return;
+        if (typeof isPrivacyPaused === 'function' && isPrivacyPaused()) {
+            if (!isCollapsed) {
+                renderPrivacyLockedPanel();
+                return;
+            }
+            const isShareSafe = Boolean(privacyState?.shareSafeActive || privacyState?.mode === 'share-safe');
+            root.innerHTML = `
+                <button class="assistant-tab collapsed assistant-privacy-badge ${isShareSafe ? 'share-safe' : 'privacy'}" id="assistant-trigger" type="button" aria-label="${isShareSafe ? 'Share-Safe Mode Active' : 'Privacy Mode Active'}" title="${isShareSafe ? 'Share-Safe Mode Active (AI Paused)' : 'Privacy Mode Active (AI Paused)'}">
+                    <span class="assistant-mark" aria-hidden="true">${isShareSafe ? 'SHS' : 'PRV'}</span>
+                </button>
+            `;
+            document.getElementById('assistant-trigger').onclick = () => { openPanel(); };
+            return;
+        }
         window.BrowserAssistantJournal?.detach();
         scheduleSurfaceTones();
         if (isCollapsed) {
@@ -4702,6 +5033,7 @@ function mountJournalCountdown(signal: AbortSignal) {
     }
 
     async function solveRememberedBackendQuestion(question: AssistantBackendIdeQuestion) {
+        if (typeof isPrivacyPaused === 'function' && isPrivacyPaused()) return;
         if (!question?.text || isScanning) return;
         const qKey = backendQuestionKey(question);
         if (qKey) rememberedBackendStore = { ...rememberedBackendStore, selectedKey: qKey, latest: question };
@@ -5337,6 +5669,7 @@ function mountJournalCountdown(signal: AbortSignal) {
     }
 
     async function resumeAuthorizedQaAfterNavigation() {
+        if (typeof isPrivacyPaused === 'function' && isPrivacyPaused()) return;
         let resume;
         try {
             resume = JSON.parse(sessionStorage.getItem(AUTO_RESUME_KEY) || 'null');
@@ -5419,6 +5752,7 @@ function mountJournalCountdown(signal: AbortSignal) {
     let lastObservedBackendUrl = location.href;
     let backendAutoRememberTimer: number | null = null;
     function scheduleBackendAutoSync() {
+        if (isPrivacyPaused()) return;
         if (backendAutoRememberTimer !== null) clearTimeout(backendAutoRememberTimer);
         backendAutoRememberTimer = window.setTimeout(() => {
             backendAutoRememberTimer = null;
@@ -5440,6 +5774,7 @@ function mountJournalCountdown(signal: AbortSignal) {
     }
     // Keep auto-remember & IDE guide synced across React SPA route changes (Topin / CCBP).
     const backendUrlPoll = window.setInterval(() => {
+        if (isPrivacyPaused()) return;
         if (location.href !== lastObservedBackendUrl) {
             lastObservedBackendUrl = location.href;
             scheduleBackendAutoSync();
@@ -5451,6 +5786,7 @@ function mountJournalCountdown(signal: AbortSignal) {
     });
     if (typeof MutationObserver === 'function' && /(?:topin\.tech|ccbp\.in)$/i.test(location.hostname || '')) {
         const backendObserver = new MutationObserver(() => {
+            if (isPrivacyPaused()) return;
             if (!window.BrowserAssistantCoding?.parseIdeUrl?.(location)) {
                 scheduleBackendAutoSync();
             }

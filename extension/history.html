@@ -12,9 +12,11 @@
             <p>Browser Assistant</p>
             <h1>Saved history</h1>
             <p>Review saved scans here. History stays outside the webpage you are viewing.</p>
+            <p id="history-privacy-banner" class="history-privacy-banner" role="status" hidden></p>
             <div class="actions">
                 <button type="button" id="history-refresh">Refresh</button>
                 <button type="button" id="history-clear" disabled>Clear saved scans</button>
+                <button type="button" id="history-clear-temp">Clear temporary cache</button>
             </div>
         </header>
         <p id="history-status" role="status" aria-live="polite">Loading saved history…</p>
@@ -38,6 +40,7 @@
             <ul id="automation-history-list"></ul>
         </section>
     </main>
+    <script src="privacy-core.js"></script>
     <script src="history.js"></script>
 </body>
 </html>

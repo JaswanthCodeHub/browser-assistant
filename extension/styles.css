@@ -1171,3 +1171,313 @@ body.assistant-popup[data-tone="dark"] input:not([type="checkbox"]) {
     padding: 6px;
     background: var(--surface-subtle, rgba(128, 128, 128, 0.06));
 }
+
+/* ── Privacy Mode & Share-Safe Mode (premium accessible controls) ──────────── */
+.assistant-popup .privacy-card {
+    --priv-accent: #15803d;
+    --priv-bg: rgb(21 128 61 / 8%);
+    --priv-border: rgb(21 128 61 / 38%);
+    border-color: var(--priv-border);
+    transition: border-color 180ms ease, background-color 180ms ease;
+}
+.assistant-popup .privacy-card[data-privacy-mode="privacy"] {
+    --priv-accent: #b45309;
+    --priv-bg: rgb(180 83 9 / 9%);
+    --priv-border: rgb(180 83 9 / 48%);
+    background: var(--priv-bg);
+}
+.assistant-popup .privacy-card[data-privacy-mode="share-safe"] {
+    --priv-accent: #0369a1;
+    --priv-bg: rgb(3 105 161 / 9%);
+    --priv-border: rgb(3 105 161 / 48%);
+    background: var(--priv-bg);
+}
+body.assistant-popup[data-tone="dark"] .privacy-card {
+    --priv-accent: #5ee08f;
+    --priv-bg: rgb(94 224 143 / 10%);
+    --priv-border: rgb(94 224 143 / 36%);
+}
+body.assistant-popup[data-tone="dark"] .privacy-card[data-privacy-mode="privacy"] {
+    --priv-accent: #fbbf24;
+    --priv-bg: rgb(251 191 36 / 12%);
+    --priv-border: rgb(251 191 36 / 45%);
+}
+body.assistant-popup[data-tone="dark"] .privacy-card[data-privacy-mode="share-safe"] {
+    --priv-accent: #38bdf8;
+    --priv-bg: rgb(56 189 248 / 12%);
+    --priv-border: rgb(56 189 248 / 45%);
+}
+.assistant-popup .privacy-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+}
+.assistant-popup .privacy-card-head h2 { margin: 0; }
+.assistant-popup .privacy-subtitle {
+    margin: 2px 0 0;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--priv-accent);
+}
+.assistant-popup .privacy-badge {
+    flex-shrink: 0;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--priv-border);
+    background: var(--priv-bg);
+    color: var(--priv-accent);
+    font-size: 10px;
+    font-weight: 750;
+    letter-spacing: .02em;
+    white-space: nowrap;
+}
+.assistant-popup .privacy-session-status {
+    margin-top: 7px;
+    padding: 6px 8px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+}
+.assistant-popup .privacy-meta {
+    margin: 5px 0 0;
+    font-size: 10.5px;
+    line-height: 1.35;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+}
+.assistant-popup .privacy-actions-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    margin-top: 8px;
+}
+.assistant-popup .privacy-actions-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+}
+.assistant-popup .privacy-btn {
+    flex: 1 1 auto;
+    min-height: 30px;
+    font-weight: 700;
+    transition: border-color 150ms ease, background-color 150ms ease, transform 120ms ease;
+}
+.assistant-popup .privacy-btn.active {
+    border-color: var(--priv-accent);
+    background: var(--priv-bg);
+    color: var(--priv-accent);
+}
+.assistant-popup .privacy-btn-restore {
+    border-color: var(--correct);
+    color: var(--correct);
+    font-weight: 750;
+}
+.assistant-popup .privacy-status-msg {
+    margin: 6px 0 0;
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+}
+.assistant-popup .privacy-status-msg[data-error="true"] {
+    font-weight: 700;
+}
+.assistant-popup .privacy-settings {
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--line);
+    font-size: 11px;
+}
+.assistant-popup .privacy-settings summary {
+    cursor: pointer;
+    font-weight: 700;
+    color: var(--ink);
+}
+.assistant-popup .privacy-shortcut-box {
+    margin-top: 8px;
+}
+.assistant-popup .privacy-shortcut-box > label {
+    display: block;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    margin-bottom: 3px;
+}
+.assistant-popup .privacy-shortcut-row {
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    gap: 4px;
+    align-items: center;
+}
+.assistant-popup .privacy-shortcut-row input {
+    min-width: 0;
+    padding: 4px 7px;
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink);
+    font: 600 11px/1.3 var(--ui-font);
+}
+.assistant-popup .privacy-checks {
+    display: grid;
+    gap: 5px;
+    margin-top: 8px;
+}
+.assistant-popup .privacy-check-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--ink);
+    cursor: pointer;
+}
+.assistant-popup .privacy-check-row input { margin-top: 1px; flex-shrink: 0; }
+.assistant-popup .privacy-data-controls {
+    display: grid;
+    gap: 5px;
+    margin-top: 9px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+}
+.assistant-popup .privacy-confirm {
+    display: grid;
+    gap: 6px;
+    padding: 7px;
+    border: 1px solid var(--line-strong);
+    border-radius: 7px;
+    font-size: 11px;
+}
+.assistant-popup .privacy-confirm-actions {
+    display: flex;
+    gap: 6px;
+    justify-content: flex-end;
+}
+.assistant-popup .privacy-capabilities {
+    margin-top: 9px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+    font-size: 10.5px;
+}
+.assistant-popup .privacy-capabilities ul {
+    list-style: none;
+    margin: 5px 0 0;
+    padding: 0;
+    display: grid;
+    gap: 5px;
+}
+.assistant-popup .privacy-capabilities li {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    line-height: 1.35;
+    color: var(--ink);
+}
+.assistant-popup .privacy-cap-tag {
+    flex-shrink: 0;
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid var(--line-strong);
+    font-size: 9.5px;
+    font-weight: 750;
+    text-transform: uppercase;
+}
+.assistant-popup .privacy-cap-tag.auto { border-color: var(--correct); color: var(--correct); }
+.assistant-popup .privacy-cap-tag.manual { color: var(--muted); }
+.assistant-popup #server-status.paused { color: var(--priv-accent, #b45309); }
+
+/* In-page Privacy-Locked floating panel and badge */
+#assistant-root .assistant-privacy-locked {
+    --priv-accent: #b45309;
+    --priv-bg: rgb(180 83 9 / 10%);
+    min-height: 0;
+}
+#assistant-root[data-tone="dark"] .assistant-privacy-locked {
+    --priv-accent: #fbbf24;
+    --priv-bg: rgb(251 191 36 / 14%);
+}
+#assistant-root .assistant-privacy-body {
+    display: grid;
+    gap: 10px;
+}
+#assistant-root .assistant-privacy-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    width: fit-content;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid #b45309;
+    background: rgb(180 83 9 / 10%);
+    color: #b45309;
+    font-size: 12px;
+}
+#assistant-root .assistant-privacy-pill.share-safe {
+    border-color: #0369a1;
+    background: rgb(3 105 161 / 10%);
+    color: #0369a1;
+}
+#assistant-root[data-tone="dark"] .assistant-privacy-pill {
+    border-color: #fbbf24;
+    color: #fbbf24;
+    background: rgb(251 191 36 / 14%);
+}
+#assistant-root[data-tone="dark"] .assistant-privacy-pill.share-safe {
+    border-color: #38bdf8;
+    color: #38bdf8;
+    background: rgb(56 189 248 / 14%);
+}
+#assistant-root .assistant-privacy-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
+}
+#assistant-root .assistant-privacy-desc,
+#assistant-root .assistant-privacy-meta,
+#assistant-root .assistant-privacy-note {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--ink);
+}
+#assistant-root .assistant-privacy-meta,
+#assistant-root .assistant-privacy-note {
+    color: var(--muted);
+    font-size: 11px;
+}
+#assistant-root .assistant-privacy-actions {
+    display: flex;
+    gap: 8px;
+}
+#assistant-root .assistant-privacy-restore-btn {
+    border-color: var(--correct);
+    color: var(--correct);
+    font-weight: 750;
+}
+#assistant-root .assistant-tab.collapsed.assistant-privacy-badge.privacy {
+    border-color: #b45309;
+    color: #b45309;
+}
+#assistant-root .assistant-tab.collapsed.assistant-privacy-badge.share-safe {
+    border-color: #0369a1;
+    color: #0369a1;
+}
+.history-privacy-banner {
+    margin: 8px 0 0;
+    padding: 8px 10px;
+    border: 1px solid #b45309;
+    border-radius: 8px;
+    background: rgb(180 83 9 / 10%);
+    font-size: 12px;
+    font-weight: 600;
+}
+@media (prefers-reduced-motion: reduce) {
+    .assistant-popup .privacy-card,
+    .assistant-popup .privacy-btn { transition: none; }
+}

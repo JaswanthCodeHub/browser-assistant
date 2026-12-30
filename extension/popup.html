@@ -12,6 +12,64 @@
             <span class="popup-mark" aria-hidden="true">BA</span>
             <h1>Browser Assistant</h1>
         </header>
+        <section class="popup-card privacy-card" id="privacy-control-card" aria-labelledby="privacy-title" data-privacy-mode="normal">
+            <div class="privacy-card-head">
+                <div>
+                    <h2 id="privacy-title">Privacy &amp; Share-Safe</h2>
+                    <p id="privacy-subtitle" class="privacy-subtitle">AI Processing Ready</p>
+                </div>
+                <span id="privacy-status-badge" class="privacy-badge normal" role="status" aria-live="polite">Normal Mode</span>
+            </div>
+            <div id="privacy-session-status" class="privacy-session-status" role="status" aria-live="polite">No active sharing session · External apps require manual control</div>
+            <div id="privacy-interrupted-summary" class="privacy-meta" hidden></div>
+            <div class="privacy-actions-grid">
+                <button type="button" id="privacy-toggle-btn" class="privacy-btn">Privacy Mode</button>
+                <button type="button" id="share-safe-toggle-btn" class="privacy-btn">Share-Safe Mode</button>
+            </div>
+            <div class="privacy-actions-row">
+                <button type="button" id="share-safe-stream-btn" class="privacy-btn privacy-btn-secondary">Share Window / Tab (Safe)</button>
+                <button type="button" id="privacy-restore-btn" class="privacy-btn privacy-btn-restore" hidden>Restore Assistant</button>
+            </div>
+            <p id="privacy-action-status" class="privacy-status-msg" role="status" aria-live="polite" hidden></p>
+            <details id="privacy-settings-details" class="privacy-settings">
+                <summary>Privacy Settings</summary>
+                <div class="privacy-shortcut-box">
+                    <label for="privacy-shortcut-input">Share-Safe shortcut</label>
+                    <div class="privacy-shortcut-row">
+                        <input id="privacy-shortcut-input" type="text" autocomplete="off" spellcheck="false" aria-describedby="privacy-shortcut-hint">
+                        <button type="button" id="privacy-shortcut-record">Record</button>
+                        <button type="button" id="privacy-shortcut-reset">Reset</button>
+                    </div>
+                    <p id="privacy-shortcut-hint" class="privacy-meta">Default: Alt+Shift+P. Global shortcut configurable in chrome://extensions/shortcuts.</p>
+                </div>
+                <div class="privacy-checks">
+                    <label class="privacy-check-row"><input id="privacy-close-sidebar" type="checkbox"> Close sidebar on Privacy Mode</label>
+                    <label class="privacy-check-row"><input id="privacy-clear-temp" type="checkbox"> Clear temporary sensitive data on pause</label>
+                    <label class="privacy-check-row"><input id="privacy-auto-pw" type="checkbox"> Auto-pause when Presentation Workspace starts</label>
+                    <label class="privacy-check-row"><input id="privacy-redact-keys" type="checkbox"> Redact API keys before AI requests</label>
+                    <label class="privacy-check-row"><input id="privacy-redact-passwords" type="checkbox"> Redact passwords before AI requests</label>
+                    <label class="privacy-check-row"><input id="privacy-redact-emails" type="checkbox"> Redact emails before AI requests</label>
+                    <label class="privacy-check-row"><input id="privacy-redact-phones" type="checkbox"> Redact phone numbers before AI requests</label>
+                    <label class="privacy-check-row"><input id="privacy-redact-screen" type="checkbox"> Mask sensitive fields in screenshots</label>
+                </div>
+                <div class="privacy-data-controls">
+                    <button type="button" id="privacy-clear-temp-btn">Clear temporary data</button>
+                    <button type="button" id="privacy-clear-history-btn">Clear saved scan history</button>
+                    <div id="privacy-history-confirm" class="privacy-confirm" hidden>
+                        <span>Delete all saved scans from the local database?</span>
+                        <div class="privacy-confirm-actions">
+                            <button type="button" id="privacy-history-confirm-yes">Delete scans</button>
+                            <button type="button" id="privacy-history-confirm-no">Cancel</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="privacy-capabilities">
+                    <strong>Sharing detection support</strong>
+                    <ul id="privacy-capabilities-list"></ul>
+                    <p id="privacy-limitation-note" class="privacy-meta"></p>
+                </div>
+            </details>
+        </section>
         <section class="popup-card" aria-label="Server status">
             <div>Server <span id="server-status" role="status">Checking…</span></div>
             <p id="journal-countdown" hidden></p>
@@ -107,8 +165,10 @@
             <div class="shortcut-row"><span>Answer and submit</span> <kbd>⇧4</kbd></div>
             <div class="shortcut-row"><span>Select without submitting</span> <kbd>⇧3</kbd></div>
             <div class="shortcut-row" title="Or bind any global shortcut in chrome://extensions/shortcuts"><span>Toggle Agentic V3</span> <kbd>⌥Q</kbd></div>
+            <div class="shortcut-row" title="Configurable in Privacy Settings or chrome://extensions/shortcuts"><span>Privacy / Share-Safe</span> <kbd id="popup-privacy-shortcut-kbd">⌥⇧P</kbd></div>
         </section>
     </main>
+    <script src="privacy-core.js"></script>
     <script src="presentation-workspace.js"></script>
     <script src="popup.js"></script>
 </body>

@@ -7,7 +7,7 @@ import re
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-EXTENSION = ('manifest.json', 'background.js', 'editor-bridge.js', 'automation-policy.js',
+EXTENSION = ('manifest.json', 'privacy-core.js', 'background.js', 'editor-bridge.js', 'automation-policy.js',
              'detached-panel-background.js', 'detached-panel.html', 'detached-panel.js',
              'question-visuals.js', 'answer-requests.js', 'coding-automation.js', 'coding-batch.js', 'coding-context.js', 'content.js', 'journal-automation.js',
              'agentic-bootstrap.js', 'agentic-policy.js', 'agentic-extractor.js', 'agentic-executor.js', 'agentic-monitor.js',
@@ -39,7 +39,7 @@ def release_files():
         'tools/dev_agent/coordinator.py', 'tools/dev_agent/test_coordinator.py', 'tools/dev_agent/README.md',
         'scripts/mark_workspace_build.cjs','scripts/start_journal_assistant.ps1','scripts/smoke_backend.py','scripts/test_extension.cjs','scripts/test_separate_panel.cjs',
         'scripts/test_presentation_workspace.cjs', 'scripts/test_coding_context_browser.cjs', 'scripts/test_practice_safety.cjs', 'scripts/test_topin_browser.cjs', 'scripts/test_ui_controls_browser.cjs',
-        'scripts/test_keyboard_shortcuts.cjs', 'scripts/test_panel_tone.cjs',
+        'scripts/test_keyboard_shortcuts.cjs', 'scripts/test_panel_tone.cjs', 'scripts/test_privacy_browser.cjs',
         'scripts/test_classroom_browser.cjs', 'scripts/test_manual_scan_browser.cjs', 'scripts/test_external_ide_browser.cjs', 'scripts/test_pseudocode_browser.cjs', 'scripts/test_sentence_scan_browser.cjs', 'scripts/test_keyword_transform_browser.cjs',
         'scripts/test_writing_browser.cjs', 'scripts/test_vision_recovery_browser.cjs', 'scripts/test_phase2_browser.cjs', '.github/workflows/ci.yml','.github/workflows/release.yml')))
     return [('extension',extension),('backend',BACKEND),('source',source)]

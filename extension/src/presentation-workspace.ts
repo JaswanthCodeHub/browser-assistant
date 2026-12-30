@@ -954,6 +954,11 @@ async function pwStartPresentationWorkspace(request: any) {
             updatedAt: Date.now(),
         });
 
+        const lifecycleHook = (globalThis as any).onPresentationWorkspaceSessionChanged;
+        if (typeof lifecycleHook === 'function') {
+            try { await lifecycleHook('started', state); } catch { /* Non-fatal lifecycle notification. */ }
+        }
+
         return { ok: true, settings, state, plan };
     });
 }
@@ -991,6 +996,10 @@ async function pwStopPresentationWorkspace() {
             lastError: '',
             updatedAt: Date.now(),
         });
+        const lifecycleHook = (globalThis as any).onPresentationWorkspaceSessionChanged;
+        if (typeof lifecycleHook === 'function') {
+            try { await lifecycleHook('stopped', nextState); } catch { /* Non-fatal lifecycle notification. */ }
+        }
         return { ok: true, settings, state: nextState, plan };
     });
 }

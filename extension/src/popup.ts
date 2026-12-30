@@ -31,7 +31,20 @@ function checkPopupHealth() {
             el.className = 'offline';
         });
 }
-checkPopupHealth();
+// Wait to probe /health until privacy state is checked so paused mode sends zero network requests.
+const popupInitialHealthCheck = () => {
+    const pApi = (globalThis as any).BrowserAssistantPrivacy;
+    if (!chrome.runtime?.sendMessage) { checkPopupHealth(); return; }
+    void chrome.runtime.sendMessage({ action: 'privacy:getState' }).then(res => {
+        const paused = res?.ok && (pApi?.isPaused ? pApi.isPaused(res.state) : Boolean(res.state?.aiPaused));
+        if (paused) {
+            if (el) { el.textContent = 'paused (Privacy Mode)'; el.className = 'paused'; }
+            return;
+        }
+        checkPopupHealth();
+    }).catch(() => { checkPopupHealth(); });
+};
+popupInitialHealthCheck();
 
 const backendUrl = document.querySelector<HTMLInputElement>('#backend-url');
 const backendToken = document.querySelector<HTMLInputElement>('#backend-token');
@@ -64,7 +77,7 @@ saveBackend?.addEventListener('click', async () => {
         await chrome.storage.local.set({assistantBackendUrl: rawUrl, assistantBackendToken: token});
         backendSettingsStatus!.textContent = `Saved: ${rawUrl || 'http://127.0.0.1:8000'}`;
         backendSettingsStatus!.hidden = false;
-        checkPopupHealth();
+        popupInitialHealthCheck();
     } catch (error) {
         backendSettingsStatus!.textContent = error.message;
         backendSettingsStatus!.hidden = false;
@@ -457,4 +470,331 @@ if (separatePanelButton) {
         }
     });
     void sendPw('presentation:getState');
+})();
+
+// ── Privacy & Share-Safe Mode popup controller ────────────────────────────────
+(() => {
+    const card = document.getElementById('privacy-control-card');
+    const badge = document.getElementById('privacy-status-badge');
+    const subtitle = document.getElementById('privacy-subtitle');
+    const sessionStatus = document.getElementById('privacy-session-status');
+    const interruptedEl = document.getElementById('privacy-interrupted-summary');
+    const privacyToggleBtn = document.querySelector<HTMLButtonElement>('#privacy-toggle-btn');
+    const shareSafeToggleBtn = document.querySelector<HTMLButtonElement>('#share-safe-toggle-btn');
+    const shareStreamBtn = document.querySelector<HTMLButtonElement>('#share-safe-stream-btn');
+    const restoreBtn = document.querySelector<HTMLButtonElement>('#privacy-restore-btn');
+    const actionStatus = document.getElementById('privacy-action-status');
+    const shortcutInput = document.querySelector<HTMLInputElement>('#privacy-shortcut-input');
+    const shortcutRecordBtn = document.querySelector<HTMLButtonElement>('#privacy-shortcut-record');
+    const shortcutResetBtn = document.querySelector<HTMLButtonElement>('#privacy-shortcut-reset');
+    const shortcutKbd = document.getElementById('popup-privacy-shortcut-kbd');
+    const clearTempBtn = document.querySelector<HTMLButtonElement>('#privacy-clear-temp-btn');
+    const clearHistoryBtn = document.querySelector<HTMLButtonElement>('#privacy-clear-history-btn');
+    const historyConfirm = document.getElementById('privacy-history-confirm');
+    const historyConfirmYes = document.querySelector<HTMLButtonElement>('#privacy-history-confirm-yes');
+    const historyConfirmNo = document.querySelector<HTMLButtonElement>('#privacy-history-confirm-no');
+    const capsList = document.getElementById('privacy-capabilities-list');
+    const limitationNote = document.getElementById('privacy-limitation-note');
+
+    const settingInputs: Array<[string, string]> = [
+        ['#privacy-close-sidebar', 'closeSidebarOnPrivacy'],
+        ['#privacy-clear-temp', 'clearTempDataOnPrivacy'],
+        ['#privacy-auto-pw', 'autoPauseOnPresentationStart'],
+        ['#privacy-redact-keys', 'redactApiKeys'],
+        ['#privacy-redact-passwords', 'redactPasswords'],
+        ['#privacy-redact-emails', 'redactEmails'],
+        ['#privacy-redact-phones', 'redactPhones'],
+        ['#privacy-redact-screen', 'redactSensitiveScreenRegions'],
+    ];
+    if (!card || !badge) return;
+
+    let currentState: any = null;
+    let currentSettings: any = null;
+    let recordingShortcut = false;
+    let activeShareStream: MediaStream | null = null;
+
+    function pApi() {
+        return (globalThis as any).BrowserAssistantPrivacy;
+    }
+
+    function setStatusMsg(text: string, isError = false) {
+        if (!actionStatus) return;
+        actionStatus.textContent = text;
+        actionStatus.hidden = !text;
+        actionStatus.dataset.error = String(isError);
+    }
+
+    function renderCapabilities(caps: any) {
+        const api = pApi();
+        const resolved = caps || api?.getShareCapabilities?.();
+        if (!resolved) return;
+        if (capsList) {
+            capsList.replaceChildren();
+            for (const item of (resolved.items || [])) {
+                const li = document.createElement('li');
+                const tag = document.createElement('span');
+                tag.className = item.supported ? 'privacy-cap-tag auto' : 'privacy-cap-tag manual';
+                tag.textContent = item.supported ? 'Auto' : 'Manual';
+                const txt = document.createElement('span');
+                txt.textContent = `${item.label} — ${item.detail}`;
+                li.append(tag, txt);
+                capsList.appendChild(li);
+            }
+        }
+        if (limitationNote) limitationNote.textContent = resolved.limitationNotice || '';
+    }
+
+    function renderPrivacy(payload: any) {
+        const api = pApi();
+        const state = payload?.state || api?.defaultState?.();
+        const settings = payload?.settings || api?.defaultSettings?.();
+        if (!state || !settings) return;
+        currentState = state;
+        currentSettings = settings;
+        const paused = api?.isPaused ? api.isPaused(state) : Boolean(state.aiPaused || (state.phase && state.phase !== 'NORMAL'));
+        const isShareSafe = paused && (state.shareSafeActive || state.mode === 'share-safe');
+        const modeClass = !paused ? 'normal' : (isShareSafe ? 'share-safe' : 'privacy');
+        card.dataset.privacyMode = modeClass;
+        badge.className = `privacy-badge ${modeClass}`;
+        badge.textContent = api?.formatPrivacyStatusLabel
+            ? api.formatPrivacyStatusLabel(state)
+            : (!paused ? 'Normal Mode' : (isShareSafe ? 'Share-Safe Mode' : 'Privacy Mode'));
+        if (subtitle) {
+            subtitle.textContent = paused ? 'AI Processing Paused' : 'AI Processing Ready';
+        }
+        if (sessionStatus) {
+            const parts: string[] = [];
+            if (state.shareSessionActive) {
+                parts.push(state.shareSessionSource === 'presentation-workspace'
+                    ? 'Active session: Presentation Workspace'
+                    : 'Active session: Browser screen share');
+            } else if (state.awaitingRestoreAfterShare) {
+                parts.push('Sharing ended · Waiting for Restore authorization');
+            } else if (paused) {
+                parts.push('Session paused · No screen content sent');
+            } else {
+                parts.push('No active sharing session · External apps require manual control');
+            }
+            if (state.lastClearedAt) {
+                const when = new Date(state.lastClearedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                parts.push(`Temp cleared ${when}`);
+            }
+            sessionStatus.textContent = parts.join(' · ');
+        }
+        if (interruptedEl) {
+            if (paused && state.interruptedTaskSummary) {
+                interruptedEl.textContent = state.interruptedTaskSummary;
+                interruptedEl.hidden = false;
+            } else {
+                interruptedEl.hidden = true;
+            }
+        }
+        if (privacyToggleBtn) {
+            privacyToggleBtn.textContent = paused && !isShareSafe ? 'Privacy Active' : 'Privacy Mode';
+            privacyToggleBtn.setAttribute('aria-pressed', String(paused && !isShareSafe));
+            privacyToggleBtn.classList.toggle('active', paused && !isShareSafe);
+        }
+        if (shareSafeToggleBtn) {
+            shareSafeToggleBtn.textContent = isShareSafe ? 'Share-Safe Active' : 'Share-Safe Mode';
+            shareSafeToggleBtn.setAttribute('aria-pressed', String(isShareSafe));
+            shareSafeToggleBtn.classList.toggle('active', isShareSafe);
+        }
+        if (restoreBtn) {
+            restoreBtn.hidden = !paused;
+            restoreBtn.disabled = state.phase !== 'WAITING_FOR_USER_AUTH' && paused;
+        }
+        if (shareStreamBtn) {
+            shareStreamBtn.textContent = activeShareStream ? 'Stop Browser Share' : 'Share Window / Tab (Safe)';
+        }
+        if (shortcutInput && !recordingShortcut) {
+            shortcutInput.value = settings.shortcut || 'Alt+Shift+P';
+        }
+        if (shortcutKbd) {
+            shortcutKbd.textContent = settings.shortcut || 'Alt+Shift+P';
+        }
+        for (const [selector, field] of settingInputs) {
+            const box = document.querySelector<HTMLInputElement>(selector);
+            if (box) box.checked = Boolean(settings[field]);
+        }
+        if (el) {
+            if (paused) {
+                el.textContent = 'paused (Privacy Mode)';
+                el.className = 'paused';
+            } else if (el.className === 'paused') {
+                checkPopupHealth();
+            }
+        }
+        if (payload?.capabilities) renderCapabilities(payload.capabilities);
+    }
+
+    async function sendPrivacy(msg: AssistantMessage): Promise<any> {
+        try {
+            const res = await chrome.runtime.sendMessage(msg);
+            if (res?.ok && res.state) renderPrivacy(res);
+            else if (res?.error) setStatusMsg(res.error, true);
+            return res;
+        } catch (error) {
+            setStatusMsg(error instanceof Error ? error.message : 'Privacy action failed.', true);
+            return { ok: false };
+        }
+    }
+
+    privacyToggleBtn?.addEventListener('click', () => {
+        const paused = pApi()?.isPaused ? pApi().isPaused(currentState) : Boolean(currentState?.aiPaused);
+        if (paused && !currentState?.shareSafeActive) {
+            void sendPrivacy({ action: 'privacy:restore', authorized: true }).then(res => {
+                if (res?.ok) setStatusMsg('Assistant restored. Previous tasks were not auto-restarted.');
+            });
+        } else {
+            void sendPrivacy({ action: 'privacy:activate', mode: 'privacy', reason: 'Manual Privacy Mode activation', shareSessionSource: 'manual' }).then(res => {
+                if (res?.ok) setStatusMsg('Privacy Mode active. AI paused and temporary data cleared.');
+            });
+        }
+    });
+
+    shareSafeToggleBtn?.addEventListener('click', () => {
+        const isShareSafe = Boolean(currentState?.shareSafeActive || currentState?.mode === 'share-safe');
+        if (isShareSafe && pApi()?.isPaused?.(currentState)) {
+            void sendPrivacy({ action: 'privacy:restore', authorized: true }).then(res => {
+                if (res?.ok) setStatusMsg('Assistant restored after Share-Safe Mode.');
+            });
+        } else {
+            void sendPrivacy({ action: 'privacy:activate', mode: 'share-safe', reason: 'Manual Share-Safe Mode activation', shareSessionSource: 'manual' }).then(res => {
+                if (res?.ok) setStatusMsg('Share-Safe Mode active. Ready to share safely.');
+            });
+        }
+    });
+
+    restoreBtn?.addEventListener('click', () => {
+        void sendPrivacy({ action: 'privacy:restore', authorized: true }).then(res => {
+            if (res?.ok) setStatusMsg('Assistant restored. Cancelled requests remain stopped.');
+        });
+    });
+
+    shareStreamBtn?.addEventListener('click', async () => {
+        if (activeShareStream) {
+            for (const track of activeShareStream.getTracks()) track.stop();
+            activeShareStream = null;
+            void sendPrivacy({ action: 'privacy:shareSessionEnded', shareSessionSource: 'media-stream' });
+            setStatusMsg('Sharing ended. Privacy Mode remains active until you restore.');
+            return;
+        }
+        if (!navigator.mediaDevices?.getDisplayMedia) {
+            setStatusMsg('Browser getDisplayMedia is unavailable here. Use Share-Safe Mode manually.', true);
+            return;
+        }
+        try {
+            const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+            activeShareStream = stream;
+            const sessionId = typeof crypto?.randomUUID === 'function' ? crypto.randomUUID() : `share_${Date.now()}`;
+            const [videoTrack] = stream.getVideoTracks();
+            videoTrack?.addEventListener('ended', () => {
+                activeShareStream = null;
+                void sendPrivacy({ action: 'privacy:shareSessionEnded', shareSessionSource: 'media-stream', sessionId });
+                setStatusMsg('Screen sharing ended. Click Restore Assistant when ready.');
+            }, { once: true });
+            await sendPrivacy({
+                action: 'privacy:shareSessionStarted',
+                shareSessionSource: 'media-stream',
+                sessionId,
+                reason: 'Browser screen-sharing session started',
+            });
+            setStatusMsg('Screen sharing linked. Share-Safe Mode will stay locked until you restore.');
+        } catch (error) {
+            const msg = error instanceof Error ? error.message : 'Screen sharing was cancelled.';
+            setStatusMsg(/denied|cancel|dismiss/i.test(msg) ? 'Screen share cancelled. No changes made.' : msg, false);
+        }
+    });
+
+    async function saveShortcutValue(raw: string) {
+        const api = pApi();
+        const parsed = api?.parseShortcut ? api.parseShortcut(raw) : null;
+        if (!parsed) {
+            setStatusMsg('Use a non-reserved chord with Ctrl, Alt, or Meta plus a key (e.g. Alt+Shift+P).', true);
+            return;
+        }
+        await sendPrivacy({ action: 'privacy:updateSettings', settings: { shortcut: parsed.canonical } });
+        setStatusMsg(`Shortcut saved: ${parsed.canonical}`);
+    }
+
+    shortcutRecordBtn?.addEventListener('click', () => {
+        recordingShortcut = !recordingShortcut;
+        shortcutRecordBtn.textContent = recordingShortcut ? 'Press keys…' : 'Record';
+        if (recordingShortcut && shortcutInput) {
+            shortcutInput.value = '';
+            shortcutInput.focus();
+            setStatusMsg('Press your desired modifier + key combination (Esc to cancel).');
+        }
+    });
+
+    shortcutInput?.addEventListener('keydown', event => {
+        if (!recordingShortcut) {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                void saveShortcutValue(shortcutInput.value);
+            }
+            return;
+        }
+        if (event.key === 'Escape') {
+            recordingShortcut = false;
+            if (shortcutRecordBtn) shortcutRecordBtn.textContent = 'Record';
+            shortcutInput.value = currentSettings?.shortcut || 'Alt+Shift+P';
+            setStatusMsg('');
+            return;
+        }
+        event.preventDefault();
+        const formatted = pApi()?.formatShortcutFromEvent?.(event);
+        if (!formatted) return;
+        recordingShortcut = false;
+        if (shortcutRecordBtn) shortcutRecordBtn.textContent = 'Record';
+        shortcutInput.value = formatted;
+        void saveShortcutValue(formatted);
+    });
+
+    shortcutInput?.addEventListener('change', () => {
+        if (!recordingShortcut) void saveShortcutValue(shortcutInput.value);
+    });
+
+    shortcutResetBtn?.addEventListener('click', () => {
+        recordingShortcut = false;
+        if (shortcutRecordBtn) shortcutRecordBtn.textContent = 'Record';
+        void saveShortcutValue('Alt+Shift+P');
+    });
+
+    for (const [selector, field] of settingInputs) {
+        document.querySelector<HTMLInputElement>(selector)?.addEventListener('change', event => {
+            const target = event.currentTarget as HTMLInputElement;
+            void sendPrivacy({ action: 'privacy:updateSettings', settings: { [field]: target.checked } });
+        });
+    }
+
+    clearTempBtn?.addEventListener('click', () => {
+        void sendPrivacy({ action: 'privacy:clearSensitiveData', scope: 'temp' }).then(res => {
+            if (res?.ok) setStatusMsg(`Cleared ${Array.isArray(res.cleared) ? res.cleared.length : 0} temporary cache item(s). Preferences preserved.`);
+        });
+    });
+
+    clearHistoryBtn?.addEventListener('click', () => {
+        if (historyConfirm) historyConfirm.hidden = false;
+    });
+    historyConfirmNo?.addEventListener('click', () => {
+        if (historyConfirm) historyConfirm.hidden = true;
+    });
+    historyConfirmYes?.addEventListener('click', () => {
+        if (historyConfirm) historyConfirm.hidden = true;
+        void sendPrivacy({ action: 'privacy:clearSensitiveData', scope: 'history' }).then(res => {
+            if (res?.ok) setStatusMsg('Saved scan history deleted from local backend.');
+        });
+    });
+
+    chrome.storage?.onChanged?.addListener?.((changes, area) => {
+        if (area && area !== 'local') return;
+        const api = pApi();
+        if (changes?.[api?.STATE_KEY || 'assistantPrivacyState'] || changes?.[api?.SETTINGS_KEY || 'assistantPrivacySettings']) {
+            void sendPrivacy({ action: 'privacy:getState' });
+        }
+    });
+
+    renderCapabilities(null);
+    void sendPrivacy({ action: 'privacy:getState' });
 })();

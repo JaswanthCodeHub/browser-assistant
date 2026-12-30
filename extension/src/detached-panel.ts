@@ -17,6 +17,9 @@
     let token = '';
     let lastHtml: string;
     let requesting = false;
+    let privacyPaused = false;
+    let currentPrivacyState: any = null;
+    let currentPrivacyShortcut = 'Alt+Shift+P';
     const dirtyControls = new Map<string, number>();
     const copiedControls = new Map<string, number>();
 
@@ -164,8 +167,42 @@
         lastHtml = html;
     }
 
+    function renderDetachedPrivacyLocked() {
+        const api = (globalThis as any).BrowserAssistantPrivacy;
+        const label = api?.formatPrivacyStatusLabel ? api.formatPrivacyStatusLabel(currentPrivacyState) : 'Privacy Mode';
+        const isShareSafe = Boolean(currentPrivacyState?.shareSafeActive || currentPrivacyState?.mode === 'share-safe');
+        status.textContent = `${label} · AI Processing Paused`;
+        countdown.hidden = true;
+        shell.replaceChildren();
+        const card = document.createElement('section');
+        card.className = 'assistant-tab assistant-privacy-locked';
+        card.setAttribute('role', 'status');
+        const body = document.createElement('div');
+        body.className = 'assistant-privacy-body';
+        const pill = document.createElement('div');
+        pill.className = `assistant-privacy-pill ${isShareSafe ? 'share-safe' : 'privacy'}`;
+        const dot = document.createElement('span');
+        dot.className = 'assistant-privacy-dot';
+        const strong = document.createElement('strong');
+        strong.textContent = 'AI Processing Paused';
+        pill.append(dot, strong);
+        const msg = document.createElement('p');
+        msg.className = 'assistant-privacy-desc';
+        msg.textContent = currentPrivacyState?.interruptedTaskSummary || 'All AI requests, captures, and automation are paused.';
+        const restoreBtn = document.createElement('button');
+        restoreBtn.type = 'button';
+        restoreBtn.className = 'assistant-btn assistant-privacy-restore-btn';
+        restoreBtn.textContent = 'Restore Assistant';
+        restoreBtn.addEventListener('click', () => {
+            void chrome.runtime.sendMessage({ action: 'privacy:restore', authorized: true }).catch(() => {});
+        });
+        body.append(pill, msg, restoreBtn);
+        card.appendChild(body);
+        shell.appendChild(card);
+    }
+
     async function refresh() {
-        if (requesting) return;
+        if (requesting || privacyPaused) return;
         requesting = true;
         try {
             const result = await chrome.runtime.sendMessage({action: 'panel:snapshot'});
@@ -241,11 +278,34 @@
     }
 
     chrome.runtime?.onMessage?.addListener((request, sender, sendResponse) => {
-        if (sender.id !== chrome.runtime.id || request?.action !== 'detached:command') return false;
+        if (sender.id !== chrome.runtime.id) return false;
+        if (request?.action === 'privacy:stateChanged' || request?.action === 'privacy:enforceStop') {
+            applyDetachedPrivacyState(request.state);
+            sendResponse({ok: true});
+            return false;
+        }
+        if (request?.action !== 'detached:command') return false;
         applyDetachedCommand(request.command, 'command');
         sendResponse({ok: true});
         return false;
     });
+
+    function applyDetachedPrivacyState(state: any) {
+        const api = (globalThis as any).BrowserAssistantPrivacy;
+        currentPrivacyState = state;
+        const nextPaused = api?.isPaused ? api.isPaused(state) : Boolean(state?.aiPaused || (state?.phase && state.phase !== 'NORMAL'));
+        const wasPaused = privacyPaused;
+        privacyPaused = nextPaused;
+        if (privacyPaused) {
+            token = '';
+            lastHtml = undefined;
+            renderDetachedPrivacyLocked();
+        } else if (wasPaused) {
+            lastHtml = undefined;
+            shell.replaceChildren();
+            void refresh();
+        }
+    }
 
     returnButton.addEventListener('click', returnToFloating);
     shell.addEventListener('click', event => {
@@ -293,6 +353,13 @@
     });
     document.addEventListener('keydown', event => {
         if (event.repeat || event.isComposing || event.defaultPrevented) return;
+        const pApi = (globalThis as any).BrowserAssistantPrivacy;
+        if (pApi?.matchesShortcut && pApi.matchesShortcut(event, currentPrivacyShortcut)) {
+            event.preventDefault();
+            void chrome.runtime.sendMessage({ action: 'privacy:toggle', source: 'shortcut', authorized: true }).catch(() => {});
+            return;
+        }
+        if (privacyPaused) return;
         if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey) {
             const chord = (['O', 'X', 'S', 'M'] as const).find(letter =>
                 event.code === `Key${letter}` || String(event.key).toUpperCase() === letter);
@@ -341,8 +408,14 @@
         else if (key === '`') {event.preventDefault(); applyDetachedCommand('open');}
     });
 
-    void refresh();
-    setInterval(refresh, 650);
+    void chrome.runtime.sendMessage({ action: 'privacy:getState' }).then(res => {
+        if (res?.ok) {
+            if (res.settings?.shortcut) currentPrivacyShortcut = res.settings.shortcut;
+            applyDetachedPrivacyState(res.state);
+        }
+        if (!privacyPaused) void refresh();
+    }).catch(() => { void refresh(); });
+    setInterval(() => { if (!privacyPaused) void refresh(); }, 650);
 
     // ── Presentation Workspace bar sync & theme support ───────────────────────────
     let activeTheme: PresentationTheme = 'light';
@@ -416,6 +489,16 @@
     });
 
     chrome.storage?.onChanged?.addListener(changes => {
+        const api = (globalThis as any).BrowserAssistantPrivacy;
+        const pStateKey = api?.STATE_KEY || 'assistantPrivacyState';
+        const pSettingsKey = api?.SETTINGS_KEY || 'assistantPrivacySettings';
+        const nextSettings = changes?.[pSettingsKey]?.newValue as { shortcut?: string } | undefined;
+        if (nextSettings?.shortcut) {
+            currentPrivacyShortcut = nextSettings.shortcut;
+        }
+        if (changes?.[pStateKey]?.newValue) {
+            applyDetachedPrivacyState(changes[pStateKey].newValue);
+        }
         if (
             changes?.assistantPresentationWorkspaceSettings
             || changes?.assistantPresentationWorkspaceState
