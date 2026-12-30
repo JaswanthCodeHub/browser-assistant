@@ -1,3 +1,10 @@
+# Browser Assistant 3.1.8
+
+- Fixed **QA Control** version mismatch messaging and button alignment (`extension/src/content.ts`, `extension/styles.css`):
+  - Uses numeric version comparison so when the backend is newer than the loaded extension, the banner accurately asks you to reload the extension in `chrome://extensions` instead of restarting the backend.
+  - Removed duplicate error text from the compact `#assistant-automation-status` line (still shown in the dedicated warning box below).
+  - Updated the `Start automation` / `Pause` / `Stop` button row to a neat single-line grid (`1.45fr 1fr 1fr`) with `white-space: nowrap`.
+
 # Browser Assistant 3.1.7
 
 - Fixed unreadable white-on-white dropdown options in **QA Control → Coding language** (plus Journal and popup `<select>` menus) on dark webpages in Windows Chrome (`extension/styles.css`, `extension/src/content.ts`):

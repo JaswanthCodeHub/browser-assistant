@@ -485,6 +485,9 @@ body.assistant-popup[data-tone="dark"] {
 #assistant-root .assistant-qa-latest { margin: 0 0 9px; padding: 8px 9px; border-left: 2px solid var(--line-strong); color: var(--ink); font-size: 12px; overflow-wrap: anywhere; }
 #assistant-root .assistant-qa-latest.has-error { border-left-color: var(--ink); color: var(--ink); background: transparent; font-weight: 650; }
 #assistant-root .assistant-qa-latest:empty { display: none; }
+#assistant-root .assistant-qa-actions { display: grid; grid-template-columns: 1.45fr 1fr 1fr; gap: 6px; }
+#assistant-root .assistant-qa-actions .assistant-auto-btn,
+#assistant-root .assistant-qa-single-actions .assistant-auto-btn { white-space: nowrap; padding: 8px 6px; }
 #assistant-root .assistant-qa-single-actions { margin-top: 7px; }
 #assistant-root .assistant-qa-shortcuts {
     margin: 9px 0;

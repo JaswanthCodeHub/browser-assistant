@@ -1209,7 +1209,26 @@ function mountJournalCountdown(signal: AbortSignal) {
         const backend = document.getElementById('assistant-backend-build');
         if (backend) {
             backend.hidden = !backendVersion || backendVersion === extensionVersion;
-            backend.textContent = backend.hidden ? '' : `Backend ${backendVersion} is running. Restart the backend to load ${extensionVersion}.`;
+            if (backend.hidden) {
+                backend.textContent = '';
+            } else {
+                const parseVer = (v: string) => v.split('.').map(n => Number.parseInt(n, 10));
+                const bParts = parseVer(backendVersion);
+                const eParts = parseVer(extensionVersion);
+                let cmp = 0;
+                if (bParts.every(Number.isFinite) && eParts.every(Number.isFinite)) {
+                    const len = Math.max(bParts.length, eParts.length);
+                    for (let i = 0; i < len; i++) {
+                        const diff = (bParts[i] || 0) - (eParts[i] || 0);
+                        if (diff !== 0) { cmp = diff; break; }
+                    }
+                }
+                backend.textContent = cmp > 0
+                    ? `Backend ${backendVersion} is running (extension is ${extensionVersion}). Reload the extension in chrome://extensions.`
+                    : cmp < 0
+                        ? `Backend ${backendVersion} is running. Restart the backend to load ${extensionVersion}.`
+                        : `Backend ${backendVersion} is running (extension is ${extensionVersion}).`;
+            }
         }
         const journal = window.BrowserAssistantJournal;
         if (journal?.matches()) {
@@ -1250,7 +1269,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         const deferred = automation.deferredQuestions?.size ?? 0;
         if (status) {
             status.textContent = authorized
-                ? `Build ${extensionVersion} · ${context.target.id}${userAuthorized ? ' (Authorized ✓)' : ''}: ${automation.state} · Completed: ${automation.completed}${automation.error ? ` · ${automation.error}` : ''}`
+                ? `Build ${extensionVersion} · ${context.target.id}${userAuthorized ? ' (Authorized ✓)' : ''}: ${automation.state} · Completed: ${automation.completed}`
                 : `Assist Mode — ${window.location.origin} is not authorized by target policy.`;
         }
         if (statusBadge) {

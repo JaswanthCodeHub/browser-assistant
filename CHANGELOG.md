@@ -1,3 +1,10 @@
+# 3.1.8
+
+- Fix **QA Control** version mismatch hint and polish layout (`extension/src/content.ts`, `extension/styles.css`):
+  - Compare `backendVersion` and `extensionVersion` numerically so a newer backend tells the user to **reload the extension in `chrome://extensions`** instead of asking them to restart/downgrade the backend.
+  - Stop duplicating `automation.error` inside `#assistant-automation-status` since `#assistant-automation-latest` already displays the error box right below.
+  - Lay out `Start automation` / `Pause` / `Stop` in a single equal-height grid row (`1.45fr 1fr 1fr`, `white-space: nowrap`) so buttons never wrap awkwardly onto two lines.
+
 # 3.1.7
 
 - Fix invisible white-on-white `<select>` dropdown options (including **QA Control → Coding language**, Journal selects, and popup selects) in dark mode on Windows Chrome (`extension/styles.css`, `extension/src/content.ts`):
