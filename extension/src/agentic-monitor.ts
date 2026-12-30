@@ -231,8 +231,8 @@
         const toggle = document.createElement('button');
         toggle.type = 'button';
         toggle.id = 'agentic-toggle-btn';
-        toggle.setAttribute('aria-keyshortcuts', 'Alt+G');
-        toggle.title = 'Hide / Show Agentic V3 (Alt + G)';
+        toggle.setAttribute('aria-keyshortcuts', 'Alt+Q');
+        toggle.title = 'Hide / Show Agentic V3 (Alt + Q)';
         toggle.textContent = isOpen ? 'Hide' : 'Show';
         toggle.onclick = e => {
             if (!isTrustedEvent(e)) return;
@@ -666,7 +666,7 @@
             shortcutListener = (e: KeyboardEvent) => {
                 if (!host?.isConnected || !isTrustedEvent(e) || e.repeat || e.isComposing || e.defaultPrevented) return;
                 if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-                if (e.code !== 'KeyG' && String(e.key || '').toLowerCase() !== 'g') return;
+                if (e.code !== 'KeyQ' && String(e.key || '').toLowerCase() !== 'q') return;
                 const target = e.target as HTMLElement | null;
                 const tag = String(target?.tagName || '').toUpperCase();
                 if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;

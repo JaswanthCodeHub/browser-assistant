@@ -1,3 +1,7 @@
+# Browser Assistant 3.1.10
+
+- Changed the **Agentic V3 (Closed Shadow)** toggle shortcut from **`Alt + G`** to **`Alt + Q`** (`⌥Q`) (`extension/src/agentic-monitor.ts`, `extension/popup.html`, `extension/phase2-agentic.test.cts`) so it no longer collides with Chrome's built-in **Ask Gemini** (`Alt + G`) shortcut.
+
 # Browser Assistant 3.1.9
 
 - Added **`Alt + G`** (`⌥G`) keyboard shortcut to toggle **Agentic V3 (Closed Shadow)** Hide/Show (`extension/src/agentic-monitor.ts`, `extension/popup.html`):

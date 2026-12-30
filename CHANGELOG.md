@@ -1,3 +1,7 @@
+# 3.1.10
+
+- Change the **Agentic V3 (Closed Shadow)** Hide/Show keyboard shortcut from **`Alt + G`** to **`Alt + Q`** (`⌥Q`) (`extension/src/agentic-monitor.ts`, `extension/popup.html`, `extension/phase2-agentic.test.cts`) to avoid colliding with Chrome's built-in **Ask Gemini** (`Alt + G`) shortcut.
+
 # 3.1.9
 
 - Add **`Alt + G`** (`⌥G`) keyboard shortcut to toggle **Agentic V3 (Closed Shadow)** Hide/Show (`extension/src/agentic-monitor.ts`, `extension/popup.html`, `extension/src/assistant.d.ts`):

@@ -269,7 +269,7 @@ test('agentic-monitor mounts inside closed Shadow DOM, ignores untrusted events,
     assert.equal(document.getElementById('assistant-agentic-root'), null);
 });
 
-test('agentic-monitor Alt+G shortcut toggles Hide/Show, skips typing inputs/untrusted events, and cleans up on unmount', async () => {
+test('agentic-monitor Alt+Q shortcut toggles Hide/Show, skips typing inputs/untrusted events, and cleans up on unmount', async () => {
     const {document, window} = parseHTML('<html><body><input id="chat" type="text"></body></html>');
     window.location = {origin: 'https://learning.ccbp.in', href: 'https://learning.ccbp.in/', pathname: '/', hostname: 'learning.ccbp.in'};
     let capturedShadow = null;
@@ -301,22 +301,22 @@ test('agentic-monitor Alt+G shortcut toggles Hide/Show, skips typing inputs/untr
     assert.ok(keyHandler);
     assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().open, true);
 
-    // Ignore untrusted Alt+G
-    keyHandler({isTrusted: false, altKey: true, code: 'KeyG', key: 'g', target: document.body, preventDefault() {}, stopPropagation() {}});
+    // Ignore untrusted Alt+Q
+    keyHandler({isTrusted: false, altKey: true, code: 'KeyQ', key: 'q', target: document.body, preventDefault() {}, stopPropagation() {}});
     assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().open, true);
 
-    // Ignore Alt+G while typing inside an input
-    keyHandler({isTrusted: true, altKey: true, code: 'KeyG', key: 'g', target: document.getElementById('chat'), preventDefault() {}, stopPropagation() {}});
+    // Ignore Alt+Q while typing inside an input
+    keyHandler({isTrusted: true, altKey: true, code: 'KeyQ', key: 'q', target: document.getElementById('chat'), preventDefault() {}, stopPropagation() {}});
     assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().open, true);
 
     // Toggle Hide then Show
     let prevented = false;
-    keyHandler({isTrusted: true, altKey: true, code: 'KeyG', key: 'g', target: document.body, preventDefault() { prevented = true; }, stopPropagation() {}});
+    keyHandler({isTrusted: true, altKey: true, code: 'KeyQ', key: 'q', target: document.body, preventDefault() { prevented = true; }, stopPropagation() {}});
     assert.equal(prevented, true);
     assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().open, false);
     assert.equal(capturedShadow.querySelector('#agentic-toggle-btn').textContent, 'Show');
 
-    keyHandler({isTrusted: true, altKey: true, code: 'KeyG', key: 'g', target: document.body, preventDefault() {}, stopPropagation() {}});
+    keyHandler({isTrusted: true, altKey: true, code: 'KeyQ', key: 'q', target: document.body, preventDefault() {}, stopPropagation() {}});
     assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().open, true);
     assert.equal(capturedShadow.querySelector('#agentic-toggle-btn').textContent, 'Hide');
 
