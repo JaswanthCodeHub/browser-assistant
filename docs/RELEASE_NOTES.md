@@ -1,3 +1,8 @@
+# Browser Assistant 3.1.7
+
+- Fixed unreadable white-on-white dropdown options in **QA Control → Coding language** (plus Journal and popup `<select>` menus) on dark webpages in Windows Chrome (`extension/styles.css`, `extension/src/content.ts`):
+  - Added explicit light/dark `color-scheme` and solid `option`/`optgroup` foreground and background colors while keeping closed select boxes transparent and monochrome.
+
 # Browser Assistant 3.1.6
 
 - Fixed horizontal overflow in the toolbar popup **Authorized websites** list and cleaned up overall popup card styling (`extension/src/popup.ts`, `extension/styles.css`):

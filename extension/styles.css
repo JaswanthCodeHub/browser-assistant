@@ -548,6 +548,41 @@ body.assistant-popup[data-tone="dark"] {
     font: inherit;
 }
 #assistant-journal select { margin-top: 4px; }
+/* Keep native dropdown popup menus legible on Windows Chrome in both light and dark modes. */
+#assistant-root select,
+#assistant-journal select,
+.assistant-popup select {
+    color-scheme: light;
+}
+#assistant-root select option,
+#assistant-root select optgroup,
+#assistant-journal select option,
+#assistant-journal select optgroup,
+.assistant-popup select option,
+.assistant-popup select optgroup {
+    background-color: #ffffff;
+    color: #111315;
+}
+#assistant-root[data-tone="dark"] select,
+body.detached-panel[data-tone="dark"] #assistant-root select,
+#assistant-journal[data-tone="dark"] select,
+body.detached-panel[data-tone="dark"] #assistant-journal select,
+body.assistant-popup[data-tone="dark"] select {
+    color-scheme: dark;
+}
+#assistant-root[data-tone="dark"] select option,
+#assistant-root[data-tone="dark"] select optgroup,
+body.detached-panel[data-tone="dark"] #assistant-root select option,
+body.detached-panel[data-tone="dark"] #assistant-root select optgroup,
+#assistant-journal[data-tone="dark"] select option,
+#assistant-journal[data-tone="dark"] select optgroup,
+body.detached-panel[data-tone="dark"] #assistant-journal select option,
+body.detached-panel[data-tone="dark"] #assistant-journal select optgroup,
+body.assistant-popup[data-tone="dark"] select option,
+body.assistant-popup[data-tone="dark"] select optgroup {
+    background-color: #1a1d21;
+    color: #f4f6f8;
+}
 #assistant-journal textarea { resize: vertical; user-select: text; }
 #assistant-journal textarea::placeholder { color: var(--muted); }
 #assistant-journal button { margin-top: 8px; min-height: 36px; padding: 8px 11px; }

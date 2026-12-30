@@ -1,3 +1,8 @@
+# 3.1.7
+
+- Fix invisible white-on-white `<select>` dropdown options (including **QA Control → Coding language**, Journal selects, and popup selects) in dark mode on Windows Chrome (`extension/styles.css`, `extension/src/content.ts`):
+  - Explicitly apply `color-scheme` and solid light/dark `background-color` + `color` rules on `select option` and `optgroup` for both light and `data-tone="dark"` surfaces while keeping closed selects transparent.
+
 # 3.1.6
 
 - Fix toolbar popup **Authorized websites** horizontal overflow and polish popup UI layout (`extension/src/popup.ts`, `extension/styles.css`):
