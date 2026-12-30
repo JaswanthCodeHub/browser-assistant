@@ -1,3 +1,11 @@
+# Browser Assistant 3.1.5
+
+- Synced explicit, backend-verified Agentic V3 origin authorizations directly into **QA Control** (`extension/src/automation-policy.ts`, `extension/src/content.ts`):
+  - Added `setAuthorizedOrigins`, `getAuthorizedOrigins`, and `isUserAuthorizedOrigin` on `BrowserAssistantAutomationPolicy` (ignoring non-`http(s)` and credentialed URLs).
+  - When you click **Authorize origin** / **Verify** (or **Revoke**) in Agentic V3 or the toolbar popup, **QA Control** updates live to display `authorized:<origin> (Authorized ✓)` (or `<target-id> (Authorized ✓)` for built-in targets).
+  - Kept the sync strictly one-way so `automation-policy.ts` `website:<origin>` fallbacks never grant Agentic V3 access, and preserved full backward compatibility for users with Agentic V3 disabled.
+  - Added regression coverage in `extension/coding-automation.test.cts`.
+
 # Browser Assistant 3.1.4
 
 - Added backend-verified Agentic V3 website authorization stored in the isolated `authorized_origins` table in `agent_memory.db` (keeping `automation-policy.ts` and `scan_history.db` isolated):

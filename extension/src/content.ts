@@ -721,6 +721,29 @@ function mountJournalCountdown(signal: AbortSignal) {
         });
     } catch {}
     const automationPolicy = window.BrowserAssistantAutomationPolicy;
+    // One-way sync: explicit backend-verified Agentic authorizations also mark this site Authorized in QA Control.
+    // Never flows in reverse: automation-policy.ts website:* targets never grant Agentic V3 permission.
+    if (automationPolicy?.setAuthorizedOrigins && chrome.storage?.local) {
+        const applyAgenticOriginsToQa = (raw: unknown) => {
+            if (disposed || lifecycle.signal.aborted) return;
+            const list = Array.isArray(raw) ? raw.filter((item): item is string => typeof item === 'string') : [];
+            automationPolicy.setAuthorizedOrigins?.(list);
+            if (typeof updateAutomationUI === 'function') updateAutomationUI();
+        };
+        void chrome.storage.local.get('assistantAgenticOrigins').then(saved => {
+            applyAgenticOriginsToQa(saved?.assistantAgenticOrigins);
+        }).catch(() => {});
+        if (chrome.storage?.onChanged?.addListener) {
+            const onAgenticOriginsChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+                if (area !== 'local' || !('assistantAgenticOrigins' in changes)) return;
+                applyAgenticOriginsToQa(changes.assistantAgenticOrigins?.newValue);
+            };
+            chrome.storage.onChanged.addListener(onAgenticOriginsChanged);
+            lifecycle.signal.addEventListener('abort', () => {
+                chrome.storage.onChanged.removeListener(onAgenticOriginsChanged);
+            }, {once: true});
+        }
+    }
     const automation: AssistantAutomationState = {
         state: 'IDLE', running: false, paused: false, runId: 0,
         processed: new Set(), completed: 0, error: '', currentSignature: '',
@@ -1220,11 +1243,14 @@ function mountJournalCountdown(signal: AbortSignal) {
             const detected = getAuthorizedQuestion(context);
             currentQuestion = detected?.title || detected?.text;
         }
-        const pageName = authorized ? context.target.id : window.location.hostname;
+        const userAuthorized = Boolean(context.target?.userAuthorized);
+        const pageName = authorized
+            ? (userAuthorized ? `${context.target.id} (Authorized ✓)` : context.target.id)
+            : window.location.hostname;
         const deferred = automation.deferredQuestions?.size ?? 0;
         if (status) {
             status.textContent = authorized
-                ? `Build ${extensionVersion} · ${context.target.id}: ${automation.state} · Completed: ${automation.completed}${automation.error ? ` · ${automation.error}` : ''}`
+                ? `Build ${extensionVersion} · ${context.target.id}${userAuthorized ? ' (Authorized ✓)' : ''}: ${automation.state} · Completed: ${automation.completed}${automation.error ? ` · ${automation.error}` : ''}`
                 : `Assist Mode — ${window.location.origin} is not authorized by target policy.`;
         }
         if (statusBadge) {

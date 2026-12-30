@@ -96,6 +96,7 @@ interface AssistantTarget {
     adapter?: string;
     pageTypes?: string[];
     submitPolicy?: string;
+    userAuthorized?: boolean;
 }
 interface AssistantContext {
     authorizationVerified: boolean;
@@ -216,6 +217,9 @@ interface Window {
         resolveTarget(location: Location, doc: Document): Omit<AssistantTarget, 'authorized'>;
         determineMode(context: AssistantContext): string;
         canExecute(action: string, context: AssistantContext): boolean;
+        setAuthorizedOrigins?(origins: string[]): string[];
+        getAuthorizedOrigins?(): string[];
+        isUserAuthorizedOrigin?(location: Location | { href?: string; origin?: string }): boolean;
         getAdapter(id: string): any;
         registerAdapter(id, adapter): void;
         readonly targets: object[];

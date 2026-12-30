@@ -1,3 +1,11 @@
+# 3.1.5
+
+- Propagate explicit, backend-verified Agentic V3 website authorizations into **QA Control** (`extension/src/automation-policy.ts`, `extension/src/content.ts`, `extension/src/assistant.d.ts`) via strict one-way sync:
+  - Added `setAuthorizedOrigins`, `getAuthorizedOrigins`, and `isUserAuthorizedOrigin` to `BrowserAssistantAutomationPolicy`, normalizing only plain `http(s)` origins without credentials.
+  - Subscribed `content.ts` to `chrome.storage.local` (`assistantAgenticOrigins`) with abort cleanup so clicking **Authorize origin** / **Verify** / **Revoke** in Agentic V3 or the popup updates **QA Control** live (`authorized:<origin> (Authorized ✓)` or `<target-id> (Authorized ✓)`).
+  - Preserved the existing `website:<origin>` fallback for non-Agentic users and kept the security direction strictly one-way (Agentic V3 never inherits permission from `automation-policy.ts`).
+  - Added unit test coverage in `extension/coding-automation.test.cts`.
+
 # 3.1.4
 
 - Add backend-persisted, principal-isolated Agentic V3 authorized website verification (`authorized_origins` table in `agent_memory.db`):

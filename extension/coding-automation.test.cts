@@ -38,6 +38,26 @@ test('MCQ fixture adapter and authorization remain available', () => {
     assert.equal(policy.resolveTarget(new URL('chrome://extensions/'), doc), null);
     assert.equal(policy.resolveTarget(new URL('file:///example.html'), doc), null);
     assert.ok(policy.getAdapter('semantic-mcq'));
+
+    // One-way sync from Agentic V3 authorized origins into QA Control target resolution
+    assert.deepEqual(
+        Array.from(policy.setAuthorizedOrigins(['https://qa.example.com/quiz?x=1', 'javascript:alert(1)', 'chrome://extensions/', 'https://user:pass@evil.test'])),
+        ['https://qa.example.com'],
+    );
+    const customAuth = policy.resolveTarget(new URL('https://qa.example.com/page'), doc);
+    assert.equal(customAuth.id, 'authorized:https://qa.example.com');
+    assert.equal(customAuth.userAuthorized, true);
+    assert.equal(policy.determineMode({ authorizationVerified: true, target: { ...customAuth, authorized: true }, page: { type: 'practice', authorized: true } }), 'FULL');
+
+    policy.setAuthorizedOrigins(['https://www.sidus.net']);
+    const sidusAuth = policy.resolveTarget(new URL('https://www.sidus.net/quiz'), doc);
+    assert.equal(sidusAuth.id, 'sidus-net');
+    assert.equal(sidusAuth.userAuthorized, true);
+
+    policy.setAuthorizedOrigins([]);
+    const reverted = policy.resolveTarget(new URL('https://qa.example.com/page'), doc);
+    assert.equal(reverted.id, 'website:https://qa.example.com');
+    assert.equal(reverted.userAuthorized, false);
 });
 
 test('coding identity ignores description rerenders but detects language or title changes', () => {

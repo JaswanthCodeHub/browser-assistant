@@ -66,19 +66,56 @@
         adapters.set(adapter.id, adapter);
     }
 
+    const userAuthorizedOrigins = new Set<string>();
+
+    function normalizeAuthorizedOrigin(rawUrl: unknown): string | null {
+        if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+        try {
+            const parsed = new URL(rawUrl.trim());
+            if (!['http:', 'https:'].includes(parsed.protocol)) return null;
+            if (parsed.username || parsed.password) return null;
+            return parsed.origin;
+        } catch {
+            return null;
+        }
+    }
+
+    function setAuthorizedOrigins(origins: unknown): string[] {
+        userAuthorizedOrigins.clear();
+        if (!Array.isArray(origins)) return [];
+        for (const item of origins) {
+            const normalized = normalizeAuthorizedOrigin(item);
+            if (normalized) userAuthorizedOrigins.add(normalized);
+        }
+        return [...userAuthorizedOrigins];
+    }
+
+    function getAuthorizedOrigins(): string[] {
+        return [...userAuthorizedOrigins];
+    }
+
+    function isUserAuthorizedOrigin(location: Location | { href?: string; origin?: string }): boolean {
+        const origin = normalizeAuthorizedOrigin(location?.href || location?.origin || '');
+        return Boolean(origin && userAuthorizedOrigins.has(origin));
+    }
+
     function resolveTarget(location, doc) {
         let url;
         try { url = new URL(location.href); } catch { return null; }
         if (!['http:', 'https:'].includes(url.protocol)) return null;
         const origin = url.origin;
         const hostname = url.hostname;
-        return targets.find((target) => (target.origins.includes(origin) || (target.domainSuffix && (hostname === target.domainSuffix || hostname.endsWith('.' + target.domainSuffix))))
+        const userAuthorized = userAuthorizedOrigins.has(origin);
+        const matched = targets.find((target) => (target.origins.includes(origin) || (target.domainSuffix && (hostname === target.domainSuffix || hostname.endsWith('.' + target.domainSuffix))))
             && (!target.paths?.length || target.paths.some((path) => location.pathname === path || location.pathname.startsWith(path)))
-            && (!target.marker || doc.querySelector(target.marker))) || {
-            id: `website:${origin}`,
+            && (!target.marker || doc.querySelector(target.marker)));
+        if (matched) return { ...matched, userAuthorized };
+        return {
+            id: userAuthorized ? `authorized:${origin}` : `website:${origin}`,
             origins: [origin],
             adapter: 'semantic-mcq',
             pageTypes: ['practice', 'quiz', 'code'],
+            userAuthorized,
             capabilities: { detect: true, read: true, fill: true, select: true, click: true, navigate: true, validate: true, submit: true },
         };
     }
@@ -966,6 +1003,7 @@
 
     window.BrowserAssistantAutomationPolicy = Object.freeze({
         resolveTarget, determineMode, canExecute,
+        setAuthorizedOrigins, getAuthorizedOrigins, isUserAuthorizedOrigin,
         getAdapter(id) { return adapters.get(id) || null; },
         registerAdapter,
         get targets() { return targets.map((target) => ({ ...target })); },
