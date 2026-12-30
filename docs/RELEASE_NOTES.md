@@ -1,3 +1,10 @@
+# Browser Assistant 3.1.13
+
+- Fixed `HTTP 422: An independent solve could not confirm a valid displayed option.` on MCQs whose displayed radio/checkbox options contain shuffled embedded prefixes such as `Option C:` on row `A` and `Option A:` on row `B` (`server/vision_images.py`, `server/main.py`):
+  - Updated `bind_displayed_choice` to bind embedded-label options accurately whether the model returns the outer row letter + full text, outer row letter + stripped body, verbatim embedded option text, or unique stripped body — while still rejecting conflicting letter/body pairs, duplicate-body swaps, and ambiguous bare letters.
+  - Added `embedded_choice_label_guidance()` to text, vision, and independent verifier prompts when shuffled embedded `Option X:` labels are detected.
+- Added regression tests in `server/test_vision_recovery.py`.
+
 # Browser Assistant 3.1.12
 
 - Fixed recurring `Vision Error: HTTP 422` (`qwen/qwen3.8-27b: The initial visual solve did not provide every answer.`) on `/solve-vision` (`server/vision_images.py`, `server/main.py`):

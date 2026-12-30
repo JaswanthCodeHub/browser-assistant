@@ -1142,6 +1142,37 @@ def scalar_option_value(value):
         return None
 
 
+_EMBEDDED_OPTION_LABEL_RE = re.compile(r'^Option\s+([A-Z])\s*[:.)]\s*(\S[\s\S]*)$', re.I)
+
+
+def _embedded_choice_label(text):
+    match = _EMBEDDED_OPTION_LABEL_RE.match(str(text or '').strip())
+    return (match.group(1).upper(), match.group(2).strip()) if match else None
+
+
+def _has_shuffled_embedded_choice_labels(choices):
+    if not choices:
+        return False
+    for row_letter, body in choices.items():
+        embedded = _embedded_choice_label(body)
+        if embedded and embedded[0] != row_letter.upper():
+            return True
+    return False
+
+
+def embedded_choice_label_guidance(choices):
+    """Warn models when displayed option texts contain conflicting 'Option X:' prefixes."""
+    if not _has_shuffled_embedded_choice_labels(choices):
+        return ''
+    return (
+        '\nSHUFFLED EMBEDDED OPTION LABELS: One or more displayed option texts already start with a label like '
+        '"Option C:" that does NOT match its outer row letter (A, B, C, D). '
+        'Match by full option meaning and OUTER row letter (A, B, C, D). '
+        'Return the OUTER row letter followed by the ENTIRE option text verbatim '
+        '(for example: "Option B: Option A: exact text"). Never return a bare letter alone.'
+    )
+
+
 def bind_displayed_choice(value, choices, *, matrix_math, scalar_math=False):
     if type(value) not in (str, int, float):
         return None
@@ -1218,33 +1249,63 @@ def bind_displayed_choice(value, choices, *, matrix_math, scalar_math=False):
                         and (first[1] == second[1] or (not first[1] and second[1] == shared_unit)))
         return False
 
+    def _matches_value(actual, expected):
+        if equivalent(actual, expected):
+            return True
+        for norm in (soft_key, compact_key, math_key, loose_math_key):
+            target = norm(actual)
+            if target and norm(expected) == target:
+                return True
+        return False
+
+    def _matches_choice_key(letter, actual):
+        if equivalent(actual, choices[letter]):
+            return True
+        for norm in (soft_key, compact_key, math_key, loose_math_key):
+            target = norm(actual)
+            if target and norm(choices[letter]) == target and all(
+                other == letter or norm(opt) != target for other, opt in choices.items()
+            ):
+                return True
+        return False
+
+    embedded_map = {k: _embedded_choice_label(v) for k, v in choices.items()}
+    has_embedded_labels = any(embedded_map.values())
+    has_shuffled_labels = _has_shuffled_embedded_choice_labels(choices)
+
     labeled = re.fullmatch(r'(?:Option\s+)?([A-Z])\s*[:.)]\s*(\S.*)', answer, re.I | re.S)
     if labeled:
         letter, body = labeled[1].upper(), labeled[2].strip()
-        if letter not in choices:
-            return None
-        if equivalent(body, choices[letter]):
+        if letter in choices and _matches_choice_key(letter, body):
             return letter
-        target_soft = soft_key(body)
-        if target_soft and soft_key(choices[letter]) == target_soft and all(
-            other == letter or soft_key(opt) != target_soft for other, opt in choices.items()
-        ):
-            return letter
-        target_compact = compact_key(body)
-        if target_compact and compact_key(choices[letter]) == target_compact and all(
-            other == letter or compact_key(opt) != target_compact for other, opt in choices.items()
-        ):
-            return letter
-        target_math = math_key(body)
-        if target_math and math_key(choices[letter]) == target_math and all(
-            other == letter or math_key(opt) != target_math for other, opt in choices.items()
-        ):
-            return letter
-        target_loose_math = loose_math_key(body)
-        if target_loose_math and loose_math_key(choices[letter]) == target_loose_math and all(
-            other == letter or loose_math_key(opt) != target_loose_math for other, opt in choices.items()
-        ):
-            return letter
+        if has_embedded_labels:
+            # Handle options whose displayed text itself starts with "Option X: ...".
+            # Accept either:
+            # 1) outer row letter + embedded body with the duplicate prefix omitted, or
+            # 2) the verbatim displayed option text copied directly (e.g. shuffled "Option A: ..."),
+            # while rejecting ambiguous or conflicting letter/body pairings.
+            stripped_row_matches = (
+                letter in choices
+                and embedded_map[letter] is not None
+                and _matches_value(body, embedded_map[letter][1])
+            )
+            exact_embedded_matches = [
+                k for k, opt in choices.items()
+                if embedded_map[k] is not None and _matches_value(answer, opt)
+            ]
+            if exact_embedded_matches:
+                unique_embedded = set(exact_embedded_matches)
+                if len(unique_embedded) == 1:
+                    matched_key = unique_embedded.pop()
+                    if not stripped_row_matches or matched_key == letter:
+                        return matched_key
+                return None
+            if stripped_row_matches and all(
+                other == letter
+                or not _matches_value(body, embedded_map[other][1] if embedded_map[other] is not None else opt)
+                for other, opt in choices.items()
+            ):
+                return letter
         return None
     matches = [letter for letter, body in choices.items() if equivalent(answer, body)]
     if not matches:
@@ -1263,9 +1324,20 @@ def bind_displayed_choice(value, choices, *, matrix_math, scalar_math=False):
         target_loose_math = loose_math_key(answer)
         if target_loose_math:
             matches = [letter for letter, body in choices.items() if loose_math_key(body) == target_loose_math]
+    if not matches and has_embedded_labels:
+        matches = [
+            k for k, opt in choices.items()
+            if _matches_value(answer, embedded_map[k][1] if embedded_map[k] is not None else opt)
+        ]
     letter_only = re.fullmatch(r'(?:Option\s+)?([A-Z])\s*[:.)]?', answer, re.I)
     if letter_only and letter_only[1].upper() in choices:
-        matches.append(letter_only[1].upper())
+        cand = letter_only[1].upper()
+        ambiguous_shuffled = has_shuffled_labels and (
+            (embedded_map[cand] is not None and embedded_map[cand][0] != cand)
+            or any(k != cand and emb is not None and emb[0] == cand for k, emb in embedded_map.items())
+        )
+        if not ambiguous_shuffled:
+            matches.append(cand)
     unique = set(matches)
     return unique.pop() if len(unique) == 1 else None
 
@@ -1346,7 +1418,7 @@ async def cross_check_multiple_choice(messages, results, complete, choices):
         'containing {"letter":"A","correct":true} or {"letter":"A","correct":false} for each displayed letter '
         f'exactly once, in this order: {", ".join(choices)}.'
     )
-    instruction += stack_reasoning_guidance(str(messages[1:])) + code_guidance
+    instruction += stack_reasoning_guidance(str(messages[1:])) + code_guidance + embedded_choice_label_guidance(choices)
     check_messages = [{'role': 'system', 'content': instruction}, *messages[1:]]
     previous = None
     for attempt in range(2):
@@ -1442,6 +1514,8 @@ async def cross_check_text_answers(messages, results, complete, *, question_text
         )
         if sentence:
             check_messages[0]['content'] += SENTENCE_REARRANGEMENT_INSTRUCTION
+    elif choices:
+        check_messages[0]['content'] += embedded_choice_label_guidance(choices)
 
     def answer_key(entries):
         if sentence:
@@ -1576,7 +1650,7 @@ async def reconcile_visual_choice(messages, items, choices, model, complete, *, 
         'For ambiguous questions return {"readable":true,"unambiguous":false,"answers":[]}; '
         'for missing/unreadable evidence return {"readable":false,"unambiguous":false,"answers":[]}.'
     )
-    instruction += stack_reasoning_guidance(str(messages[1:])) + pseudocode_reasoning_guidance(str(messages[1:]))
+    instruction += stack_reasoning_guidance(str(messages[1:])) + pseudocode_reasoning_guidance(str(messages[1:])) + embedded_choice_label_guidance(choices)
     evidence = [message for message in messages if message['role'] != 'system']
     confirmed = []
     for phase in ('clarification review', 'fresh independent confirmation'):
@@ -1691,6 +1765,8 @@ async def cross_check_visual_answers(messages, results, model, complete, compari
         'present in that text. Images remain required for visual facts that are absent from the supplied text. Never invent missing context.')
     if comparison:
         instruction += ' ' + RELATIVE_PERCENTAGE_INSTRUCTION
+    if choices:
+        instruction += embedded_choice_label_guidance(choices)
     check_messages = [
         {'role': 'system', 'content': instruction},
         *(message for message in messages if message['role'] != 'system'),

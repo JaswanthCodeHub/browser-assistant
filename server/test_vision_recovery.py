@@ -357,3 +357,73 @@ class VisionRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 await main.solve_vision(req)
         self.assertEqual(caught.exception.detail['reason'], 'disagreement')
         gemini_try.assert_not_awaited()
+
+    def test_bind_displayed_choice_handles_shuffled_embedded_option_labels(self):
+        from vision_images import bind_displayed_choice, embedded_choice_label_guidance
+
+        shuffled = {
+            'A': 'Option C: a single table, because there are no subclass attributes',
+            'B': 'Option A: superclass plus subclass tables, because the subclasses overlap and a person can be both',
+            'C': 'Option B: subclass tables only, because the hierarchy is total and disjoint',
+            'D': 'Option D: No mapping is needed because the hierarchy is only conceptual',
+        }
+        self.assertIn('SHUFFLED EMBEDDED OPTION LABELS', embedded_choice_label_guidance(shuffled))
+        self.assertEqual(embedded_choice_label_guidance({'A': '4', 'B': '5'}), '')
+
+        for raw in (
+            'Option B: Option A: superclass plus subclass tables, because the subclasses overlap and a person can be both',
+            'Option B: superclass plus subclass tables, because the subclasses overlap and a person can be both',
+            'Option A: superclass plus subclass tables, because the subclasses overlap and a person can be both',
+            'superclass plus subclass tables, because the subclasses overlap and a person can be both',
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(bind_displayed_choice(raw, shuffled, matrix_math=False), 'B')
+
+        self.assertEqual(bind_displayed_choice('Option D', shuffled, matrix_math=False), 'D')
+        for rejected in (
+            'Option B: a single table, because there are no subclass attributes',
+            'Option B: Option C: a single table, because there are no subclass attributes',
+            'Option A',
+            'A',
+            'Option B',
+            'B',
+            'Option C',
+            'C',
+        ):
+            with self.subTest(rejected=rejected):
+                self.assertIsNone(bind_displayed_choice(rejected, shuffled, matrix_math=False))
+
+        swapped_same_body = {'A': 'Option B: 10', 'B': 'Option A: 10'}
+        self.assertIsNone(bind_displayed_choice('Option A: 10', swapped_same_body, matrix_math=False))
+
+        unshuffled_embedded = {'A': 'Option A: first', 'B': 'Option B: second'}
+        self.assertEqual(bind_displayed_choice('Option A: first', unshuffled_embedded, matrix_math=False), 'A')
+        self.assertEqual(embedded_choice_label_guidance(unshuffled_embedded), '')
+
+    async def test_cross_check_text_answers_confirms_shuffled_embedded_option_labels(self):
+        from unittest.mock import AsyncMock
+        from vision_images import cross_check_text_answers
+
+        question = (
+            'Which hierarchy mapping option fits the Person specialization in the university model, and why?\n'
+            'Select one answer.\n'
+            'A. Option C: a single table, because there are no subclass attributes\n'
+            'B. Option A: superclass plus subclass tables, because the subclasses overlap and a person can be both\n'
+            'C. Option B: subclass tables only, because the hierarchy is total and disjoint\n'
+            'D. Option D: No mapping is needed because the hierarchy is only conceptual'
+        )
+        expected = 'Option B: Option A: superclass plus subclass tables, because the subclasses overlap and a person can be both'
+        primary = json.dumps([{'type': 'mcq', 'answer': expected}])
+
+        for verifier_answer in (
+            'Option A: superclass plus subclass tables, because the subclasses overlap and a person can be both',
+            'Option B: superclass plus subclass tables, because the subclasses overlap and a person can be both',
+            expected,
+        ):
+            with self.subTest(verifier_answer=verifier_answer):
+                checker = AsyncMock(return_value=json.dumps({'readable': True, 'answers': [{'id': 1, 'answer': verifier_answer}]}))
+                result = await cross_check_text_answers(
+                    [{'role': 'user', 'content': question}], primary, checker, question_text=question, require_agreement=True,
+                )
+                self.assertEqual(json.loads(result)[0]['answer'], expected)
+                self.assertIn('SHUFFLED EMBEDDED OPTION LABELS', checker.await_args.args[0][0]['content'])

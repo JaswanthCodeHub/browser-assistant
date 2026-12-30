@@ -48,7 +48,7 @@ from vision_images import (compress_image_base64, unique_image_blocks, collect_i
                            multiple_choice_question, solve_linked_stack_choices, cross_check_multiple_choice, stack_reasoning_guidance, pseudocode_reasoning_guidance,
                            reading_response_constraints, free_response_question, sentence_rearrangement_requested, writing_constraints, review_written_answer, WRITING_INSTRUCTION,
                            sentence_rearrangement_question, SENTENCE_REARRANGEMENT_INSTRUCTION,
-                           VisionRateLimitError, VisionUnconfirmedError, displayed_single_choices)
+                           VisionRateLimitError, VisionUnconfirmedError, displayed_single_choices, embedded_choice_label_guidance)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("browser-assistant")
@@ -563,7 +563,7 @@ def _verify_main_mcp_oauth_token(token: str):
 
 
 _shared_agentic_orchestrator = None
-app = FastAPI(title="Browser Assistant API", version="3.1.12", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="3.1.13", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,
@@ -3293,6 +3293,7 @@ def _build_prefetched_check_messages(
         'Output only JSON {"readable":true,"answers":[{"id":1,"answer":"Option B: exact text"}]}. '
         'If the information is incomplete or any answer is uncertain, return {"readable":false,"answers":[]}.'
         + stack_reasoning_guidance(trimmed_text) + pseudocode_reasoning_guidance(trimmed_text)
+        + embedded_choice_label_guidance(choices)
     )
     return [{'role': 'system', 'content': instruction}, *messages[1:]]
 
@@ -3416,6 +3417,11 @@ async def _solve_questions_impl(content: PageContent):
             system_prompt += '\n\n' + CODE_REPAIR_INSTRUCTIONS
     else:
         system_prompt += stack_reasoning_guidance(trimmed_text) + pseudocode_reasoning_guidance(trimmed_text)
+        single_choices_hint = displayed_single_choices(trimmed_text)
+        if not multiple_choice and not ordering and single_choices_hint:
+            system_prompt += embedded_choice_label_guidance(single_choices_hint)
+        elif multiple_choice and multiple_choice[1]:
+            system_prompt += embedded_choice_label_guidance(multiple_choice[1])
     prompt_language = language if content.practice_type != 'mcq' or content.language else None
     user_prompt = build_user_prompt(trimmed_text, content.url, prompt_language)
     if not content.backend_project:
@@ -4266,11 +4272,13 @@ async def _solve_vision(content: VisionContent):
                 )
             if comparison:
                 system_prompt += '\n' + RELATIVE_PERCENTAGE_INSTRUCTION
-            if not is_code_scan and not sentence and not writing and not comparison and checkbox_question is None and displayed_single_choices(content.text):
+            vision_single_choices = displayed_single_choices(content.text) if not is_code_scan and not sentence and not writing and not comparison and checkbox_question is None else {}
+            if vision_single_choices:
                 system_prompt += (
                     '\nFORMAT STRICTNESS: Return exactly ONE item in the JSON array for the supplied single-choice question '
                     'with "answer":"Option X: exact option text" matching one displayed option verbatim '
                     '(no markdown bold, no "Answer:" prefix, no extra explanation inside the answer field).'
+                    + embedded_choice_label_guidance(vision_single_choices)
                 )
             vision_prompt = "Identify and solve all visible questions using readable evidence."
             if allow_overview:

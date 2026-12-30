@@ -1,3 +1,10 @@
+# 3.1.13
+
+- Fix `HTTP 422: An independent solve could not confirm a valid displayed option.` on MCQs whose displayed option texts carry shuffled embedded labels (for example, row `B` showing `Option A: ...` while row `A` shows `Option C: ...`) (`server/vision_images.py`, `server/main.py`):
+  - Resolve embedded `Option X:` labels unambiguously in `bind_displayed_choice` (accepting outer row letter + full text, outer row letter + stripped body, exact verbatim embedded option text, or unique stripped body), while still rejecting conflicting letter/body pairings, swapped duplicate bodies, and ambiguous bare letters.
+  - Add `embedded_choice_label_guidance()` to `/solve`, `/solve-vision`, and independent verifier prompts whenever shuffled embedded `Option X:` prefixes are present so models include the outer row letter and verbatim text.
+- Add regression tests in `server/test_vision_recovery.py`.
+
 # 3.1.12
 
 - Fix recurring `Vision Error: HTTP 422` (`The initial visual solve did not provide every answer.`) on `/solve-vision` (`server/vision_images.py`, `server/main.py`):
