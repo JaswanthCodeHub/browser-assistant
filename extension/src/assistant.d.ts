@@ -46,6 +46,10 @@ interface AssistantMessage {
     screenHint?: unknown;
     settingsPatch?: Record<string, unknown>;
     command?: string;
+    note?: { id?: string; title?: string; body?: string; tags?: string[] };
+    noteId?: string;
+    taskId?: string;
+    config?: Record<string, unknown>;
 }
 
 interface AssistantMessageResponse {
@@ -366,6 +370,28 @@ interface Window {
         redactScreenshotDataUrl(dataUrl: string, rects: Array<{x: number; y: number; width: number; height: number}>): Promise<string>;
         getShareCapabilities(): {items: Array<{id: string; label: string; supported: boolean; mode: 'automatic' | 'manual'; detail: string}>; limitationNotice: string};
         formatPrivacyStatusLabel(state: any): string;
+    };
+    BrowserAssistantPrivateWorkspace?: {
+        readonly PRIVATE_NOTES_KEY: string;
+        readonly PRIVATE_WORKSPACE_WINDOW_KEY: string;
+        readonly INTERRUPTED_TASKS_KEY: string;
+        readonly PRIVATE_ONLY_KEYS: readonly string[];
+        readonly SHARED_EXCLUDED_KEYS: readonly string[];
+        readonly CAPTURE_DISCLOSURE: string;
+        sanitizeNote(raw: unknown): any;
+        sanitizeNotesList(raw: unknown): any[];
+        upsertNote(existing: any[], draft: any): { notes: any[]; saved: any };
+        deleteNoteById(existing: any[], id: string): any[];
+        filterNotes(notes: any[], query: string): any[];
+        buildSafeNoteExport(notes: any[]): string;
+        createInterruptedTaskEntry(input: any): any;
+        sanitizeInterruptedTasks(raw: unknown): any[];
+        recordInterruptedTask(existing: any[], entry: any): any[];
+        computeAiDedupeKey(routePath: string, body: unknown, tabId?: number | null): string;
+        resolvePrivateWorkspaceBounds(displays?: any[], preferredPresentationDisplayId?: string): { left: number; top: number; width: number; height: number; displayId: string };
+        defaultWindowState(): any;
+        buildIsolationReport(params: { privateWindowState?: any; notesCount: number; privacyPaused: boolean }): any;
+        containsPrivateDataLeak(payload: unknown, notes?: any[], tokens?: string[]): { leaked: boolean; reason: string };
     };
     ace?: { edit?(node: Element): AssistantAceEditor };
     EditorView?: { findFromDOM?(node: Element): { state?: { doc?: { length: number; toString(): string } }; dispatch?(tr: unknown): void } };

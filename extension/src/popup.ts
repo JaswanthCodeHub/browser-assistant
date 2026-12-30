@@ -483,6 +483,7 @@ if (separatePanelButton) {
     const shareSafeToggleBtn = document.querySelector<HTMLButtonElement>('#share-safe-toggle-btn');
     const shareStreamBtn = document.querySelector<HTMLButtonElement>('#share-safe-stream-btn');
     const restoreBtn = document.querySelector<HTMLButtonElement>('#privacy-restore-btn');
+    const openPrivateWorkspaceBtn = document.querySelector<HTMLButtonElement>('#open-private-workspace-btn');
     const actionStatus = document.getElementById('privacy-action-status');
     const shortcutInput = document.querySelector<HTMLInputElement>('#privacy-shortcut-input');
     const shortcutRecordBtn = document.querySelector<HTMLButtonElement>('#privacy-shortcut-record');
@@ -669,6 +670,19 @@ if (separatePanelButton) {
         void sendPrivacy({ action: 'privacy:restore', authorized: true }).then(res => {
             if (res?.ok) setStatusMsg('Assistant restored. Cancelled requests remain stopped.');
         });
+    });
+
+    openPrivateWorkspaceBtn?.addEventListener('click', async () => {
+        openPrivateWorkspaceBtn.disabled = true;
+        try {
+            const res = await chrome.runtime.sendMessage({ action: 'privateWorkspace:open' });
+            if (!res?.ok) throw new Error(res?.error || 'Could not open Private Workspace window.');
+            setStatusMsg(res.reused ? 'Focused Private Workspace window.' : 'Opened Private Workspace window.');
+        } catch (err) {
+            setStatusMsg(err instanceof Error ? err.message : 'Could not open Private Workspace.', true);
+        } finally {
+            openPrivateWorkspaceBtn.disabled = false;
+        }
     });
 
     shareStreamBtn?.addEventListener('click', async () => {

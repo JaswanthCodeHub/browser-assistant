@@ -1,5 +1,5 @@
 // Background script for Browser Assistant
-importScripts('privacy-core.js', 'editor-bridge.js', 'presentation-workspace.js', 'detached-panel-background.js');
+importScripts('privacy-core.js', 'private-workspace-core.js', 'editor-bridge.js', 'presentation-workspace.js', 'detached-panel-background.js');
 if (typeof initPresentationWorkspaceBackground === 'function') initPresentationWorkspaceBackground();
 // A local build writes its release marker after all the scripts are ready.
 // Read the files from Chrome's own extension folder, independently of FastAPI.
@@ -24,7 +24,129 @@ let privacyLoadedPromise: Promise<void> | null = null;
 let privacyLoadedDone = false;
 let privacyTransitionQueue: Promise<unknown> = Promise.resolve();
 let activeAiRequestSeq = 0;
-const activeAiControllers = new Map<number, { controller: AbortController; path: string; tabId?: number; revision: number }>();
+const activeAiControllers = new Map<number, { controller: AbortController; path: string; tabId?: number; origin?: string; dedupeKey?: string; revision: number }>();
+const activeAiDedupeKeys = new Map<string, number>();
+const recoveringTaskIds = new Set<string>();
+const privateWorkspaceApi = () => (typeof globalThis !== 'undefined' ? (globalThis as any).BrowserAssistantPrivateWorkspace : undefined);
+
+function isTrustedExtensionOrigin(sender: chrome.runtime.MessageSender): boolean {
+    const extBase = typeof chrome.runtime?.getURL === 'function' ? chrome.runtime.getURL('') : '';
+    return sender?.id === chrome.runtime?.id && Boolean(extBase && typeof sender.url === 'string' && sender.url.startsWith(extBase));
+}
+
+async function loadPrivateNotes(): Promise<any[]> {
+    const api = privateWorkspaceApi();
+    if (!chrome.storage?.local?.get) return [];
+    const key = api?.PRIVATE_NOTES_KEY || 'assistantPrivateNotes';
+    const saved = await chrome.storage.local.get(key).catch(() => ({} as Record<string, unknown>));
+    return api?.sanitizeNotesList ? api.sanitizeNotesList(saved?.[key]) : (Array.isArray(saved?.[key]) ? saved[key] : []);
+}
+
+async function savePrivateNotes(notes: any[]): Promise<void> {
+    const api = privateWorkspaceApi();
+    const key = api?.PRIVATE_NOTES_KEY || 'assistantPrivateNotes';
+    if (chrome.storage?.local?.set) await chrome.storage.local.set({ [key]: notes });
+}
+
+async function loadInterruptedTasks(): Promise<any[]> {
+    const api = privateWorkspaceApi();
+    if (!chrome.storage?.local?.get) return [];
+    const key = api?.INTERRUPTED_TASKS_KEY || 'assistantInterruptedTasks';
+    const saved = await chrome.storage.local.get(key).catch(() => ({} as Record<string, unknown>));
+    return api?.sanitizeInterruptedTasks ? api.sanitizeInterruptedTasks(saved?.[key]) : (Array.isArray(saved?.[key]) ? saved[key] : []);
+}
+
+async function saveInterruptedTasks(tasks: any[]): Promise<void> {
+    const api = privateWorkspaceApi();
+    const key = api?.INTERRUPTED_TASKS_KEY || 'assistantInterruptedTasks';
+    if (chrome.storage?.local?.set) await chrome.storage.local.set({ [key]: tasks }).catch(() => {});
+}
+
+async function recordInterruptedMetadata(input: { kind: string; path?: string; label?: string; tabId?: number | null; origin?: string; dedupeKey?: string }): Promise<void> {
+    const api = privateWorkspaceApi();
+    if (!api?.createInterruptedTaskEntry || !api?.recordInterruptedTask) return;
+    const current = await loadInterruptedTasks();
+    const entry = api.createInterruptedTaskEntry(input);
+    const next = api.recordInterruptedTask(current, entry);
+    await saveInterruptedTasks(next);
+}
+
+async function getPrivateWorkspaceWindowState(): Promise<{ windowId: number | null; openedAt: number | null; lastDisplayId: string; captureExclusionVerified: false }> {
+    const api = privateWorkspaceApi();
+    const key = api?.PRIVATE_WORKSPACE_WINDOW_KEY || 'assistantPrivateWorkspaceWindow';
+    const store = chrome.storage?.session || chrome.storage?.local;
+    if (!store?.get) return { windowId: null, openedAt: null, lastDisplayId: '', captureExclusionVerified: false };
+    const saved = await store.get(key).catch(() => ({} as Record<string, unknown>));
+    const val = saved?.[key] as Record<string, unknown> | undefined;
+    const winId = typeof val?.windowId === 'number' ? val.windowId : null;
+    if (winId !== null && chrome.windows?.get) {
+        const live = await chrome.windows.get(winId).catch(() => null);
+        if (!live?.id) {
+            await store.remove?.(key).catch(() => {});
+            return { windowId: null, openedAt: null, lastDisplayId: '', captureExclusionVerified: false };
+        }
+    }
+    return {
+        windowId: winId,
+        openedAt: typeof val?.openedAt === 'number' ? val.openedAt : null,
+        lastDisplayId: typeof val?.lastDisplayId === 'string' ? val.lastDisplayId : '',
+        captureExclusionVerified: false,
+    };
+}
+
+async function openOrFocusPrivateWorkspaceWindow() {
+    const api = privateWorkspaceApi();
+    const key = api?.PRIVATE_WORKSPACE_WINDOW_KEY || 'assistantPrivateWorkspaceWindow';
+    const store = chrome.storage?.session || chrome.storage?.local;
+    const pageUrl = chrome.runtime.getURL('private-workspace.html');
+    const existing = await getPrivateWorkspaceWindowState();
+    if (existing.windowId !== null && chrome.windows?.update) {
+        await chrome.windows.update(existing.windowId, { focused: true, state: 'normal' });
+        return { ok: true, windowId: existing.windowId, reused: true };
+    }
+    let displays: any[] = [];
+    let presDisplayId = '';
+    if (typeof pwQueryRawSystemDisplays === 'function') {
+        const res = await pwQueryRawSystemDisplays().catch(() => ({ displays: [] }));
+        displays = res?.displays || [];
+    }
+    if (typeof pwLoadSettings === 'function') {
+        const pwSet = await pwLoadSettings().catch(() => null);
+        presDisplayId = pwSet?.presentationDisplayId || '';
+    }
+    const bounds = api?.resolvePrivateWorkspaceBounds
+        ? api.resolvePrivateWorkspaceBounds(displays, presDisplayId)
+        : { left: 80, top: 60, width: 560, height: 740, displayId: 'default' };
+    const created = await chrome.windows.create({
+        url: pageUrl,
+        type: 'popup',
+        left: bounds.left,
+        top: bounds.top,
+        width: bounds.width,
+        height: bounds.height,
+        focused: true,
+    });
+    const windowId = created?.id ?? null;
+    if (windowId !== null && store?.set) {
+        await store.set({
+            [key]: { windowId, openedAt: Date.now(), lastDisplayId: bounds.displayId, captureExclusionVerified: false },
+        }).catch(() => {});
+    }
+    return { ok: true, windowId, reused: false, bounds };
+}
+
+chrome.windows?.onRemoved?.addListener?.(windowId => {
+    void (async () => {
+        const api = privateWorkspaceApi();
+        const key = api?.PRIVATE_WORKSPACE_WINDOW_KEY || 'assistantPrivateWorkspaceWindow';
+        const store = chrome.storage?.session || chrome.storage?.local;
+        if (!store?.get) return;
+        const saved = await store.get(key).catch(() => ({} as Record<string, unknown>));
+        if ((saved?.[key] as { windowId?: number } | undefined)?.windowId === windowId) {
+            await store.remove?.(key).catch(() => {});
+        }
+    })().catch(() => {});
+});
 
 function isPrivacyPausedNow(): boolean {
     const api = privacyApi();
@@ -100,7 +222,7 @@ function privacyStatusPayload() {
     };
 }
 
-function createRequestAbortScope(requestTimeoutMs: number, path: string, tabId?: number) {
+function createRequestAbortScope(requestTimeoutMs: number, path: string, tabId?: number, origin?: string, dedupeKey?: string) {
     const timeoutSignal = typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(requestTimeoutMs) : undefined;
     if (typeof AbortController !== 'function') {
         return {
@@ -121,13 +243,6 @@ function createRequestAbortScope(requestTimeoutMs: number, path: string, tabId?:
     if (timeoutSignal && typeof (AbortSignal as any).any === 'function') {
         timeoutSignal.addEventListener?.('abort', () => { timedOut = true; }, { once: true });
         signal = (AbortSignal as any).any([controller.signal, timeoutSignal]);
-    } else if (timeoutSignal) {
-        signal = controller.signal;
-        timer = setTimeout(() => {
-            timedOut = true;
-            try { controller.abort(new DOMException('Request timed out', 'TimeoutError')); }
-            catch { controller.abort(); }
-        }, requestTimeoutMs);
     } else {
         signal = controller.signal;
         timer = setTimeout(() => {
@@ -136,7 +251,8 @@ function createRequestAbortScope(requestTimeoutMs: number, path: string, tabId?:
             catch { controller.abort(); }
         }, requestTimeoutMs);
     }
-    activeAiControllers.set(id, { controller, path, tabId, revision });
+    activeAiControllers.set(id, { controller, path, tabId, origin, dedupeKey, revision });
+    if (dedupeKey) activeAiDedupeKeys.set(dedupeKey, id);
     return {
         id,
         revision,
@@ -146,20 +262,22 @@ function createRequestAbortScope(requestTimeoutMs: number, path: string, tabId?:
         dispose: () => {
             if (timer !== null) clearTimeout(timer);
             activeAiControllers.delete(id);
+            if (dedupeKey && activeAiDedupeKeys.get(dedupeKey) === id) activeAiDedupeKeys.delete(dedupeKey);
         },
     };
 }
 
-function abortActiveAiRequests(reason = 'Privacy Mode activated'): number {
-    let cancelled = 0;
+function abortActiveAiRequests(reason = 'Privacy Mode activated'): Array<{ path: string; tabId?: number; origin?: string; dedupeKey?: string }> {
+    const cancelled: Array<{ path: string; tabId?: number; origin?: string; dedupeKey?: string }> = [];
     for (const [id, entry] of [...activeAiControllers.entries()]) {
         if (!entry.controller.signal.aborted) {
             try { entry.controller.abort(new DOMException(reason, 'AbortError')); }
             catch { entry.controller.abort(); }
-            cancelled++;
+            cancelled.push({ path: entry.path, tabId: entry.tabId, origin: entry.origin, dedupeKey: entry.dedupeKey });
         }
         activeAiControllers.delete(id);
     }
+    activeAiDedupeKeys.clear();
     return cancelled;
 }
 
@@ -309,12 +427,29 @@ async function activatePrivacyMode(options: {
         });
         void updatePrivacyBadge();
 
-        // Step 2: STOPPING_AI (abort every in-flight AI / Agentic network request)
-        const cancelledAi = abortActiveAiRequests(reason);
+        // Step 2: STOPPING_AI (abort every in-flight AI / Agentic network request & record safe metadata ledger)
+        const cancelledEntries = abortActiveAiRequests(reason);
+        const cancelledAi = cancelledEntries.length;
+        for (const entry of cancelledEntries) {
+            await recordInterruptedMetadata({
+                kind: entry.path.startsWith('/agent') ? 'agentic' : 'ai-request',
+                path: entry.path,
+                label: `Interrupted request (${entry.path}) during ${mode === 'share-safe' ? 'Share-Safe' : 'Privacy'} Mode`,
+                tabId: entry.tabId ?? null,
+                origin: entry.origin || '',
+                dedupeKey: entry.dedupeKey,
+            });
+        }
         await advancePrivacyPhase('STOPPING_AI', `Cancelled ${cancelledAi} active AI request(s)`);
 
         // Step 3: CANCELLING_AUTOMATION (stop tab automation, journals, agentic monitors, close sidebar/detached panel)
         const broadcastRes = await broadcastPrivacyState('stop');
+        if (broadcastRes.stoppedAutomation > 0) {
+            await recordInterruptedMetadata({
+                kind: 'automation',
+                label: `${broadcastRes.stoppedAutomation} tab automation task(s) stopped on pause`,
+            });
+        }
         const shouldCloseDetached = options.closeDetached !== false && shareSessionSource !== 'presentation-workspace';
         const closedDetached = shouldCloseDetached ? await closeDetachedPanelForPrivacy() : false;
         await advancePrivacyPhase('CANCELLING_AUTOMATION', `Stopped automation on ${broadcastRes.tabCount} tab(s)`);
@@ -770,13 +905,184 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         if (!isPrivacyPausedNow()) void checkWorkspaceUpdate();
         return false;
     }
+    if (request.action.startsWith('privateWorkspace:')) {
+        // Strict boundary: Private Workspace data/config/notes are accessible ONLY to extension-origin pages.
+        if (!isTrustedExtensionOrigin(sender)) {
+            sendResponse({ ok: false, status: 403, error: 'Blocked: Private Workspace is isolated from webpage content scripts.' });
+            return false;
+        }
+        (async () => {
+            await ensurePrivacyLoaded();
+            const pws = privateWorkspaceApi();
+            if (request.action === 'privateWorkspace:open') {
+                return await openOrFocusPrivateWorkspaceWindow();
+            }
+            if (request.action === 'privateWorkspace:getState') {
+                const [notes, interruptedTasks, winState, configSaved, tabs] = await Promise.all([
+                    loadPrivateNotes(),
+                    loadInterruptedTasks(),
+                    getPrivateWorkspaceWindowState(),
+                    chrome.storage?.local?.get?.([
+                        'assistantBackendUrl',
+                        'assistantBackendToken',
+                        'assistantPreferredCodingLanguage',
+                        'assistantAgenticEnabled',
+                        'assistantAgenticToken',
+                        'assistantPresentationWorkspaceSettings',
+                    ]).catch(() => ({} as Record<string, unknown>)) || {},
+                    chrome.tabs?.query?.({ active: true }).catch(() => []) || [],
+                ]);
+                const activeWebTab = tabs.find(t => t.url && /^https?:\/\//.test(t.url));
+                let activeOrigin = '';
+                try { activeOrigin = activeWebTab?.url ? new URL(activeWebTab.url).origin : ''; } catch {}
+                const cfg = configSaved as Record<string, unknown>;
+                const pwSettings = cfg.assistantPresentationWorkspaceSettings as { theme?: string } | undefined;
+                return {
+                    ok: true,
+                    privacyState: privacyStateCache,
+                    privacySettings: privacySettingsCache,
+                    capabilities: privacyCapabilitiesPayload(),
+                    activeRequestCount: activeAiControllers.size,
+                    notes,
+                    interruptedTasks,
+                    windowState: winState,
+                    theme: pwSettings?.theme || 'light',
+                    activeSharedTab: activeWebTab ? { id: activeWebTab.id, title: String(activeWebTab.title || activeOrigin).slice(0, 80), origin: activeOrigin } : null,
+                    isolation: pws?.buildIsolationReport
+                        ? pws.buildIsolationReport({ privateWindowState: winState, notesCount: notes.length, privacyPaused: isPrivacyPausedNow() })
+                        : { captureExclusionVerified: false, privateWindowOpen: winState.windowId !== null, notesCount: notes.length },
+                    config: {
+                        backendUrl: typeof cfg.assistantBackendUrl === 'string' ? cfg.assistantBackendUrl : '',
+                        backendToken: typeof cfg.assistantBackendToken === 'string' ? cfg.assistantBackendToken : '',
+                        preferredCodingLanguage: typeof cfg.assistantPreferredCodingLanguage === 'string' ? cfg.assistantPreferredCodingLanguage : 'cpp',
+                        agenticEnabled: cfg.assistantAgenticEnabled === true,
+                        agenticToken: typeof cfg.assistantAgenticToken === 'string' ? cfg.assistantAgenticToken : '',
+                    },
+                };
+            }
+            if (request.action === 'privateWorkspace:saveNote') {
+                if (!pws?.upsertNote) return { ok: false, error: 'Private Workspace module unavailable.' };
+                const current = await loadPrivateNotes();
+                const { notes, saved } = pws.upsertNote(current, request.note || {});
+                await savePrivateNotes(notes);
+                return { ok: true, note: saved, notes };
+            }
+            if (request.action === 'privateWorkspace:deleteNote') {
+                if (!pws?.deleteNoteById) return { ok: false, error: 'Private Workspace module unavailable.' };
+                const next = pws.deleteNoteById(await loadPrivateNotes(), String(request.noteId || ''));
+                await savePrivateNotes(next);
+                return { ok: true, notes: next };
+            }
+            if (request.action === 'privateWorkspace:clearNotes') {
+                await savePrivateNotes([]);
+                return { ok: true, notes: [] };
+            }
+            if (request.action === 'privateWorkspace:exportNotes') {
+                const notes = await loadPrivateNotes();
+                return { ok: true, exportJson: pws?.buildSafeNoteExport ? pws.buildSafeNoteExport(notes) : JSON.stringify({ notes }, null, 2) };
+            }
+            if (request.action === 'privateWorkspace:saveConfig') {
+                const patch = (request.config || {}) as Record<string, unknown>;
+                const updates: Record<string, unknown> = {};
+                if ('backendUrl' in patch) {
+                    const rawUrl = typeof patch.backendUrl === 'string' ? patch.backendUrl.trim() : '';
+                    if (rawUrl) {
+                        const parsed = new URL(rawUrl);
+                        const local = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+                        if (parsed.username || parsed.password || !['http:', 'https:'].includes(parsed.protocol)
+                            || (!local && parsed.protocol !== 'https:') || parsed.pathname !== '/' || parsed.search || parsed.hash
+                            || (!local && isPrivateOrBlockedHost(parsed.hostname))) {
+                            return { ok: false, error: 'Use a plain HTTPS server URL, or an HTTP loopback URL for a local server.' };
+                        }
+                    }
+                    updates.assistantBackendUrl = rawUrl;
+                }
+                if ('backendToken' in patch) updates.assistantBackendToken = typeof patch.backendToken === 'string' ? patch.backendToken.trim() : '';
+                if ('preferredCodingLanguage' in patch && typeof patch.preferredCodingLanguage === 'string' && patch.preferredCodingLanguage.trim()) {
+                    updates.assistantPreferredCodingLanguage = patch.preferredCodingLanguage.trim().slice(0, 32);
+                }
+                if ('agenticEnabled' in patch) {
+                    const enabled = patch.agenticEnabled === true;
+                    const existingSaved = await chrome.storage.local.get('assistantAgenticToken').catch(() => ({} as Record<string, unknown>));
+                    const nextToken = 'agenticToken' in patch
+                        ? (typeof patch.agenticToken === 'string' ? patch.agenticToken.trim() : '')
+                        : String(existingSaved?.assistantAgenticToken || '').trim();
+                    if (enabled && !nextToken) return { ok: false, error: 'An Agentic API token is required before enabling Agentic V3.' };
+                    updates.assistantAgenticEnabled = enabled;
+                }
+                if ('agenticToken' in patch) updates.assistantAgenticToken = typeof patch.agenticToken === 'string' ? patch.agenticToken.trim() : '';
+                if (Object.keys(updates).length && chrome.storage?.local?.set) {
+                    await chrome.storage.local.set(updates);
+                }
+                return { ok: true };
+            }
+            if (request.action === 'privateWorkspace:testConnection') {
+                if (isPrivacyPausedNow()) {
+                    return { ok: false, status: 423, error: 'Privacy Mode is active. Restore Assistant before testing backend health.' };
+                }
+                const conn = await backendConnection();
+                const resp = await fetch(`${conn.url}/health`, {
+                    signal: AbortSignal.timeout(8000),
+                    method: 'GET',
+                    headers: conn.token ? { Authorization: `Bearer ${conn.token}` } : {},
+                    redirect: 'error',
+                });
+                const data = await resp.json().catch(() => ({}));
+                if (!resp.ok) return { ok: false, status: resp.status, error: `Backend returned HTTP ${resp.status}.` };
+                return {
+                    ok: true,
+                    version: data?.version,
+                    groqConfigured: Boolean(data?.groq_configured),
+                    geminiConfigured: Boolean(data?.gemini_configured),
+                };
+            }
+            if (request.action === 'privateWorkspace:dismissTask') {
+                const targetId = String(request.taskId || '');
+                const tasks = await loadInterruptedTasks();
+                const next = tasks.map(t => t.id === targetId ? { ...t, status: 'dismissed' } : t);
+                await saveInterruptedTasks(next);
+                return { ok: true, interruptedTasks: next };
+            }
+            if (request.action === 'privateWorkspace:clearInterruptedTasks') {
+                await saveInterruptedTasks([]);
+                return { ok: true, interruptedTasks: [] };
+            }
+            if (request.action === 'privateWorkspace:recoverTask') {
+                if (isPrivacyPausedNow()) {
+                    return { ok: false, status: 423, error: 'Restore Normal Mode before recovering an interrupted task.' };
+                }
+                const targetId = String(request.taskId || '');
+                if (!targetId || recoveringTaskIds.has(targetId)) {
+                    return { ok: false, status: 409, error: 'Recovery already in progress for this task.' };
+                }
+                recoveringTaskIds.add(targetId);
+                try {
+                    const tasks = await loadInterruptedTasks();
+                    const found = tasks.find(t => t.id === targetId);
+                    if (!found) return { ok: false, status: 404, error: 'Interrupted task not found.' };
+                    if (found.status !== 'interrupted') {
+                        return { ok: false, status: 409, error: `Task is already ${found.status}; duplicate recovery blocked.` };
+                    }
+                    if (typeof found.tabId === 'number' && chrome.tabs?.update) {
+                        await chrome.tabs.update(found.tabId, { active: true }).catch(() => {});
+                    }
+                    const next = tasks.map(t => t.id === targetId ? { ...t, status: 'recovered', recoveredAt: Date.now() } : t);
+                    await saveInterruptedTasks(next);
+                    return { ok: true, interruptedTasks: next, message: 'Original tab focused and task marked recovered. Re-run manually when ready (no duplicate request sent).' };
+                } finally {
+                    recoveringTaskIds.delete(targetId);
+                }
+            }
+            return { ok: false, error: `Unknown privateWorkspace action: ${request.action}` };
+        })().then(sendResponse).catch(error => sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+        return true;
+    }
     if (request.action.startsWith('privacy:')) {
         if (sender.id !== chrome.runtime.id) {
             sendResponse({ ok: false, error: 'Blocked untrusted privacy sender.' });
             return false;
         }
-        const extBase = typeof chrome.runtime.getURL === 'function' ? chrome.runtime.getURL('') : '';
-        const isExtensionPage = !sender.tab?.id && Boolean(extBase && sender.url?.startsWith(extBase));
+        const isExtensionPage = isTrustedExtensionOrigin(sender);
         (async () => {
             await ensurePrivacyLoaded();
             if (request.action === 'privacy:getState') return privacyStatusPayload();
@@ -813,8 +1119,8 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                 return await markShareSessionEnded(typeof request.shareSessionSource === 'string' ? request.shareSessionSource : 'media-stream');
             }
             if (request.action === 'privacy:updateSettings') {
-                if (!isExtensionPage && !sender.tab?.id) {
-                    return { ok: false, status: 403, error: 'Unauthorized settings sender.' };
+                if (!isExtensionPage) {
+                    return { ok: false, status: 403, error: 'Open Private Workspace or popup to update Privacy Settings.' };
                 }
                 const api = privacyApi();
                 const merged = { ...privacySettingsCache, ...(request.settings || {}), updatedAt: Date.now() };
@@ -1118,6 +1424,14 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                 console.error("Capture failed:", chrome.runtime.lastError.message);
                 sendResponse({ error: chrome.runtime.lastError.message });
             } else if (isPrivacyPausedNow() || (privacyStateCache?.revision ?? 0) !== captureRevision) {
+                let origin = '';
+                try { origin = new URL(sender.url || sender.tab.url || '').origin; } catch {}
+                void recordInterruptedMetadata({
+                    kind: 'screenshot',
+                    label: 'Screenshot capture cancelled when Share-Safe / Privacy Mode activated',
+                    tabId: sender.tab.id ?? null,
+                    origin,
+                });
                 sendResponse({ error: 'Privacy Mode activated. Screenshot was discarded.' });
             } else {
                 void activeTab().then(current => sendResponse((!isPrivacyPausedNow() && (privacyStateCache?.revision ?? 0) === captureRevision && isTarget(current)) ? {dataUrl}
@@ -1167,14 +1481,44 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         // Chrome documents an API pulse for bounded long-running operations.
         // Keep only an active inference request alive; never run an idle timer.
         const longRequest = ['/solve','/solve-vision','/journal','/ask'].includes(request.path);
+        const pws = privateWorkspaceApi();
+        let originForMeta = '';
+        try { originForMeta = new URL(sender.url || sender.tab?.url || '').origin; } catch {}
+        const dedupeKey = longRequest && pws?.computeAiDedupeKey
+            ? pws.computeAiDedupeKey(request.path, sanitized.sanitizedBody, sender.tab?.id ?? null)
+            : undefined;
+        if (dedupeKey && activeAiDedupeKeys.has(dedupeKey)) {
+            sendResponse({
+                ok: false,
+                status: 409,
+                error: 'An identical AI request is already running. Duplicate request prevented.',
+                data: { detail: { code: 'duplicate_request_prevented', message: 'Duplicate AI request prevented.' } },
+            });
+            return false;
+        }
         const keepAlive = longRequest && typeof chrome.runtime.getPlatformInfo === 'function'
             ? setInterval(()=>chrome.runtime.getPlatformInfo(()=>{ void chrome.runtime.lastError; }),25000) : null;
         const requestTimeoutMs = longRequest ? 360000 : 8000;
-        const abortScope = createRequestAbortScope(requestTimeoutMs, request.path, sender.tab?.id);
+        const abortScope = createRequestAbortScope(requestTimeoutMs, request.path, sender.tab?.id, originForMeta, dedupeKey);
         const doFetch = async () => {
             if (chrome.storage?.local?.get && !privacyLoadedDone) await ensurePrivacyLoaded();
             if ((isPrivacyPausedNow() && !allowWhilePaused) || abortScope.isAborted() || (!allowWhilePaused && abortScope.revision !== (privacyStateCache?.revision ?? 0))) {
                 throw new DOMException('Privacy Mode activated', 'AbortError');
+            }
+            if (longRequest && pws?.containsPrivateDataLeak && chrome.storage?.local?.get) {
+                const [notes, tokenSaved] = await Promise.all([
+                    loadPrivateNotes(),
+                    chrome.storage.local.get(['assistantBackendToken', 'assistantAgenticToken']).catch(() => ({} as Record<string, unknown>)),
+                ]);
+                const tok = tokenSaved as Record<string, unknown>;
+                const leak = pws.containsPrivateDataLeak(
+                    sanitized.sanitizedBody,
+                    notes,
+                    [String(tok.assistantBackendToken || ''), String(tok.assistantAgenticToken || '')],
+                );
+                if (leak.leaked) {
+                    throw new Error(leak.reason);
+                }
             }
             const connection = await backendConnection();
             const send = () => fetch(`${connection.url}${request.path}`, {
@@ -1213,7 +1557,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
             })
             .catch(error => sendResponse({ error: abortScope.isTimedOut() || error?.name === 'TimeoutError' ? 'Backend request timed out.'
                 : abortScope.isAborted() || error?.name === 'AbortError' ? 'Request cancelled because Privacy Mode is active.'
-                : /backend URL|Backend connection|loopback URL/.test(error.message) ? error.message
+                : /Blocked outbound payload|backend URL|Backend connection|loopback URL/.test(error.message) ? error.message
                 : 'Backend is offline. Check the configured server.' }))
             .finally(()=>{abortScope.dispose(); if(keepAlive !== null)clearInterval(keepAlive);});
         return true;
