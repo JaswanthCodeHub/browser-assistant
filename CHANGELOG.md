@@ -1,3 +1,13 @@
+# 3.1.4
+
+- Add backend-persisted, principal-isolated Agentic V3 authorized website verification (`authorized_origins` table in `agent_memory.db`):
+  - Add `authorize_origin`, `revoke_authorized_origin`, `is_origin_authorized`, `list_authorized_origins`, and `count_authorized_origins` in `server/agentic_memory.py`; revoking an origin also clears active `browser_sessions` for that origin.
+  - Add `GET /agent/origins`, `POST /agent/origins`, and `POST /agent/origins/revoke` (requiring `trusted_user_gesture: true` and valid plain `http(s)` origins) plus `authorized_origins_count` / `origin_allowlist_required` on `GET /agent/status` (`server/agentic_orchestrator.py`).
+  - Fail closed by default (`AGENTIC_REQUIRE_BACKEND_ORIGIN_ALLOWLIST=true`) with `403 origin_not_authorized` on `POST /agent/plan`, `POST /agent/tasks`, and `POST /agent/sessions/heartbeat` until the website is explicitly authorized on the backend; documented in `server/.env.example`.
+  - Keep `extension/src/automation-policy.ts` isolated while updating `extension/src/background.ts` to bind tab origin requests strictly to the tab's own origin, filter cross-origin `GET /agent/origins` responses from tabs, and allow the trusted toolbar popup to list, verify, and revoke authorized origins.
+  - Update `extension/src/agentic-monitor.ts` to verify with the backend before granting local origin state, show `Authorized (Verified ✓)` vs `Local only (unverified)` with a `Verify` button, react to popup revocations via `chrome.storage.onChanged`, and add an **Authorized websites** section to `extension/popup.html`, `extension/src/popup.ts`, and `extension/styles.css`.
+  - Add regression tests in `extension/phase2-agentic.test.cts`, `extension/phase2-security.test.cts`, and `server/test_phase2_agentic.py`, and update existing Agentic backend tests to authorize their fixture origins explicitly.
+
 # 3.1.3
 
 - Add authenticated remote Ollama support (`OLLAMA_HOST` + `OLLAMA_API_KEY`) for connecting the Kaggle GPU + ngrok notebook (`qwen3-coder:30b` / `qwen2.5-coder:14b`):

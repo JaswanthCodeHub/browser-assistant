@@ -403,7 +403,7 @@ test('agentic-monitor end-to-end plan, approve, execute, verify, and detail-erro
     assert.equal(taskState, 'COMPLETED');
     assert.equal(document.getElementById('field').value, 'ok-val');
     assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().state, 'COMPLETED');
-    assert.deepEqual(calls.map(c => c.path), ['/agent/plan', '/agent/tasks/task-e2e-1/approve', '/agent/tasks/task-e2e-1/step']);
+    assert.deepEqual(calls.map(c => c.path), ['/agent/origins', '/agent/plan', '/agent/tasks/task-e2e-1/approve', '/agent/tasks/task-e2e-1/step']);
 });
 
 test('agentic-monitor forwards sanitized page_url, context_digest, and single-use grant_id', async () => {
@@ -779,6 +779,14 @@ test('Phase 5 monitor displays memory/cache stats and fires best-effort session 
                     });
                     return;
                 }
+                if (msg.path === '/agent/origins' && msg.method === 'POST') {
+                    cb({ok: true, data: {origin: msg.body?.origin, status: 'authorized', verified: true}});
+                    return;
+                }
+                if (msg.path === '/agent/origins/revoke' && msg.method === 'POST') {
+                    cb({ok: true, data: {origin: msg.body?.origin, revoked: true, verified: false}});
+                    return;
+                }
                 cb({ok: true, data: {}});
             },
         },
@@ -792,13 +800,92 @@ test('Phase 5 monitor displays memory/cache stats and fires best-effort session 
     loadExtensionModules(ctx, ['agentic-policy.js', 'agentic-extractor.js', 'agentic-executor.js', 'agentic-monitor.js']);
     await new Promise(resolve => setTimeout(resolve, 15));
 
-    // Clicking Authorize origin registers the browser session cleanly via /agent/sessions/heartbeat
+    // Clicking Authorize origin verifies on backend before registering the browser session heartbeat
     await capturedShadow.querySelector('#agentic-origin-btn').onclick({isTrusted: true});
+    assert.ok(calls.some(c => c.path === '/agent/origins' && c.method === 'POST' && c.body?.trusted_user_gesture === true));
+    assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().backendVerified, true);
     assert.ok(calls.some(c => c.path === '/agent/sessions/heartbeat' && c.method === 'POST'));
     capturedShadow.querySelector('#agentic-goal-input').value = 'Summarize guide';
     await capturedShadow.querySelector('#agentic-plan-btn').onclick({isTrusted: true});
     assert.match(capturedShadow.querySelector('#agentic-report-summary').textContent, /Mem 2 · Cached/);
 
     await capturedShadow.querySelector('#agentic-origin-btn').onclick({isTrusted: true});
+    assert.ok(calls.some(c => c.path === '/agent/origins/revoke' && c.method === 'POST' && c.body?.trusted_user_gesture === true));
     assert.ok(calls.some(c => /^\/agent\/sessions\//.test(c.path) && c.method === 'DELETE'));
+    assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().originAllowed, false);
+    assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().backendVerified, false);
+});
+
+test('agentic-monitor refuses local authorization when backend verification fails and surfaces Verify button for local-only origins', async () => {
+    const {document, window} = parseHTML('<html><body><p>Drive fixture</p></body></html>');
+    window.location = {origin: 'https://drive.example.com', href: 'https://drive.example.com/home', pathname: '/home', hostname: 'drive.example.com'};
+    let capturedShadow = null;
+    const origCreate = document.createElement.bind(document);
+    document.createElement = tag => {
+        const el = origCreate(tag);
+        if (tag.toLowerCase() === 'div') {
+            el.attachShadow = () => {
+                const container = origCreate('div');
+                capturedShadow = container;
+                return container;
+            };
+        }
+        return el;
+    };
+    let allowedList = [];
+    let allowBackend = false;
+    const chrome = {
+        storage: {
+            local: {
+                get: async () => ({assistantAgenticOrigins: allowedList}),
+                set: async vals => {
+                    if (Array.isArray(vals?.assistantAgenticOrigins)) allowedList = vals.assistantAgenticOrigins;
+                },
+            },
+        },
+        runtime: {
+            sendMessage: (msg, cb) => {
+                if (msg.path === '/agent/origins' && msg.method === 'POST') {
+                    if (!allowBackend) {
+                        cb({ok: false, status: 401, data: {detail: 'API authorization is required.'}});
+                        return;
+                    }
+                    cb({ok: true, data: {origin: msg.body?.origin, status: 'authorized', verified: true}});
+                    return;
+                }
+                if (msg.path === '/agent/origins' && msg.method === 'GET') {
+                    cb({ok: true, data: {items: [], count: 0}});
+                    return;
+                }
+                cb({ok: true, data: {}});
+            },
+        },
+    };
+    const ctx = vm.createContext({
+        chrome, URL, window, document, console,
+        Event: window.Event, MouseEvent: window.MouseEvent, AbortController,
+        HTMLInputElement: window.HTMLInputElement, HTMLTextAreaElement: window.HTMLTextAreaElement,
+        HTMLSelectElement: window.HTMLSelectElement, HTMLElement: window.HTMLElement,
+    });
+    loadExtensionModules(ctx, ['agentic-policy.js', 'agentic-extractor.js', 'agentic-executor.js', 'agentic-monitor.js']);
+    await new Promise(resolve => setTimeout(resolve, 15));
+
+    await capturedShadow.querySelector('#agentic-origin-btn').onclick({isTrusted: true});
+    assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().originAllowed, false);
+    assert.equal(allowedList.length, 0);
+    assert.match(capturedShadow.textContent, /API authorization is required/i);
+
+    // Simulate upgraded local-only origin not yet verified on backend -> Verify button appears
+    allowedList = ['https://drive.example.com'];
+    window.BrowserAssistantAgenticMonitor.unmount();
+    await window.BrowserAssistantAgenticMonitor.mount();
+    assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().originAllowed, true);
+    assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().backendVerified, false);
+    const verifyBtn = capturedShadow.querySelector('#agentic-verify-btn');
+    assert.ok(verifyBtn);
+
+    allowBackend = true;
+    await verifyBtn.onclick({isTrusted: true});
+    assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().backendVerified, true);
+    assert.equal(capturedShadow.querySelector('#agentic-verify-btn'), null);
 });

@@ -272,6 +272,12 @@ class RecoverTaskRequest(_PrivilegedGuardModel):
     use_ai_verifier: bool = False
 
 
+class OriginAuthorizationRequest(_PrivilegedGuardModel):
+    model_config = ConfigDict(extra="forbid")
+    origin: str = Field(min_length=4, max_length=2048)
+    trusted_user_gesture: bool
+
+
 class ApproveTaskRequest(_PrivilegedGuardModel):
     model_config = ConfigDict(extra="forbid")
     origin: str = Field(min_length=4, max_length=256)
@@ -1962,10 +1968,31 @@ def create_agentic_router(
         dependencies=[Depends(require_agentic_access)],
     )
 
+    def _origin_allowlist_required() -> bool:
+        return env_flag("AGENTIC_REQUIRE_BACKEND_ORIGIN_ALLOWLIST", True)
+
+    def _require_backend_authorized_origin(orch: AgenticOrchestrator, raw_url: str) -> None:
+        if not _origin_allowlist_required():
+            return
+        try:
+            clean_origin = extract_origin(sanitize_origin_url(raw_url))
+        except ValueError as exc:
+            raise HTTPException(422, detail={"code": "invalid_origin", "message": str(exc)}) from exc
+        if not orch.store.is_origin_authorized(clean_origin, principal_hash="extension_ui"):
+            raise HTTPException(
+                403,
+                detail={
+                    "code": "origin_not_authorized",
+                    "message": "Authorize this website in Agentic V3 before running backend actions.",
+                    "origin": clean_origin,
+                },
+            )
+
     @router.get("/status")
     def agent_status(orch: AgenticOrchestrator = Depends(get_orchestrator)):
         try:
             tasks = orch.store.list_tasks(limit=20)
+            authorized_count = orch.store.count_authorized_origins(principal_hash="extension_ui")
         except AgentMemoryUnavailableError as exc:
             _raise_storage_unavailable(exc)
         return {
@@ -1974,11 +2001,71 @@ def create_agentic_router(
             "recent_tasks": len(tasks),
             "db_isolated": True,
             "dynamic_planner": True,
+            "authorized_origins_count": authorized_count,
+            "origin_allowlist_required": _origin_allowlist_required(),
         }
+
+    @router.get("/origins")
+    def agent_list_authorized_origins(
+        limit: int = Query(default=100, ge=1, le=200),
+        orch: AgenticOrchestrator = Depends(get_orchestrator),
+    ):
+        try:
+            items = orch.store.list_authorized_origins(principal_hash="extension_ui", limit=limit)
+        except AgentMemoryUnavailableError as exc:
+            _raise_storage_unavailable(exc)
+        return {
+            "items": items,
+            "count": len(items),
+            "db_isolated": True,
+            "principal_isolated": True,
+            "enforcement_required": _origin_allowlist_required(),
+        }
+
+    @router.post("/origins")
+    def agent_authorize_origin(
+        req: OriginAuthorizationRequest,
+        orch: AgenticOrchestrator = Depends(get_orchestrator),
+    ):
+        if req.trusted_user_gesture is not True:
+            raise HTTPException(
+                403,
+                detail={"code": "untrusted_origin_authorization", "message": "Explicit user gesture is required to authorize a website."},
+            )
+        try:
+            return orch.store.authorize_origin(
+                req.origin,
+                principal_hash="extension_ui",
+                source="extension_ui",
+            )
+        except ValueError as exc:
+            raise HTTPException(422, detail={"code": "invalid_origin", "message": str(exc)}) from exc
+        except AgentMemoryUnavailableError as exc:
+            _raise_storage_unavailable(exc)
+
+    @router.post("/origins/revoke")
+    def agent_revoke_origin(
+        req: OriginAuthorizationRequest,
+        orch: AgenticOrchestrator = Depends(get_orchestrator),
+    ):
+        if req.trusted_user_gesture is not True:
+            raise HTTPException(
+                403,
+                detail={"code": "untrusted_origin_revocation", "message": "Explicit user gesture is required to revoke a website."},
+            )
+        try:
+            clean_origin = extract_origin(sanitize_origin_url(req.origin))
+            revoked = orch.store.revoke_authorized_origin(clean_origin, principal_hash="extension_ui")
+            return {"revoked": bool(revoked), "origin": clean_origin, "verified": False}
+        except ValueError as exc:
+            raise HTTPException(422, detail={"code": "invalid_origin", "message": str(exc)}) from exc
+        except AgentMemoryUnavailableError as exc:
+            _raise_storage_unavailable(exc)
 
     @router.post("/plan")
     async def agent_plan(req: PlanRequest, orch: AgenticOrchestrator = Depends(get_orchestrator)):
         try:
+            _require_backend_authorized_origin(orch, req.url)
             groq_ok = bool(groq_configured_provider()) if groq_configured_provider else False
             return await orch.create_and_plan_async(
                 CreateTaskRequest(
@@ -2011,6 +2098,7 @@ def create_agentic_router(
     @router.post("/tasks")
     async def agent_create_task(req: CreateTaskRequest, orch: AgenticOrchestrator = Depends(get_orchestrator)):
         try:
+            _require_backend_authorized_origin(orch, req.url)
             groq_ok = bool(groq_configured_provider()) if groq_configured_provider else False
             return await orch.create_and_plan_async(
                 req,
@@ -2149,6 +2237,7 @@ def create_agentic_router(
         orch: AgenticOrchestrator = Depends(get_orchestrator),
     ):
         try:
+            _require_backend_authorized_origin(orch, req.page_url)
             return orch.store.upsert_browser_session(
                 browser_session_id=req.browser_session_id,
                 page_url=req.page_url,

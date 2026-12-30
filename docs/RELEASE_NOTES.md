@@ -1,3 +1,13 @@
+# Browser Assistant 3.1.4
+
+- Added backend-verified Agentic V3 website authorization stored in the isolated `authorized_origins` table in `agent_memory.db` (keeping `automation-policy.ts` and `scan_history.db` isolated):
+  - Added `GET /agent/origins`, `POST /agent/origins`, and `POST /agent/origins/revoke` in `server/agentic_orchestrator.py` (requiring `trusted_user_gesture: true` and normalized plain `http(s)` origins), plus `authorized_origins_count` and `origin_allowlist_required` on `GET /agent/status`.
+  - Enforced the backend allowlist by default (`AGENTIC_REQUIRE_BACKEND_ORIGIN_ALLOWLIST=true`, documented in `server/.env.example`), returning `403 origin_not_authorized` on `POST /agent/plan`, `POST /agent/tasks`, and `POST /agent/sessions/heartbeat` for unverified origins. Revoking an origin removes its active browser session heartbeats.
+  - Updated `extension/src/background.ts` so tabs can only authorize/revoke their own origin and cannot list other authorized websites, while the trusted toolbar popup can inspect, verify, and revoke entries without accessing task execution routes.
+  - Updated `extension/src/agentic-monitor.ts` to confirm backend verification before marking a site authorized, surface `Verify` for local-only entries, and sync revocations from the popup immediately.
+  - Added an **Authorized websites** section inside the Agentic V3 card in `extension/popup.html`, `extension/src/popup.ts`, and `extension/styles.css`.
+  - Added regression tests across `extension/phase2-agentic.test.cts`, `extension/phase2-security.test.cts`, and `server/test_phase2_agentic.py`, and updated existing Agentic backend tests to explicitly authorize fixture origins.
+
 # Browser Assistant 3.1.3
 
 - Added authenticated remote Ollama support (`OLLAMA_HOST` + `OLLAMA_API_KEY`) to connect the Kaggle GPU + ngrok model notebook (`qwen3-coder:30b` / `qwen2.5-coder:14b`) as an optional fallback:

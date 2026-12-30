@@ -601,7 +601,15 @@ class Phase4StandardMcpProtocolTests(unittest.TestCase):
             self.assertTrue(no_browser.json()["result"]["isError"])
             self.assertEqual(no_browser.json()["result"]["structuredContent"]["code"], "browser_session_unavailable")
 
-            # Authorized Chrome extension registers its local session via /agent/sessions/heartbeat
+            # Authorized Chrome extension verifies origin on backend before registering its session
+            self.assertEqual(
+                client.post(
+                    "/agent/origins",
+                    headers={"Authorization": "Bearer agt-phase4-secret"},
+                    json={"origin": "http://127.0.0.1:8000", "trusted_user_gesture": True},
+                ).status_code,
+                200,
+            )
             hb = client.post(
                 "/agent/sessions/heartbeat",
                 headers={"Authorization": "Bearer agt-phase4-secret"},

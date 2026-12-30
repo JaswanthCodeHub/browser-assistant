@@ -679,6 +679,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         if (request.action === 'agent:api') {
             const allowedAgentRoutes: Record<string, string[]> = {
                 '/agent/status': ['GET'], '/agent/plan': ['POST'], '/agent/tasks': ['GET', 'POST'],
+                '/agent/origins': ['GET', 'POST'], '/agent/origins/revoke': ['POST'],
                 '/agent/sessions/heartbeat': ['POST'], '/agent/memory/experiences': ['GET'],
                 '/agent/memory/omnimind/health': ['GET'], '/agent/memory/omnimind/tasks': ['GET'],
             };
@@ -695,14 +696,45 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
             }
             (async () => {
                 if (!(await isAgenticEnabled())) return {ok: false, status: 403, error: 'Agentic mode is disabled.'};
+                const extBase = typeof chrome.runtime.getURL === 'function' ? chrome.runtime.getURL('') : '';
+                const isTrustedPopup = !sender.tab?.id && Boolean(extBase && sender.url && sender.url.startsWith(extBase));
                 const pageUrl = sender.url || sender.tab?.url || '';
                 let pageOrigin = '';
                 try { pageOrigin = new URL(pageUrl).origin; } catch { /* Reject below. */ }
                 const saved = chrome.storage?.local ? await chrome.storage.local.get('assistantAgenticOrigins') : {};
                 const allowedOrigins = Array.isArray(saved?.assistantAgenticOrigins) ? saved.assistantAgenticOrigins : [];
                 const readOnlyStatus = path === '/agent/status' && method === 'GET';
-                if (!sender.tab?.id || !pageOrigin || (!readOnlyStatus && !allowedOrigins.includes(pageOrigin))) {
-                    return {ok: false, status: 403, error: 'Agentic access requires this page to be authorized.'};
+                const isOriginRoute = (path === '/agent/origins' && (method === 'GET' || method === 'POST'))
+                    || (path === '/agent/origins/revoke' && method === 'POST');
+                const requestedOriginRaw = (request.body && typeof request.body === 'object' && typeof (request.body as {origin?: unknown}).origin === 'string')
+                    ? (request.body as {origin: string}).origin.trim() : '';
+                let requestedOrigin = '';
+                if (requestedOriginRaw) {
+                    try {
+                        const parsed = new URL(requestedOriginRaw);
+                        if (['http:', 'https:'].includes(parsed.protocol) && !parsed.username && !parsed.password) {
+                            requestedOrigin = parsed.origin;
+                        }
+                    } catch { /* Leave empty; reject below. */ }
+                }
+                if (isTrustedPopup) {
+                    if (!readOnlyStatus && !isOriginRoute) {
+                        return {ok: false, status: 403, error: 'Popup access is limited to Agentic status and authorized origins.'};
+                    }
+                    if (method === 'POST' && !requestedOrigin) {
+                        return {ok: false, status: 422, error: 'A valid http(s) origin is required.'};
+                    }
+                } else {
+                    if (!sender.tab?.id || !pageOrigin) {
+                        return {ok: false, status: 403, error: 'Agentic access requires this page to be authorized.'};
+                    }
+                    if (isOriginRoute) {
+                        if (method === 'POST' && (!requestedOrigin || requestedOrigin !== pageOrigin)) {
+                            return {ok: false, status: 403, error: 'A tab can only authorize or revoke its own origin.'};
+                        }
+                    } else if (!readOnlyStatus && !allowedOrigins.includes(pageOrigin)) {
+                        return {ok: false, status: 403, error: 'Agentic access requires this page to be authorized.'};
+                    }
                 }
                 const {url, token} = await agenticConnection();
                 if (!token) return {ok: false, status: 401, error: 'Agentic API token is required in popup settings.'};
@@ -718,6 +750,11 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                 let data;
                 try { data = text ? JSON.parse(text) : {}; }
                 catch { data = {detail: text || 'Unexpected Agentic server response'}; }
+                // Prevent a content-script tab from enumerating other websites authorized on the backend.
+                if (response.ok && path === '/agent/origins' && method === 'GET' && !isTrustedPopup && data && Array.isArray(data.items)) {
+                    const scopedItems = data.items.filter((item: {origin?: unknown}) => item?.origin === pageOrigin);
+                    data = {...data, items: scopedItems, count: scopedItems.length};
+                }
                 return {ok: response.ok, status: response.status, data};
             })().then(sendResponse).catch(error => sendResponse({
                 error: error.name === 'TimeoutError' ? 'Agentic request timed out.'

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const {parseHTML} = require('linkedom');
 
-function backgroundHarness(storageValues = {}) {
+function backgroundHarness(storageValues = {}, fetchImpl = null) {
     let listener;
     const fetches = [];
     const chrome = {
@@ -31,6 +31,7 @@ function backgroundHarness(storageValues = {}) {
         btoa: value => Buffer.from(value, 'binary').toString('base64'),
         fetch: async (url, options) => {
             fetches.push({url, options});
+            if (fetchImpl) return fetchImpl(url, options);
             return {
                 ok: true,
                 status: 200,
@@ -136,6 +137,78 @@ test('Agentic background messages stay disabled by default and verify sender ide
     assert.equal(hosted.fetches[0].options.headers.Authorization, 'Bearer srv-token-separate');
     assert.equal(hosted.fetches[1].url, 'https://assistant.onrender.com/agent/status');
     assert.equal(hosted.fetches[1].options.headers.Authorization, 'Bearer agt-token-separate');
+});
+
+test('Agentic origin routes bind tabs to own origin, filter cross-origin listing, and allow popup management', async () => {
+    const backendOrigins = [
+        {origin: 'https://drive.example.com', status: 'authorized', verified: true},
+        {origin: 'https://secret.example.com', status: 'authorized', verified: true},
+    ];
+    const h = backgroundHarness(
+        {
+            assistantAgenticEnabled: true,
+            assistantAgenticToken: 'agt-origin-token',
+            assistantAgenticOrigins: [],
+        },
+        async (url, opts) => {
+            if (url.endsWith('/agent/origins') && (!opts.method || opts.method === 'GET')) {
+                return {ok: true, status: 200, text: async () => JSON.stringify({items: backendOrigins, count: backendOrigins.length})};
+            }
+            if (url.endsWith('/agent/origins') && opts.method === 'POST') {
+                const body = JSON.parse(opts.body);
+                return {ok: true, status: 200, text: async () => JSON.stringify({origin: body.origin, status: 'authorized', verified: true})};
+            }
+            if (url.endsWith('/agent/origins/revoke') && opts.method === 'POST') {
+                const body = JSON.parse(opts.body);
+                return {ok: true, status: 200, text: async () => JSON.stringify({origin: body.origin, revoked: true, verified: false})};
+            }
+            return {ok: true, status: 200, text: async () => JSON.stringify({})};
+        },
+    );
+
+    // Tab A cannot authorize or revoke Tab B's origin
+    const crossAuth = await h.send(
+        {action: 'agent:api', path: '/agent/origins', method: 'POST', body: {origin: 'https://other.example.com', trusted_user_gesture: true}},
+        {id: 'ours', tab: {id: 1, url: 'https://drive.example.com/home'}, url: 'https://drive.example.com/home'},
+    );
+    assert.equal(crossAuth.ok, false);
+    assert.equal(crossAuth.status, 403);
+
+    // Tab A GET /agent/origins only sees its own origin, never secret.example.com
+    const tabList = await h.send(
+        {action: 'agent:api', path: '/agent/origins', method: 'GET'},
+        {id: 'ours', tab: {id: 1, url: 'https://drive.example.com/home'}, url: 'https://drive.example.com/home'},
+    );
+    assert.equal(tabList.ok, true);
+    assert.deepEqual(Array.from(tabList.data.items.map(i => i.origin)), ['https://drive.example.com']);
+
+    // Tab A can authorize its own origin even before it is in assistantAgenticOrigins
+    const sameAuth = await h.send(
+        {action: 'agent:api', path: '/agent/origins', method: 'POST', body: {origin: 'https://drive.example.com', trusted_user_gesture: true}},
+        {id: 'ours', tab: {id: 1, url: 'https://drive.example.com/home'}, url: 'https://drive.example.com/home'},
+    );
+    assert.equal(sameAuth.ok, true);
+    assert.equal(sameAuth.data.verified, true);
+
+    // Trusted popup sees full backend list and can revoke any origin, but cannot call /agent/plan
+    const popupSender = {id: 'ours', url: 'chrome-extension://ours/popup.html'};
+    const popupList = await h.send({action: 'agent:api', path: '/agent/origins', method: 'GET'}, popupSender);
+    assert.equal(popupList.ok, true);
+    assert.equal(popupList.data.items.length, 2);
+
+    const popupRevoke = await h.send(
+        {action: 'agent:api', path: '/agent/origins/revoke', method: 'POST', body: {origin: 'https://secret.example.com', trusted_user_gesture: true}},
+        popupSender,
+    );
+    assert.equal(popupRevoke.ok, true);
+    assert.equal(popupRevoke.data.revoked, true);
+
+    const popupPlan = await h.send(
+        {action: 'agent:api', path: '/agent/plan', method: 'POST', body: {goal: 'Test', url: 'https://drive.example.com'}},
+        popupSender,
+    );
+    assert.equal(popupPlan.ok, false);
+    assert.equal(popupPlan.status, 403);
 });
 
 test('cleanBodyText strips hidden, aria-hidden, inert, and inline-hidden injection traps', () => {

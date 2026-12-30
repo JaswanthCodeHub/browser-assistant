@@ -9,10 +9,12 @@
     let statusMessage = '';
     let isOpen = true;
     let originAllowed = false;
+    let backendVerified: boolean | null = null;
     let mountGeneration = 0;
     let planningGeneration = 0;
     let recoveryGeneration = 0;
     let sessionRegistered = false;
+    let storageChangeListener: ((changes: Record<string, chrome.storage.StorageChange>, area: string) => void) | null = null;
     const browserSessionId = newClientTaskId().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
     const cancelledTaskIds = new Set<string>();
 
@@ -112,6 +114,75 @@
         const policy = window.BrowserAssistantAgenticPolicy;
         const href = window.location?.href || '';
         originAllowed = policy && href ? await policy.isOriginAllowed(href) : false;
+        if (!originAllowed) backendVerified = false;
+    }
+
+    async function checkBackendOriginVerification() {
+        const currentOrigin = window.location?.origin || '';
+        if (!currentOrigin || currentOrigin === 'null') {
+            backendVerified = false;
+            return;
+        }
+        try {
+            const res = await sendAgentMessage({
+                action: 'agent:api',
+                path: '/agent/origins',
+                method: 'GET',
+            });
+            if (!res.ok || !Array.isArray(res.data?.items)) {
+                backendVerified = null;
+                return;
+            }
+            backendVerified = res.data.items.some((item: unknown) => {
+                return Boolean(item && typeof item === 'object' && (item as {origin?: unknown}).origin === currentOrigin);
+            });
+        } catch {
+            backendVerified = null;
+        }
+    }
+
+    async function authorizeCurrentOrigin(): Promise<void> {
+        const policy = window.BrowserAssistantAgenticPolicy;
+        if (!policy) return;
+        const currentOrigin = window.location?.origin || '';
+        const res = await sendAgentMessage({
+            action: 'agent:api',
+            path: '/agent/origins',
+            method: 'POST',
+            body: {origin: currentOrigin, trusted_user_gesture: true},
+        });
+        if (!res.ok || (res.data as {verified?: unknown})?.verified !== true) {
+            backendVerified = false;
+            statusMessage = formatAgentError(res, 'Backend origin verification failed.');
+            renderMonitor();
+            return;
+        }
+        await policy.grantOrigin(window.location.href);
+        await refreshOriginState();
+        backendVerified = true;
+        statusMessage = 'Website authorized and verified on backend.';
+        if (originAllowed) syncBrowserSessionHeartbeat(true);
+        renderMonitor();
+    }
+
+    async function revokeCurrentOrigin(): Promise<void> {
+        const policy = window.BrowserAssistantAgenticPolicy;
+        if (!policy) return;
+        syncBrowserSessionHeartbeat(false);
+        const currentOrigin = window.location?.origin || '';
+        const res = await sendAgentMessage({
+            action: 'agent:api',
+            path: '/agent/origins/revoke',
+            method: 'POST',
+            body: {origin: currentOrigin, trusted_user_gesture: true},
+        });
+        await policy.revokeOrigin(window.location.href);
+        await refreshOriginState();
+        backendVerified = false;
+        statusMessage = res.ok
+            ? 'Authorization revoked locally and on backend.'
+            : `Removed locally; backend revoke failed: ${formatAgentError(res, 'server error')}`;
+        renderMonitor();
     }
 
     function renderMonitor() {
@@ -174,26 +245,42 @@
         const originRow = document.createElement('div');
         originRow.className = 'row';
         const originLabel = document.createElement('span');
-        originLabel.textContent = `${origin} · ${originAllowed ? 'Authorized' : 'Not authorized'}`;
+        const stateText = !originAllowed
+            ? 'Not authorized'
+            : backendVerified === true
+                ? 'Authorized (Verified ✓)'
+                : backendVerified === false
+                    ? 'Local only (unverified)'
+                    : 'Authorized (backend unchecked)';
+        originLabel.textContent = `${origin} · ${stateText}`;
+        const originActions = document.createElement('div');
+        originActions.style.display = 'flex';
+        originActions.style.gap = '4px';
+        if (originAllowed && backendVerified === false) {
+            const verifyBtn = document.createElement('button');
+            verifyBtn.type = 'button';
+            verifyBtn.id = 'agentic-verify-btn';
+            verifyBtn.textContent = 'Verify';
+            verifyBtn.onclick = async e => {
+                if (!isTrustedEvent(e)) return;
+                await authorizeCurrentOrigin();
+            };
+            originActions.append(verifyBtn);
+        }
         const originBtn = document.createElement('button');
         originBtn.type = 'button';
         originBtn.id = 'agentic-origin-btn';
         originBtn.textContent = originAllowed ? 'Revoke' : 'Authorize origin';
         originBtn.onclick = async e => {
             if (!isTrustedEvent(e)) return;
-            const policy = window.BrowserAssistantAgenticPolicy;
-            if (!policy) return;
             if (originAllowed) {
-                syncBrowserSessionHeartbeat(false);
-                await policy.revokeOrigin(window.location.href);
+                await revokeCurrentOrigin();
             } else {
-                await policy.grantOrigin(window.location.href);
+                await authorizeCurrentOrigin();
             }
-            await refreshOriginState();
-            if (originAllowed) syncBrowserSessionHeartbeat(true);
-            renderMonitor();
         };
-        originRow.append(originLabel, originBtn);
+        originActions.append(originBtn);
+        originRow.append(originLabel, originActions);
         shell.appendChild(originRow);
 
         const goalInput = document.createElement('textarea');
@@ -362,6 +449,10 @@
             return;
         }
         if (!res.ok) {
+            const detailObj = (res?.data as {detail?: {code?: string}})?.detail;
+            if (detailObj && typeof detailObj === 'object' && detailObj.code === 'origin_not_authorized') {
+                backendVerified = false;
+            }
             currentTask = null;
             statusMessage = formatAgentError(res, 'Planning failed.');
             renderMonitor();
@@ -551,11 +642,33 @@
         await refreshOriginState();
         if (myGeneration !== mountGeneration || !host?.isConnected) return;
         renderMonitor();
+        if (chrome.storage?.onChanged?.addListener && !storageChangeListener) {
+            storageChangeListener = (changes, area) => {
+                if (area !== 'local' || !('assistantAgenticOrigins' in changes)) return;
+                void (async () => {
+                    const prevAllowed = originAllowed;
+                    await refreshOriginState();
+                    if (prevAllowed && !originAllowed) {
+                        syncBrowserSessionHeartbeat(false);
+                    }
+                    if (host?.isConnected) renderMonitor();
+                })();
+            };
+            chrome.storage.onChanged.addListener(storageChangeListener);
+        }
+        if (originAllowed) {
+            await checkBackendOriginVerification();
+            if (myGeneration === mountGeneration && host?.isConnected) renderMonitor();
+        }
     }
 
     function unmount() {
         mountGeneration += 1;
         activeAbort?.abort();
+        if (storageChangeListener && chrome.storage?.onChanged?.removeListener) {
+            chrome.storage.onChanged.removeListener(storageChangeListener);
+            storageChangeListener = null;
+        }
         syncBrowserSessionHeartbeat(false);
         host?.remove();
         host = null;
@@ -566,7 +679,7 @@
     window.BrowserAssistantAgenticMonitor = Object.freeze({
         mount,
         unmount,
-        getSnapshot: () => ({mounted: Boolean(host?.isConnected), state: currentTask?.state || 'IDLE', originAllowed}),
+        getSnapshot: () => ({mounted: Boolean(host?.isConnected), state: currentTask?.state || 'IDLE', originAllowed, backendVerified}),
     });
 
     void mount();

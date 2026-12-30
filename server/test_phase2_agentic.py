@@ -326,6 +326,91 @@ class Phase2BAgenticCoreTests(unittest.TestCase):
             ah = {"Authorization": "Bearer agt-phase3a-token"}
             mh = {"Authorization": "Bearer mcp-phase3a-token"}
 
+            # Un-authorized origins fail closed on /agent/plan, /agent/tasks, and /agent/sessions/heartbeat
+            unauth_plan = client.post(
+                "/agent/plan",
+                headers=ah,
+                json={"goal": "Read form fixture safely", "url": "http://127.0.0.1:8000/practice", "privacy_mode": "local_only"},
+            )
+            self.assertEqual(unauth_plan.status_code, 403)
+            self.assertEqual(unauth_plan.json()["detail"]["code"], "origin_not_authorized")
+
+            unauth_hb = client.post(
+                "/agent/sessions/heartbeat",
+                headers=ah,
+                json={"browser_session_id": "sess-unauth-1", "page_url": "http://127.0.0.1:8000/practice"},
+            )
+            self.assertEqual(unauth_hb.status_code, 403)
+            self.assertEqual(unauth_hb.json()["detail"]["code"], "origin_not_authorized")
+
+            # Authorize requires trusted_user_gesture and valid plain http(s) origin
+            self.assertEqual(
+                client.post(
+                    "/agent/origins",
+                    headers=ah,
+                    json={"origin": "http://127.0.0.1:8000", "trusted_user_gesture": False},
+                ).status_code,
+                403,
+            )
+            self.assertEqual(
+                client.post(
+                    "/agent/origins",
+                    headers=ah,
+                    json={"origin": "javascript:alert(1)", "trusted_user_gesture": True},
+                ).status_code,
+                422,
+            )
+            auth_res = client.post(
+                "/agent/origins",
+                headers=ah,
+                json={"origin": "http://127.0.0.1:8000/practice?secret=drop", "trusted_user_gesture": True},
+            )
+            self.assertEqual(auth_res.status_code, 200)
+            self.assertEqual(auth_res.json()["origin"], "http://127.0.0.1:8000")
+            self.assertTrue(auth_res.json()["verified"])
+
+            origins_list = client.get("/agent/origins", headers=ah)
+            self.assertEqual(origins_list.status_code, 200)
+            self.assertTrue(origins_list.json()["enforcement_required"])
+            self.assertEqual([i["origin"] for i in origins_list.json()["items"]], ["http://127.0.0.1:8000"])
+            self.assertEqual(client.get("/agent/status", headers=ah).json()["authorized_origins_count"], 1)
+
+            # Heartbeat works once authorized, and revoke clears both allowlist and session
+            self.assertEqual(
+                client.post(
+                    "/agent/sessions/heartbeat",
+                    headers=ah,
+                    json={"browser_session_id": "sess-auth-1", "page_url": "http://127.0.0.1:8000/practice"},
+                ).status_code,
+                200,
+            )
+            self.assertEqual(
+                client.post(
+                    "/agent/origins/revoke",
+                    headers=ah,
+                    json={"origin": "http://127.0.0.1:8000", "trusted_user_gesture": False},
+                ).status_code,
+                403,
+            )
+            rev_res = client.post(
+                "/agent/origins/revoke",
+                headers=ah,
+                json={"origin": "http://127.0.0.1:8000", "trusted_user_gesture": True},
+            )
+            self.assertEqual(rev_res.status_code, 200)
+            self.assertTrue(rev_res.json()["revoked"])
+            self.assertIsNone(self.store.get_active_browser_session("http://127.0.0.1:8000"))
+
+            # Re-authorize for the rest of the phase3a flow
+            self.assertEqual(
+                client.post(
+                    "/agent/origins",
+                    headers=ah,
+                    json={"origin": "http://127.0.0.1:8000", "trusted_user_gesture": True},
+                ).status_code,
+                200,
+            )
+
             plan_res = client.post(
                 "/agent/plan",
                 headers=ah,

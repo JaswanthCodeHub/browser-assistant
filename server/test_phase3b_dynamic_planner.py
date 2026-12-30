@@ -474,7 +474,15 @@ class Phase3BDynamicPlannerTests(unittest.IsolatedAsyncioTestCase):
                     client.post("/agent/plan", headers={**h, "Authorization": "Bearer srv-secret-3b"}, json={"goal": "Summarize fixture", "url": "http://127.0.0.1:8000/practice"}).status_code,
                     401,
                 )
-                # Valid AGENT token plans dynamically
+                # Valid AGENT token authorizes origin then plans dynamically
+                self.assertEqual(
+                    client.post(
+                        "/agent/origins",
+                        headers={**h, "Authorization": "Bearer agt-secret-3b"},
+                        json={"origin": "http://127.0.0.1:8000", "trusted_user_gesture": True},
+                    ).status_code,
+                    200,
+                )
                 plan_res = client.post(
                     "/agent/plan",
                     headers={**h, "Authorization": "Bearer agt-secret-3b"},
@@ -561,6 +569,14 @@ class Phase3BDynamicPlannerTests(unittest.IsolatedAsyncioTestCase):
                 main, "try_ollama", side_effect=mock_try_ollama
             ):
                 with TestClient(main.app) as client:
+                    self.assertEqual(
+                        client.post(
+                            "/agent/origins",
+                            headers={"Authorization": "Bearer agt-main-wire-1"},
+                            json={"origin": "http://127.0.0.1:8000", "trusted_user_gesture": True},
+                        ).status_code,
+                        200,
+                    )
                     res = client.post(
                         "/agent/plan",
                         headers={"Authorization": "Bearer agt-main-wire-1"},

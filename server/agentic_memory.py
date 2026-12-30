@@ -436,6 +436,20 @@ class AgentMemoryStore:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_agent_experiences_lookup ON agent_experiences(origin, principal_hash, fresh_until, updated_at DESC)"
             )
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS authorized_origins (
+                    principal_hash TEXT NOT NULL DEFAULT 'extension_ui',
+                    origin TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'authorized',
+                    source TEXT NOT NULL DEFAULT 'extension_ui',
+                    authorized_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (principal_hash, origin)
+                )"""
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_authorized_origins_lookup ON authorized_origins(principal_hash, status, updated_at DESC)"
+            )
         self._mark_schema_current(path)
 
     @staticmethod
@@ -1232,3 +1246,129 @@ class AgentMemoryStore:
                 (str(experience_id), clean_principal),
             )
             return int(cur.rowcount or 0) > 0
+
+    def authorize_origin(
+        self,
+        origin_or_url: str,
+        *,
+        principal_hash: str | None = "extension_ui",
+        source: str = "extension_ui",
+    ) -> dict[str, Any]:
+        """Persist a verified authorized HTTP(S) origin isolated by principal in agent_memory.db."""
+        clean_origin = extract_origin(sanitize_origin_url(origin_or_url))
+        clean_principal = normalize_principal_hash(principal_hash)
+        clean_source = sanitize_memory_text(source, max_len=64) or "extension_ui"
+        iso_now = self._now()
+        self.initialize()
+        with self._connect(immediate=True) as conn:
+            conn.execute(
+                """INSERT INTO authorized_origins (principal_hash, origin, status, source, authorized_at, updated_at)
+                   VALUES (?, ?, 'authorized', ?, ?, ?)
+                   ON CONFLICT(principal_hash, origin) DO UPDATE SET
+                     status = 'authorized',
+                     source = excluded.source,
+                     updated_at = excluded.updated_at""",
+                (clean_principal, clean_origin, clean_source, iso_now, iso_now),
+            )
+            row = conn.execute(
+                """SELECT origin, status, source, authorized_at, updated_at
+                   FROM authorized_origins
+                   WHERE principal_hash = ? AND origin = ?""",
+                (clean_principal, clean_origin),
+            ).fetchone()
+        return {
+            "origin": row["origin"],
+            "status": row["status"],
+            "verified": True,
+            "source": row["source"],
+            "principal_isolated": True,
+            "authorized_at": row["authorized_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def revoke_authorized_origin(
+        self,
+        origin_or_url: str,
+        *,
+        principal_hash: str | None = "extension_ui",
+    ) -> bool:
+        """Remove an authorized origin and clear any active browser session heartbeats for it."""
+        clean_origin = extract_origin(sanitize_origin_url(origin_or_url))
+        clean_principal = normalize_principal_hash(principal_hash)
+        self.initialize()
+        with self._connect(immediate=True) as conn:
+            cur = conn.execute(
+                "DELETE FROM authorized_origins WHERE principal_hash = ? AND origin = ?",
+                (clean_principal, clean_origin),
+            )
+            conn.execute(
+                "DELETE FROM browser_sessions WHERE principal_hash = ? AND origin = ?",
+                (clean_principal, clean_origin),
+            )
+            return int(cur.rowcount or 0) > 0
+
+    def is_origin_authorized(
+        self,
+        origin_or_url: str,
+        *,
+        principal_hash: str | None = "extension_ui",
+    ) -> bool:
+        """Return True only when the normalized HTTP(S) origin is authorized for this principal."""
+        try:
+            clean_origin = extract_origin(sanitize_origin_url(origin_or_url))
+        except ValueError:
+            return False
+        clean_principal = normalize_principal_hash(principal_hash)
+        self.initialize()
+        with self._connect() as conn:
+            row = conn.execute(
+                """SELECT 1 FROM authorized_origins
+                   WHERE principal_hash = ? AND origin = ? AND status = 'authorized'""",
+                (clean_principal, clean_origin),
+            ).fetchone()
+            return row is not None
+
+    def list_authorized_origins(
+        self,
+        *,
+        principal_hash: str | None = "extension_ui",
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """List backend-verified authorized origins for this principal."""
+        self.initialize()
+        clean_principal = normalize_principal_hash(principal_hash)
+        bounded = max(1, min(200, int(limit)))
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT origin, status, source, authorized_at, updated_at
+                   FROM authorized_origins
+                   WHERE principal_hash = ? AND status = 'authorized'
+                   ORDER BY updated_at DESC LIMIT ?""",
+                (clean_principal, bounded),
+            ).fetchall()
+        return [
+            {
+                "origin": row["origin"],
+                "status": row["status"],
+                "verified": True,
+                "source": row["source"],
+                "authorized_at": row["authorized_at"],
+                "updated_at": row["updated_at"],
+            }
+            for row in rows
+        ]
+
+    def count_authorized_origins(
+        self,
+        *,
+        principal_hash: str | None = "extension_ui",
+    ) -> int:
+        self.initialize()
+        clean_principal = normalize_principal_hash(principal_hash)
+        with self._connect() as conn:
+            row = conn.execute(
+                """SELECT COUNT(*) AS cnt FROM authorized_origins
+                   WHERE principal_hash = ? AND status = 'authorized'""",
+                (clean_principal,),
+            ).fetchone()
+            return int(row["cnt"] if row else 0)

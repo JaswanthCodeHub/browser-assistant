@@ -107,7 +107,15 @@ class Phase6ProductionSecurityTests(unittest.IsolatedAsyncioTestCase):
             app = _build_hosted_app(orch)
             client = TestClient(app, base_url="https://assistant-p6.onrender.com")
             if True:
-                # Extension UI creates a task
+                # Extension UI authorizes origin on backend then creates a task
+                self.assertEqual(
+                    client.post(
+                        "/agent/origins",
+                        headers={"Authorization": "Bearer p6-agt-secret"},
+                        json={"origin": "http://127.0.0.1:8000", "trusted_user_gesture": True},
+                    ).status_code,
+                    200,
+                )
                 ext_task = client.post(
                     "/agent/plan",
                     headers={"Authorization": "Bearer p6-agt-secret"},
@@ -459,7 +467,15 @@ class Phase6ProductionSecurityTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("trusted_user_approval", json.dumps(comp))
             self.assertNotIn("mcp_principal_hash", json.dumps(comp))
 
-            # 3. Create legitimate task and verify /approve rejects extra privilege/actor keys (ConfigDict extra="forbid" + validator)
+            # 3. Authorize origin, create legitimate task and verify /approve rejects extra privilege/actor keys (ConfigDict extra="forbid" + validator)
+            self.assertEqual(
+                client.post(
+                    "/agent/origins",
+                    headers=ah,
+                    json={"origin": "http://127.0.0.1:8000", "trusted_user_gesture": True},
+                ).status_code,
+                200,
+            )
             ok = client.post(
                 "/agent/plan",
                 headers=ah,
@@ -715,6 +731,14 @@ class Phase6ProductionSecurityTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(probe2.json()["result"]["structuredContent"]["code"], "task_ownership_mismatch")
 
             # Cross-origin /approve on CANCELLED task returns 403 origin_mismatch BEFORE 409 state conflict
+            self.assertEqual(
+                client.post(
+                    "/agent/origins",
+                    headers=ah,
+                    json={"origin": "https://example.org", "trusted_user_gesture": True},
+                ).status_code,
+                200,
+            )
             ext_task = client.post(
                 "/agent/plan",
                 headers=ah,

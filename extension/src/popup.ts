@@ -75,12 +75,157 @@ const agenticEnabledInput = document.querySelector<HTMLInputElement>('#agentic-e
 const agenticTokenInput = document.querySelector<HTMLInputElement>('#agentic-token');
 const saveAgenticBtn = document.querySelector<HTMLButtonElement>('#save-agentic');
 const agenticSettingsStatus = document.getElementById('agentic-settings-status');
+const agenticOriginsSection = document.getElementById('agentic-origins-section');
+const refreshAgenticOriginsBtn = document.querySelector<HTMLButtonElement>('#refresh-agentic-origins');
+const agenticOriginsStatus = document.getElementById('agentic-origins-status');
+const agenticOriginsList = document.getElementById('agentic-origins-list');
+
+async function getLocalAgenticOrigins(): Promise<string[]> {
+    if (!chrome.storage?.local) return [];
+    const saved = await chrome.storage.local.get('assistantAgenticOrigins');
+    const raw = Array.isArray(saved?.assistantAgenticOrigins) ? saved.assistantAgenticOrigins : [];
+    const seen = new Set<string>();
+    for (const item of raw) {
+        if (typeof item !== 'string') continue;
+        try {
+            const parsed = new URL(item);
+            if (['http:', 'https:'].includes(parsed.protocol) && !parsed.username && !parsed.password) {
+                seen.add(parsed.origin);
+            }
+        } catch { /* Skip malformed entries. */ }
+    }
+    return [...seen];
+}
+
+async function sendAgenticPopupMessage(msg: AssistantMessage): Promise<AssistantMessageResponse> {
+    return await new Promise((resolve) => {
+        try {
+            chrome.runtime.sendMessage(msg, (response) => {
+                if (chrome.runtime.lastError) {
+                    resolve({ok: false, error: chrome.runtime.lastError.message || 'Agentic request failed.'});
+                    return;
+                }
+                resolve(response || {});
+            });
+        } catch (error) {
+            resolve({ok: false, error: error instanceof Error ? error.message : 'Agentic request failed.'});
+        }
+    });
+}
+
+function setAgenticOriginsStatus(text: string) {
+    if (!agenticOriginsStatus) return;
+    agenticOriginsStatus.textContent = text;
+    agenticOriginsStatus.hidden = !text;
+}
+
+function formatPopupAgenticError(res: AssistantMessageResponse, fallback: string): string {
+    const detail = res?.data?.detail;
+    if (typeof detail === 'string' && detail.trim()) return detail;
+    if (detail && typeof detail === 'object' && !Array.isArray(detail) && typeof detail.message === 'string' && detail.message.trim()) {
+        return detail.message;
+    }
+    return res?.error || fallback;
+}
+
+async function refreshAgenticOrigins() {
+    if (!agenticOriginsList) return;
+    const enabled = Boolean(agenticEnabledInput?.checked);
+    const localOrigins = await getLocalAgenticOrigins();
+    if (!enabled) {
+        agenticOriginsList.replaceChildren();
+        setAgenticOriginsStatus(localOrigins.length ? `${localOrigins.length} saved locally (Agentic disabled).` : 'Enable Agentic V3 to verify websites on the backend.');
+        return;
+    }
+    setAgenticOriginsStatus('Checking backend…');
+    const res = await sendAgenticPopupMessage({action: 'agent:api', path: '/agent/origins', method: 'GET'});
+    const backendOrigins = new Set<string>();
+    const backendAvailable = Boolean(res.ok && Array.isArray(res.data?.items));
+    if (backendAvailable) {
+        for (const item of res.data!.items!) {
+            const origin = (item as {origin?: unknown})?.origin;
+            if (typeof origin === 'string' && origin.trim()) backendOrigins.add(origin.trim());
+        }
+    }
+    const merged = [...new Set([...backendOrigins, ...localOrigins])].sort();
+    agenticOriginsList.replaceChildren();
+    if (!merged.length) {
+        setAgenticOriginsStatus(backendAvailable
+            ? 'No websites authorized yet.'
+            : `Backend unavailable: ${formatPopupAgenticError(res, 'check Server URL and token.')}`);
+        return;
+    }
+    for (const origin of merged) {
+        const verified = backendOrigins.has(origin);
+        const li = document.createElement('li');
+        li.className = 'agentic-origin-row';
+        const info = document.createElement('span');
+        info.className = 'agentic-origin-label';
+        info.textContent = origin;
+        const badge = document.createElement('span');
+        badge.className = verified ? 'agentic-origin-badge verified' : 'agentic-origin-badge';
+        badge.textContent = verified ? 'Verified' : (backendAvailable ? 'Local only' : 'Unchecked');
+        const actions = document.createElement('span');
+        actions.className = 'agentic-origin-actions';
+        if (!verified && localOrigins.includes(origin)) {
+            const verifyBtn = document.createElement('button');
+            verifyBtn.type = 'button';
+            verifyBtn.textContent = 'Verify';
+            verifyBtn.addEventListener('click', async () => {
+                const verifyRes = await sendAgenticPopupMessage({
+                    action: 'agent:api',
+                    path: '/agent/origins',
+                    method: 'POST',
+                    body: {origin, trusted_user_gesture: true},
+                });
+                if (!verifyRes.ok || (verifyRes.data as {verified?: unknown})?.verified !== true) {
+                    setAgenticOriginsStatus(formatPopupAgenticError(verifyRes, `Failed to verify ${origin}.`));
+                    return;
+                }
+                await refreshAgenticOrigins();
+            });
+            actions.append(verifyBtn);
+        }
+        const revokeBtn = document.createElement('button');
+        revokeBtn.type = 'button';
+        revokeBtn.textContent = 'Revoke';
+        revokeBtn.addEventListener('click', async () => {
+            const revokeRes = await sendAgenticPopupMessage({
+                action: 'agent:api',
+                path: '/agent/origins/revoke',
+                method: 'POST',
+                body: {origin, trusted_user_gesture: true},
+            });
+            const remaining = (await getLocalAgenticOrigins()).filter(item => item !== origin);
+            if (chrome.storage?.local) {
+                await chrome.storage.local.set({assistantAgenticOrigins: remaining});
+            }
+            if (!revokeRes.ok) {
+                setAgenticOriginsStatus(`Removed locally; backend revoke failed: ${formatPopupAgenticError(revokeRes, 'server error')}`);
+                return;
+            }
+            await refreshAgenticOrigins();
+        });
+        actions.append(revokeBtn);
+        li.append(info, badge, actions);
+        agenticOriginsList.append(li);
+    }
+    const enforcement = (res.data as {enforcement_required?: boolean})?.enforcement_required;
+    setAgenticOriginsStatus(backendAvailable
+        ? `${backendOrigins.size} verified on backend${enforcement ? ' (strict check ON)' : ''}.`
+        : `Showing local list only: ${formatPopupAgenticError(res, 'backend check failed.')}`);
+}
+
 if (chrome.storage?.local) {
     void chrome.storage.local.get(['assistantAgenticEnabled', 'assistantAgenticToken']).then(saved => {
         if (agenticEnabledInput) agenticEnabledInput.checked = saved?.assistantAgenticEnabled === true;
         if (agenticTokenInput) agenticTokenInput.value = typeof saved?.assistantAgenticToken === 'string' ? saved.assistantAgenticToken : '';
+        void refreshAgenticOrigins();
     }).catch(() => {});
 }
+refreshAgenticOriginsBtn?.addEventListener('click', () => {
+    void refreshAgenticOrigins();
+});
 saveAgenticBtn?.addEventListener('click', async () => {
     try {
         const enabled = Boolean(agenticEnabledInput?.checked);
@@ -91,6 +236,7 @@ saveAgenticBtn?.addEventListener('click', async () => {
             agenticSettingsStatus.textContent = enabled ? 'Agentic V3 enabled (token saved).' : 'Agentic V3 disabled.';
             agenticSettingsStatus.hidden = false;
         }
+        await refreshAgenticOrigins();
     } catch (error) {
         if (agenticSettingsStatus) {
             agenticSettingsStatus.textContent = error.message;
@@ -98,6 +244,7 @@ saveAgenticBtn?.addEventListener('click', async () => {
         }
     }
 });
+void agenticOriginsSection;
 
 const journalCountdown = document.getElementById('journal-countdown');
 let journalTimers: AssistantJournalTimer[] = [];
