@@ -15,6 +15,7 @@
     let recoveryGeneration = 0;
     let sessionRegistered = false;
     let storageChangeListener: ((changes: Record<string, chrome.storage.StorageChange>, area: string) => void) | null = null;
+    let shortcutListener: ((e: KeyboardEvent) => void) | null = null;
     const browserSessionId = newClientTaskId().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
     const cancelledTaskIds = new Set<string>();
 
@@ -205,8 +206,9 @@
             .tier.EXTERNAL_OR_SUBMIT { border-color: #b91c1c; color: #b91c1c; }
             textarea, select, button { font: inherit; box-sizing: border-box; }
             textarea { width: 100%; min-height: 48px; padding: 6px; border: 1px solid #9ca3af; border-radius: 6px; resize: vertical; }
-            button { cursor: pointer; padding: 5px 8px; border: 1px solid #111315; border-radius: 6px; background: #fff; color: #111315; }
+            button { cursor: pointer; padding: 5px 8px; border: 1px solid #111315; border-radius: 6px; background: #fff; color: #111315; white-space: nowrap; flex-shrink: 0; }
             button:disabled { opacity: 0.45; cursor: not-allowed; }
+            .origin-text { min-width: 0; overflow-wrap: anywhere; }
             .steps { max-height: 150px; overflow-y: auto; margin: 6px 0; padding: 0; list-style: none; }
             .steps li { padding: 4px 0; border-top: 1px solid #e5e7eb; display: flex; justify-content: space-between; gap: 6px; }
             .msg { margin-top: 6px; font-size: 11px; color: #374151; overflow-wrap: anywhere; }
@@ -228,6 +230,9 @@
         stateBadge.textContent = `${state}${ver}`;
         const toggle = document.createElement('button');
         toggle.type = 'button';
+        toggle.id = 'agentic-toggle-btn';
+        toggle.setAttribute('aria-keyshortcuts', 'Alt+G');
+        toggle.title = 'Hide / Show Agentic V3 (Alt + G)';
         toggle.textContent = isOpen ? 'Hide' : 'Show';
         toggle.onclick = e => {
             if (!isTrustedEvent(e)) return;
@@ -245,6 +250,7 @@
         const originRow = document.createElement('div');
         originRow.className = 'row';
         const originLabel = document.createElement('span');
+        originLabel.className = 'origin-text';
         const stateText = !originAllowed
             ? 'Not authorized'
             : backendVerified === true
@@ -656,6 +662,21 @@
             };
             chrome.storage.onChanged.addListener(storageChangeListener);
         }
+        if (typeof document.addEventListener === 'function' && !shortcutListener) {
+            shortcutListener = (e: KeyboardEvent) => {
+                if (!host?.isConnected || !isTrustedEvent(e) || e.repeat || e.isComposing || e.defaultPrevented) return;
+                if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                if (e.code !== 'KeyG' && String(e.key || '').toLowerCase() !== 'g') return;
+                const target = e.target as HTMLElement | null;
+                const tag = String(target?.tagName || '').toUpperCase();
+                if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+                e.preventDefault();
+                e.stopPropagation();
+                isOpen = !isOpen;
+                renderMonitor();
+            };
+            document.addEventListener('keydown', shortcutListener, true);
+        }
         if (originAllowed) {
             await checkBackendOriginVerification();
             if (myGeneration === mountGeneration && host?.isConnected) renderMonitor();
@@ -669,6 +690,10 @@
             chrome.storage.onChanged.removeListener(storageChangeListener);
             storageChangeListener = null;
         }
+        if (shortcutListener && typeof document.removeEventListener === 'function') {
+            document.removeEventListener('keydown', shortcutListener, true);
+            shortcutListener = null;
+        }
         syncBrowserSessionHeartbeat(false);
         host?.remove();
         host = null;
@@ -679,7 +704,7 @@
     window.BrowserAssistantAgenticMonitor = Object.freeze({
         mount,
         unmount,
-        getSnapshot: () => ({mounted: Boolean(host?.isConnected), state: currentTask?.state || 'IDLE', originAllowed, backendVerified}),
+        getSnapshot: () => ({mounted: Boolean(host?.isConnected), open: isOpen, state: currentTask?.state || 'IDLE', originAllowed, backendVerified}),
     });
 
     void mount();

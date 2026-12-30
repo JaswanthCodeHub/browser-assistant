@@ -324,7 +324,7 @@ interface Window {
     BrowserAssistantAgenticMonitor?: {
         mount(): Promise<void>;
         unmount(): void;
-        getSnapshot(): {mounted: boolean; state: string; originAllowed: boolean};
+        getSnapshot(): {mounted: boolean; open?: boolean; state: string; originAllowed: boolean; backendVerified?: boolean | null};
     };
     ace?: { edit?(node: Element): AssistantAceEditor };
     EditorView?: { findFromDOM?(node: Element): { state?: { doc?: { length: number; toString(): string } }; dispatch?(tr: unknown): void } };

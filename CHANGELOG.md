@@ -1,3 +1,10 @@
+# 3.1.9
+
+- Add **`Alt + G`** (`⌥G`) keyboard shortcut to toggle **Agentic V3 (Closed Shadow)** Hide/Show (`extension/src/agentic-monitor.ts`, `extension/popup.html`, `extension/src/assistant.d.ts`):
+  - Ignores untrusted, repeat, composing, and typing events (`INPUT`/`TEXTAREA`/`SELECT`/`contentEditable`), registers `aria-keyshortcuts="Alt+G"`, and removes the listener cleanly on `unmount()`.
+  - Prevent buttons (such as `Authorize origin`) from wrapping onto two lines inside the Agentic V3 box and list `Toggle Agentic V3` (`⌥G`) under **Keyboard shortcuts** in the toolbar popup.
+  - Add unit test coverage in `extension/phase2-agentic.test.cts`.
+
 # 3.1.8
 
 - Fix **QA Control** version mismatch hint and polish layout (`extension/src/content.ts`, `extension/styles.css`):

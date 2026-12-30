@@ -1,3 +1,10 @@
+# Browser Assistant 3.1.9
+
+- Added **`Alt + G`** (`⌥G`) keyboard shortcut to toggle **Agentic V3 (Closed Shadow)** Hide/Show (`extension/src/agentic-monitor.ts`, `extension/popup.html`):
+  - Safely skips untrusted, repeat, composing, and active input/textarea typing events, cleans up on `unmount()`, and adds `Toggle Agentic V3` (`⌥G`) to the popup **Keyboard shortcuts** card.
+  - Kept Agentic V3 buttons (`Authorize origin`, `Hide`/`Show`) crisp on a single line with `white-space: nowrap`.
+  - Added regression coverage in `extension/phase2-agentic.test.cts`.
+
 # Browser Assistant 3.1.8
 
 - Fixed **QA Control** version mismatch messaging and button alignment (`extension/src/content.ts`, `extension/styles.css`):

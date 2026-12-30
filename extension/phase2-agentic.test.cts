@@ -269,6 +269,61 @@ test('agentic-monitor mounts inside closed Shadow DOM, ignores untrusted events,
     assert.equal(document.getElementById('assistant-agentic-root'), null);
 });
 
+test('agentic-monitor Alt+G shortcut toggles Hide/Show, skips typing inputs/untrusted events, and cleans up on unmount', async () => {
+    const {document, window} = parseHTML('<html><body><input id="chat" type="text"></body></html>');
+    window.location = {origin: 'https://learning.ccbp.in', href: 'https://learning.ccbp.in/', pathname: '/', hostname: 'learning.ccbp.in'};
+    let capturedShadow = null;
+    const origCreate = document.createElement.bind(document);
+    document.createElement = tag => {
+        const el = origCreate(tag);
+        if (tag.toLowerCase() === 'div') {
+            el.attachShadow = () => {
+                const container = origCreate('div');
+                capturedShadow = container;
+                return container;
+            };
+        }
+        return el;
+    };
+    let keyHandler = null;
+    document.addEventListener = (type, fn) => { if (type === 'keydown') keyHandler = fn; };
+    document.removeEventListener = (type, fn) => { if (type === 'keydown' && keyHandler === fn) keyHandler = null; };
+    const chrome = {
+        storage: {local: {get: async () => ({assistantAgenticOrigins: []}), set: async () => {}}},
+        runtime: {sendMessage: (_m, cb) => cb({ok: true})},
+    };
+    const ctx = vm.createContext({
+        chrome, URL, window, document, console, AbortController, HTMLInputElement: window.HTMLInputElement,
+    });
+    loadExtensionModules(ctx, ['agentic-policy.js', 'agentic-monitor.js']);
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    assert.ok(keyHandler);
+    assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().open, true);
+
+    // Ignore untrusted Alt+G
+    keyHandler({isTrusted: false, altKey: true, code: 'KeyG', key: 'g', target: document.body, preventDefault() {}, stopPropagation() {}});
+    assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().open, true);
+
+    // Ignore Alt+G while typing inside an input
+    keyHandler({isTrusted: true, altKey: true, code: 'KeyG', key: 'g', target: document.getElementById('chat'), preventDefault() {}, stopPropagation() {}});
+    assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().open, true);
+
+    // Toggle Hide then Show
+    let prevented = false;
+    keyHandler({isTrusted: true, altKey: true, code: 'KeyG', key: 'g', target: document.body, preventDefault() { prevented = true; }, stopPropagation() {}});
+    assert.equal(prevented, true);
+    assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().open, false);
+    assert.equal(capturedShadow.querySelector('#agentic-toggle-btn').textContent, 'Show');
+
+    keyHandler({isTrusted: true, altKey: true, code: 'KeyG', key: 'g', target: document.body, preventDefault() {}, stopPropagation() {}});
+    assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().open, true);
+    assert.equal(capturedShadow.querySelector('#agentic-toggle-btn').textContent, 'Hide');
+
+    window.BrowserAssistantAgenticMonitor.unmount();
+    assert.equal(keyHandler, null);
+});
+
 test('agentic-executor returns VALIDATION_ERROR on invalid selector or malformed navigate URL', async () => {
     const {document, window} = parseHTML('<html><body><input id="note" type="text"></body></html>');
     const loc = {origin: 'http://127.0.0.1:8000', pathname: '/practice', href: 'http://127.0.0.1:8000/practice', hostname: '127.0.0.1', assign() {}};
