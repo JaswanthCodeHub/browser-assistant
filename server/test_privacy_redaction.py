@@ -53,14 +53,19 @@ class PrivacyRedactionTests(unittest.TestCase):
         health = client.get("/health")
         self.assertEqual(health.status_code, 200)
         payload = health.json()
-        self.assertEqual(payload.get("assistant_modes_supported"), ["normal", "privacy", "collaborative"])
+        self.assertEqual(payload.get("assistant_modes_supported"), ["normal", "privacy", "collaborative", "recording"])
         self.assertIs(payload.get("privacy_pause_enforced_server_side"), False)
         self.assertIs(payload.get("collaborative_mode_supported"), True)
+        self.assertIs(payload.get("recording_privacy_mode_supported"), True)
 
-        # Explicitly marked Privacy Mode AI requests are rejected with HTTP 423.
+        # Explicitly marked Privacy Mode and Recording Privacy Mode AI requests are rejected with HTTP 423.
         blocked = client.post("/ask", json={"question": "test"}, headers={"X-Assistant-Mode": "privacy"})
         self.assertEqual(blocked.status_code, 423)
         self.assertEqual(blocked.json().get("detail", {}).get("code"), "privacy_mode_active")
+
+        blocked_rec = client.post("/ask", json={"question": "test"}, headers={"X-Assistant-Mode": "recording"})
+        self.assertEqual(blocked_rec.status_code, 423)
+        self.assertEqual(blocked_rec.json().get("detail", {}).get("code"), "recording_privacy_mode_active")
 
         # Collaborative Mode requests are never blocked with HTTP 423 by Privacy middleware.
         app = FastAPI()
@@ -73,6 +78,10 @@ class PrivacyRedactionTests(unittest.TestCase):
         mw_client = TestClient(app)
         self.assertEqual(
             mw_client.post("/ask", headers={"X-Assistant-Mode": "privacy"}).status_code,
+            423,
+        )
+        self.assertEqual(
+            mw_client.post("/ask", headers={"X-Assistant-Mode": "recording"}).status_code,
             423,
         )
         ok_collab = mw_client.post("/ask", headers={"X-Assistant-Mode": "collaborative"})

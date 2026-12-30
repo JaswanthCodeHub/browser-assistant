@@ -395,6 +395,11 @@ def install_local_guards(
                     {'detail': {'code': 'privacy_mode_active', 'message': 'Privacy Mode is active; AI request rejected by server.'}},
                     status_code=423,
                 )
+            if assistant_mode == 'recording':
+                return JSONResponse(
+                    {'detail': {'code': 'recording_privacy_mode_active', 'message': 'Recording Privacy Mode is active; AI request rejected by server.'}},
+                    status_code=423,
+                )
         if path in {'/solve', '/solve-vision', '/journal'} or is_agent_route or is_mcp_route or is_oauth_route:
             client_host = request.client.host if request.client else 'local'
             group = ('vision' if path == '/solve-vision'

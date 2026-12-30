@@ -1,3 +1,12 @@
+# Browser Assistant 3.5.0
+
+- Added dedicated **Recording Privacy Mode** for demonstrations, tutorials, and screen recordings:
+  - **Five Real Controls**: `Start Recording Privacy Mode`, `Stop Recording Privacy Mode`, `Restore Assistant` (explicit confirmation required), `Clear Temporary Data`, and toggleable `View Recording Mode Status`.
+  - **Real Pause, Cancellation & Window Closure**: Cancels active AI requests (`AbortController` + `aiPauseEpoch`), blocks new AI/automation calls (`423 recording_privacy_mode_active`), closes floating sidebar, detached panel, and optional auxiliary extension windows (`private-workspace.html`, `history.html`), and clears temporary sensitive caches while preserving preferences and Private Notes.
+  - **Verified Restore Workflow**: Stopping recording keeps the assistant safely paused (`REC·S` badge). Confirmed restoration reconnects and verifies backend `/health`, restores the compact assistant trigger, and never restarts cancelled/stale tasks.
+  - **Backend Support & Honest Disclosure**: Added `X-Assistant-Mode: recording` rejection (`423`) in `server/local_security.py` and `recording_privacy_mode_supported: true` on `/health`. External recorders (OBS, Windows Snipping Tool / Game Bar, Camtasia, Loom) require manual activation; no recording or proctoring evasion.
+- Added regression coverage in `extension/recording-privacy-mode.test.cts`, `scripts/test_recording_privacy_browser.cjs`, and `server/test_privacy_redaction.py`, and refreshed legacy auth/redaction wording in [README.md](../README.md).
+
 # Browser Assistant 3.4.0
 
 - Upgraded Share-Safe Mode with independent **Collaborative Mode (AI Active During Screen Sharing)**:

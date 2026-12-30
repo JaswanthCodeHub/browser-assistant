@@ -12,7 +12,14 @@ type PrivacyPhase =
     | 'RESTORING_NORMAL'
     | 'COLLABORATIVE_ACTIVE';
 
-type PrivacyModeKind = 'normal' | 'privacy' | 'share-safe' | 'collaborative';
+type PrivacyModeKind = 'normal' | 'privacy' | 'share-safe' | 'collaborative' | 'recording';
+
+interface BackendHealthSnapshot {
+    ok: boolean;
+    status: 'connected' | 'auth_required' | 'offline' | 'unknown';
+    version: string;
+    checkedAt: number;
+}
 
 interface ShareSessionRecord {
     id: string;
@@ -45,6 +52,12 @@ interface PrivacyRuntimeState {
     privacyProtectionActive: boolean;
     userConsentAccepted: boolean;
     shareSafeActive: boolean;
+    recordingPrivacyActive: boolean;
+    recordingSessionActive: boolean;
+    recordingSource: string;
+    recordingStoppedAt: number | null;
+    closedWindowsCount: number;
+    lastBackendHealthCheck: BackendHealthSnapshot | null;
     shareSessionActive: boolean;
     shareSessionSource: string;
     activeSessionId: string;
@@ -66,6 +79,7 @@ interface PrivacyRuntimeState {
 interface PrivacySettings {
     shortcut: string;
     closeSidebarOnPrivacy: boolean;
+    closeAuxiliaryWindowsOnRecording: boolean;
     clearTempDataOnPrivacy: boolean;
     autoPauseOnPresentationStart: boolean;
     redactApiKeys: boolean;
@@ -189,6 +203,12 @@ interface PrivacyShortcutParts {
             privacyProtectionActive: true,
             userConsentAccepted: false,
             shareSafeActive: false,
+            recordingPrivacyActive: false,
+            recordingSessionActive: false,
+            recordingSource: '',
+            recordingStoppedAt: null,
+            closedWindowsCount: 0,
+            lastBackendHealthCheck: null,
             shareSessionActive: false,
             shareSessionSource: '',
             activeSessionId: '',
@@ -212,6 +232,7 @@ interface PrivacyShortcutParts {
         return {
             shortcut: DEFAULT_SHORTCUT,
             closeSidebarOnPrivacy: true,
+            closeAuxiliaryWindowsOnRecording: true,
             clearTempDataOnPrivacy: true,
             autoPauseOnPresentationStart: false,
             redactApiKeys: true,
@@ -242,6 +263,11 @@ interface PrivacyShortcutParts {
     function isFullPrivacyLocked(state: Partial<PrivacyRuntimeState> | null | undefined): boolean {
         if (!state) return false;
         return Boolean(state.phase && state.phase !== 'NORMAL' && state.phase !== 'COLLABORATIVE_ACTIVE');
+    }
+
+    function isRecordingPrivacy(state: Partial<PrivacyRuntimeState> | null | undefined): boolean {
+        if (!state || !isFullPrivacyLocked(state)) return false;
+        return state.recordingPrivacyActive === true || state.mode === 'recording';
     }
 
     function isPaused(state: Partial<PrivacyRuntimeState> | null | undefined): boolean {
@@ -284,7 +310,7 @@ interface PrivacyShortcutParts {
             .map(rec => ({
                 at: Number(rec.at),
                 event: rec.event.slice(0, 64),
-                mode: (rec.mode === 'privacy' || rec.mode === 'share-safe' || rec.mode === 'collaborative') ? rec.mode : 'normal',
+                mode: (rec.mode === 'privacy' || rec.mode === 'share-safe' || rec.mode === 'collaborative' || rec.mode === 'recording') ? rec.mode : 'normal',
                 detail: rec.detail.slice(0, 160),
             }));
     }
@@ -310,12 +336,14 @@ interface PrivacyShortcutParts {
         const mode: PrivacyModeKind =
             phase === 'COLLABORATIVE_ACTIVE'
                 ? 'collaborative'
-                : (obj.mode === 'privacy' || obj.mode === 'share-safe' || obj.mode === 'collaborative'
+                : (obj.mode === 'privacy' || obj.mode === 'share-safe' || obj.mode === 'collaborative' || obj.mode === 'recording'
                     ? obj.mode
                     : (phase === 'NORMAL' ? 'normal' : 'privacy'));
         const revision = Number.isInteger(Number(obj.revision)) && Number(obj.revision) >= 0 ? Number(obj.revision) : 0;
         let activeSessions = sanitizeSessions(obj.activeSessions);
         let shareSessionActive = obj.shareSessionActive === true || activeSessions.length > 0;
+        let recordingSessionActive = obj.recordingSessionActive === true;
+        let recordingStoppedAt = Number.isFinite(Number(obj.recordingStoppedAt)) && obj.recordingStoppedAt !== null ? Number(obj.recordingStoppedAt) : null;
         let awaitingRestoreAfterShare = obj.awaitingRestoreAfterShare === true;
         let aiPaused = phase === 'COLLABORATIVE_ACTIVE'
             ? obj.aiPaused === true
@@ -332,7 +360,7 @@ interface PrivacyShortcutParts {
                     activationReason = 'Collaborative Mode restored after restart (previous browser share ended).';
                 }
             } else {
-                // Fail closed only for Privacy Mode mid-transition crashes.
+                // Fail closed only for Privacy/Share-Safe/Recording mid-transition crashes.
                 if (phase !== 'NORMAL' && phase !== 'WAITING_FOR_USER_AUTH') {
                     phase = 'WAITING_FOR_USER_AUTH';
                     aiPaused = true;
@@ -341,6 +369,14 @@ interface PrivacyShortcutParts {
                     activeSessions = [];
                     shareSessionActive = false;
                     awaitingRestoreAfterShare = true;
+                }
+                if (recordingSessionActive) {
+                    recordingSessionActive = false;
+                    recordingStoppedAt = recordingStoppedAt || Date.now();
+                    awaitingRestoreAfterShare = true;
+                    if (!activationReason) {
+                        activationReason = 'Browser restarted while Recording Privacy Mode was active. Confirm Restore Assistant to resume.';
+                    }
                 }
             }
         }
@@ -361,16 +397,39 @@ interface PrivacyShortcutParts {
             }));
 
         const collaborativeActive = phase === 'COLLABORATIVE_ACTIVE';
+        const resolvedMode: PrivacyModeKind = phase === 'NORMAL' ? 'normal' : (collaborativeActive ? 'collaborative' : (mode === 'collaborative' ? 'privacy' : mode));
+        const recordingPrivacyActive = phase !== 'NORMAL' && !collaborativeActive && (obj.recordingPrivacyActive === true || resolvedMode === 'recording');
+        const rawHealth = obj.lastBackendHealthCheck && typeof obj.lastBackendHealthCheck === 'object'
+            ? obj.lastBackendHealthCheck as Record<string, unknown>
+            : null;
+        const lastBackendHealthCheck: BackendHealthSnapshot | null = rawHealth && Number.isFinite(Number(rawHealth.checkedAt))
+            ? {
+                ok: rawHealth.ok === true,
+                status: (rawHealth.status === 'connected' || rawHealth.status === 'auth_required' || rawHealth.status === 'offline')
+                    ? rawHealth.status
+                    : 'unknown',
+                version: typeof rawHealth.version === 'string' ? rawHealth.version.slice(0, 32) : '',
+                checkedAt: Number(rawHealth.checkedAt),
+            }
+            : null;
         return {
             phase,
-            mode: phase === 'NORMAL' ? 'normal' : (collaborativeActive ? 'collaborative' : (mode === 'collaborative' ? 'privacy' : mode)),
+            mode: resolvedMode,
             aiPaused: phase === 'NORMAL' ? false : aiPaused,
             collaborativeActive,
             automationEnabled: collaborativeActive ? (obj.automationEnabled !== false) : (phase === 'NORMAL'),
             disclosureVisible: collaborativeActive,
             privacyProtectionActive: true,
             userConsentAccepted: obj.userConsentAccepted === true,
-            shareSafeActive: phase !== 'NORMAL' && !collaborativeActive && (obj.shareSafeActive === true || mode === 'share-safe'),
+            shareSafeActive: phase !== 'NORMAL' && !collaborativeActive && !recordingPrivacyActive && (obj.shareSafeActive === true || resolvedMode === 'share-safe'),
+            recordingPrivacyActive,
+            recordingSessionActive: recordingPrivacyActive && recordingSessionActive,
+            recordingSource: typeof obj.recordingSource === 'string' ? obj.recordingSource.slice(0, 64) : '',
+            recordingStoppedAt: recordingPrivacyActive ? recordingStoppedAt : null,
+            closedWindowsCount: Number.isFinite(Number(obj.closedWindowsCount)) && Number(obj.closedWindowsCount) >= 0
+                ? Math.floor(Number(obj.closedWindowsCount))
+                : 0,
+            lastBackendHealthCheck,
             shareSessionActive,
             shareSessionSource: typeof obj.shareSessionSource === 'string' ? obj.shareSessionSource.slice(0, 64) : '',
             activeSessionId: typeof obj.activeSessionId === 'string' ? obj.activeSessionId.slice(0, 80) : '',
@@ -442,6 +501,11 @@ interface PrivacyShortcutParts {
             next.collaborativeActive = true;
             next.disclosureVisible = true;
             next.shareSafeActive = false;
+            next.recordingPrivacyActive = false;
+            next.recordingSessionActive = false;
+            next.recordingSource = '';
+            next.recordingStoppedAt = null;
+            next.closedWindowsCount = 0;
             next.awaitingRestoreAfterShare = false;
             next.userConsentAccepted = patch.userConsentAccepted ?? true;
             next.aiPaused = patch.aiPaused !== undefined ? Boolean(patch.aiPaused) : (current.phase === 'COLLABORATIVE_ACTIVE' ? current.aiPaused : false);
@@ -456,6 +520,11 @@ interface PrivacyShortcutParts {
             next.automationEnabled = true;
             next.disclosureVisible = false;
             next.shareSafeActive = false;
+            next.recordingPrivacyActive = false;
+            next.recordingSessionActive = false;
+            next.recordingSource = '';
+            next.recordingStoppedAt = null;
+            next.closedWindowsCount = 0;
             next.shareSessionActive = false;
             next.shareSessionSource = '';
             next.activeSessionId = '';
@@ -471,6 +540,10 @@ interface PrivacyShortcutParts {
             next.collaborativeActive = false;
             next.automationEnabled = false;
             next.disclosureVisible = false;
+            if (next.mode === 'recording' || patch.recordingPrivacyActive === true) {
+                next.recordingPrivacyActive = true;
+                next.shareSafeActive = false;
+            }
             if (targetPhase === 'PRIVACY_ACTIVATED') {
                 next.activeSessions = [];
             }
@@ -573,6 +646,7 @@ interface PrivacyShortcutParts {
         return {
             shortcut: normalizeShortcut(obj.shortcut),
             closeSidebarOnPrivacy: obj.closeSidebarOnPrivacy !== false,
+            closeAuxiliaryWindowsOnRecording: obj.closeAuxiliaryWindowsOnRecording !== false,
             clearTempDataOnPrivacy: obj.clearTempDataOnPrivacy !== false,
             autoPauseOnPresentationStart: obj.autoPauseOnPresentationStart === true,
             redactApiKeys: obj.redactApiKeys !== false,
@@ -822,7 +896,14 @@ interface PrivacyShortcutParts {
                     label: 'External apps (Teams, Zoom, Google Meet, OBS, OS recorders)',
                     supported: false,
                     mode: 'manual',
-                    detail: 'Browser extensions cannot reliably detect external sharing or recording software. Use the Share-Safe toggle or shortcut before sharing.',
+                    detail: 'Browser extensions cannot reliably detect external sharing or recording software. Use Start Recording Privacy Mode or the Share-Safe toggle/shortcut before recording or sharing.',
+                },
+                {
+                    id: 'recording-privacy',
+                    label: 'External screen recorders (OBS, Windows Snipping Tool / Game Bar, Camtasia, Loom)',
+                    supported: false,
+                    mode: 'manual',
+                    detail: 'No universal browser API detects desktop recording software. Activate Recording Privacy Mode manually; no recording APIs are intercepted or altered.',
                 },
             ],
             limitationNotice:
@@ -843,6 +924,7 @@ interface PrivacyShortcutParts {
             return 'Pausing Assistant…';
         }
         if (state.phase === 'RESTORING_NORMAL') return 'Restoring Normal Mode…';
+        if (state.recordingPrivacyActive || state.mode === 'recording') return 'Recording Privacy Mode';
         return state.shareSafeActive || state.mode === 'share-safe' ? 'Share-Safe Mode' : 'Privacy Mode';
     }
 
@@ -858,6 +940,7 @@ interface PrivacyShortcutParts {
         defaultSettings,
         isCollaborative,
         isFullPrivacyLocked,
+        isRecordingPrivacy,
         isPaused,
         sanitizeState,
         sanitizeSettings,

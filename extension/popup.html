@@ -25,7 +25,35 @@
             <div class="privacy-actions-grid" id="privacy-mode-buttons">
                 <button type="button" id="privacy-toggle-btn" class="privacy-btn">Privacy Mode</button>
                 <button type="button" id="share-safe-toggle-btn" class="privacy-btn">Share-Safe Mode</button>
+                <button type="button" id="recording-start-btn" class="privacy-btn privacy-btn-recording">Start Recording Privacy Mode</button>
                 <button type="button" id="collaborative-mode-btn" class="privacy-btn privacy-btn-collab">Collaborative Mode</button>
+            </div>
+            <div id="recording-status-panel" class="recording-status-panel" aria-live="polite" hidden>
+                <div class="col-status-head">
+                    <strong>RECORDING PRIVACY MODE</strong>
+                    <button type="button" id="recording-status-toggle-btn" class="pws-btn-sm">Hide Status</button>
+                </div>
+                <dl class="col-status-grid" id="recording-status-grid">
+                    <div><dt>Recording State</dt><dd id="rec-val-state" class="col-val off">ACTIVE</dd></div>
+                    <div><dt>Detection</dt><dd id="rec-val-source" class="col-val">MANUAL</dd></div>
+                    <div><dt>AI Processing</dt><dd id="rec-val-ai" class="col-val off">PAUSED</dd></div>
+                    <div><dt>Automation</dt><dd id="rec-val-auto" class="col-val off">STOPPED</dd></div>
+                    <div><dt>UI Windows Closed</dt><dd id="rec-val-windows" class="col-val">0</dd></div>
+                    <div><dt>Backend Health</dt><dd id="rec-val-backend" class="col-val warn">PAUSED</dd></div>
+                </dl>
+                <p id="rec-val-reason" class="privacy-meta"></p>
+                <div class="col-actions-grid">
+                    <button type="button" id="recording-stop-btn" class="privacy-btn">Stop Recording Privacy Mode</button>
+                    <button type="button" id="recording-clear-temp-btn" class="privacy-btn">Clear Temporary Data</button>
+                </div>
+                <button type="button" id="recording-restore-btn" class="privacy-btn privacy-btn-restore">Restore Assistant</button>
+                <div id="recording-restore-confirm" class="recording-restore-confirm" hidden>
+                    <span>Confirm restore: reconnect backend, verify /health, and show Browser Assistant? Cancelled tasks will NOT auto-restart.</span>
+                    <div class="privacy-confirm-actions">
+                        <button type="button" id="recording-restore-confirm-yes" class="privacy-btn-restore">Confirm Restore</button>
+                        <button type="button" id="recording-restore-confirm-no">Cancel</button>
+                    </div>
+                </div>
             </div>
             <label class="privacy-consent-row" id="collaborative-consent-row">
                 <input type="checkbox" id="collaborative-consent-checkbox">
@@ -70,6 +98,7 @@
                 </div>
                 <div class="privacy-checks">
                     <label class="privacy-check-row"><input id="privacy-close-sidebar" type="checkbox"> Close sidebar on Privacy Mode</label>
+                    <label class="privacy-check-row"><input id="privacy-close-aux-recording" type="checkbox"> Close Private Workspace &amp; History windows on Recording Privacy Mode</label>
                     <label class="privacy-check-row"><input id="privacy-clear-temp" type="checkbox"> Clear temporary sensitive data on pause</label>
                     <label class="privacy-check-row"><input id="privacy-auto-pw" type="checkbox"> Auto-pause when Presentation Workspace starts</label>
                     <label class="privacy-check-row"><input id="privacy-redact-keys" type="checkbox"> Redact API keys before AI requests</label>

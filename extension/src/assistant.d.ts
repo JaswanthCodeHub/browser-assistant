@@ -36,6 +36,8 @@ interface AssistantMessage {
     reason?: string;
     shareSessionSource?: string;
     authorized?: boolean;
+    confirmed?: boolean;
+    closeAuxiliaryWindows?: boolean;
     scope?: string;
     settings?: Record<string, unknown>;
     source?: string;
@@ -360,6 +362,7 @@ interface Window {
         defaultSettings(): any;
         isCollaborative?(state: any): boolean;
         isFullPrivacyLocked?(state: any): boolean;
+        isRecordingPrivacy?(state: any): boolean;
         isPaused(state: any): boolean;
         sanitizeState(raw: unknown, options?: {recoverRestart?: boolean}): any;
         sanitizeSettings(raw: unknown): any;

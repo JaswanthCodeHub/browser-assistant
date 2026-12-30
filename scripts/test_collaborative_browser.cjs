@@ -22,11 +22,12 @@ function startMockServer() {
                     res.writeHead(200, { 'content-type': 'application/json' });
                     res.end(JSON.stringify({
                         status: 'ok',
-                        version: '3.4.0',
+                        version: '3.5.0',
                         groq_configured: true,
                         gemini_configured: false,
-                        assistant_modes_supported: ['normal', 'privacy', 'collaborative'],
+                        assistant_modes_supported: ['normal', 'privacy', 'collaborative', 'recording'],
                         collaborative_mode_supported: true,
+                        recording_privacy_mode_supported: true,
                     }));
                     return;
                 }
@@ -68,7 +69,7 @@ async function runCollaborativeE2E(label, launchOpts) {
         await popup.goto(base + '/popup.html', { waitUntil: 'domcontentloaded' });
         await popup.locator('#backend-url').fill(`http://127.0.0.1:${port}`);
         await popup.locator('#save-backend').click();
-        await popup.waitForFunction(() => document.getElementById('server-status')?.textContent?.includes('v3.4.0'));
+        await popup.waitForFunction(() => document.getElementById('server-status')?.textContent?.includes('v3.5.0'));
 
         // 1. Refuse activation without consent checkbox
         await popup.locator('#collaborative-mode-btn').click();

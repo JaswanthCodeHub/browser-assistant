@@ -16,7 +16,7 @@ let privacyStateCache: any = privacyApi()?.defaultState?.() || {
     awaitingRestoreAfterShare: false, lastError: '', updatedAt: 0, transitions: [],
 };
 let privacySettingsCache: any = privacyApi()?.defaultSettings?.() || {
-    shortcut: 'Alt+Shift+P', closeSidebarOnPrivacy: true, clearTempDataOnPrivacy: true,
+    shortcut: 'Alt+Shift+P', closeSidebarOnPrivacy: true, closeAuxiliaryWindowsOnRecording: true, clearTempDataOnPrivacy: true,
     autoPauseOnPresentationStart: false, redactApiKeys: true, redactPasswords: true,
     redactEmails: true, redactPhones: true, redactSensitiveScreenRegions: true, updatedAt: 0,
 };
@@ -158,6 +158,12 @@ function isFullPrivacyLockedNow(): boolean {
     const api = privacyApi();
     if (api?.isFullPrivacyLocked) return api.isFullPrivacyLocked(privacyStateCache);
     return Boolean(privacyStateCache?.phase && privacyStateCache.phase !== 'NORMAL' && privacyStateCache.phase !== 'COLLABORATIVE_ACTIVE');
+}
+
+function isRecordingPrivacyNow(): boolean {
+    const api = privacyApi();
+    if (api?.isRecordingPrivacy) return api.isRecordingPrivacy(privacyStateCache);
+    return isFullPrivacyLockedNow() && Boolean(privacyStateCache?.recordingPrivacyActive || privacyStateCache?.mode === 'recording');
 }
 
 function isAutomationBlockedNow(): boolean {
@@ -326,6 +332,20 @@ async function updatePrivacyBadge(): Promise<void> {
         await updateJournalBadge();
         return;
     }
+    if (isRecordingPrivacyNow()) {
+        const stopped = privacyStateCache?.recordingSessionActive === false;
+        const text = stopped ? 'REC·S' : 'REC';
+        const color = stopped ? '#b45309' : '#991b1b';
+        const title = stopped
+            ? 'Browser Assistant · Recording Stopped (Confirm Restore Assistant)'
+            : 'Browser Assistant · Recording Privacy Mode Active (AI Paused)';
+        await Promise.all([
+            chrome.action.setBadgeText?.({ text })?.catch?.(() => {}),
+            chrome.action.setBadgeBackgroundColor?.({ color })?.catch?.(() => {}),
+            chrome.action.setTitle?.({ title })?.catch?.(() => {}),
+        ]);
+        return;
+    }
     const isShareSafe = Boolean(privacyStateCache?.shareSafeActive || privacyStateCache?.mode === 'share-safe');
     const text = isShareSafe ? 'SHS' : 'PRV';
     const color = isShareSafe ? '#0369a1' : '#b45309';
@@ -355,7 +375,7 @@ async function clearTemporarySensitiveStorage(): Promise<string[]> {
     return cleared;
 }
 
-async function broadcastPrivacyState(command?: 'stop' | 'restored'): Promise<{ tabCount: number; stoppedAutomation: number }> {
+async function broadcastPrivacyState(command?: 'stop' | 'restored', options?: { restoreUi?: boolean }): Promise<{ tabCount: number; stoppedAutomation: number }> {
     let tabCount = 0;
     let stoppedAutomation = 0;
     if (chrome.tabs?.query) {
@@ -371,7 +391,11 @@ async function broadcastPrivacyState(command?: 'stop' | 'restored'): Promise<{ t
                         closeSidebar: privacySettingsCache.closeSidebarOnPrivacy !== false,
                         clearTempData: privacySettingsCache.clearTempDataOnPrivacy !== false,
                     }
-                    : { action: 'privacy:stateChanged', state: privacyStateCache };
+                    : {
+                        action: 'privacy:stateChanged',
+                        state: privacyStateCache,
+                        ...(options?.restoreUi ? { restoreUi: true } : {}),
+                    };
                 return await Promise.race([
                     chrome.tabs.sendMessage(tab.id!, payload, { frameId: 0 }),
                     new Promise(resolve => setTimeout(() => resolve(null), 250)),
@@ -433,17 +457,88 @@ async function advancePrivacyPhase(targetPhase: string, reason: string, patch?: 
     return result.state;
 }
 
+async function closeAuxiliaryWindowsForRecording(): Promise<number> {
+    let closed = 0;
+    if (privacySettingsCache.closeAuxiliaryWindowsOnRecording === false) return 0;
+    try {
+        const pwsState = await getPrivateWorkspaceWindowState();
+        if (typeof pwsState?.windowId === 'number' && chrome.windows?.remove) {
+            await chrome.windows.remove(pwsState.windowId).catch(() => {});
+            const store = chrome.storage?.session;
+            const key = privateWorkspaceApi()?.PRIVATE_WORKSPACE_WINDOW_KEY || 'assistantPrivateWorkspaceWindow';
+            await store?.remove?.(key)?.catch?.(() => {});
+            closed += 1;
+        }
+    } catch { /* Window may already be closed. */ }
+    try {
+        if (chrome.tabs?.query && chrome.tabs?.remove && typeof chrome.runtime?.getURL === 'function') {
+            const historyUrl = chrome.runtime.getURL('history.html');
+            const pwsUrl = chrome.runtime.getURL('private-workspace.html');
+            const tabs = await chrome.tabs.query({}).catch(() => []);
+            for (const tab of tabs) {
+                if (!Number.isInteger(tab?.id) || typeof tab?.url !== 'string') continue;
+                if (tab.url === historyUrl || tab.url === pwsUrl) {
+                    await chrome.tabs.remove(tab.id!).catch(() => {});
+                    closed += 1;
+                }
+            }
+        }
+    } catch { /* Optional in minimal unit harnesses. */ }
+    return closed;
+}
+
+async function probeBackendHealthForSync(): Promise<{ ok: boolean; status: 'connected' | 'auth_required' | 'offline' | 'unknown'; version: string; checkedAt: number }> {
+    const checkedAt = Date.now();
+    try {
+        const conn = await backendConnection();
+        const signal = typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(5000) : undefined;
+        const response = await fetch(`${conn.url}/health`, {
+            method: 'GET',
+            headers: conn.token ? { Authorization: `Bearer ${conn.token}` } : {},
+            redirect: 'error',
+            ...(signal ? { signal } : {}),
+        });
+        if (response.status === 401 || response.status === 403) {
+            return { ok: false, status: 'auth_required', version: '', checkedAt };
+        }
+        if (!response.ok) {
+            return { ok: false, status: 'offline', version: '', checkedAt };
+        }
+        let data: any = {};
+        try {
+            const txt = await response.text();
+            data = txt ? JSON.parse(txt) : {};
+        } catch { data = {}; }
+        return {
+            ok: true,
+            status: 'connected',
+            version: typeof data?.version === 'string' ? data.version.slice(0, 32) : '',
+            checkedAt,
+        };
+    } catch {
+        return { ok: false, status: 'offline', version: '', checkedAt };
+    }
+}
+
 async function activatePrivacyMode(options: {
-    mode?: 'privacy' | 'share-safe';
+    mode?: 'privacy' | 'share-safe' | 'recording';
     reason?: string;
     shareSessionSource?: string;
     sessionId?: string;
     closeDetached?: boolean;
+    closeAuxiliaryWindows?: boolean;
 }) {
     return serializePrivacyTransition(async () => {
         await ensurePrivacyLoaded();
-        const mode: 'privacy' | 'share-safe' = options.mode === 'share-safe' ? 'share-safe' : 'privacy';
-        const reason = String(options.reason || (mode === 'share-safe' ? 'Share-Safe Mode activated' : 'Privacy Mode activated')).slice(0, 180);
+        const mode: 'privacy' | 'share-safe' | 'recording' =
+            options.mode === 'recording'
+                ? 'recording'
+                : (options.mode === 'share-safe' ? 'share-safe' : 'privacy');
+        const isRecording = mode === 'recording';
+        const defaultReason = isRecording
+            ? 'Recording Privacy Mode started (manual)'
+            : (mode === 'share-safe' ? 'Share-Safe Mode activated' : 'Privacy Mode activated');
+        const reason = String(options.reason || defaultReason).slice(0, 180);
         const shareSessionSource = typeof options.shareSessionSource === 'string' ? options.shareSessionSource.slice(0, 64) : 'manual';
         const shareSessionActive = shareSessionSource === 'presentation-workspace' || shareSessionSource === 'media-stream';
         const sessionId = typeof options.sessionId === 'string' && options.sessionId
@@ -451,11 +546,14 @@ async function activatePrivacyMode(options: {
             : (shareSessionActive ? (typeof crypto?.randomUUID === 'function' ? crypto.randomUUID() : `share_${Date.now()}`) : '');
         const activatedAt = Date.now();
 
-        // Step 1: PRIVACY_ACTIVATED (locks all AI/capture/automation gates immediately)
         await advancePrivacyPhase('PRIVACY_ACTIVATED', reason, {
             mode,
             aiPaused: true,
-            shareSafeActive: mode === 'share-safe' || Boolean(privacyStateCache.shareSafeActive && isPrivacyPausedNow()),
+            shareSafeActive: mode === 'share-safe' || (!isRecording && Boolean(privacyStateCache.shareSafeActive && isPrivacyPausedNow())),
+            recordingPrivacyActive: isRecording,
+            recordingSessionActive: isRecording,
+            recordingSource: isRecording ? shareSessionSource : '',
+            recordingStoppedAt: isRecording ? null : privacyStateCache.recordingStoppedAt,
             shareSessionActive: shareSessionActive || Boolean(privacyStateCache.shareSessionActive),
             shareSessionSource: shareSessionActive ? shareSessionSource : (privacyStateCache.shareSessionSource || shareSessionSource),
             activeSessionId: sessionId || privacyStateCache.activeSessionId || '',
@@ -466,14 +564,13 @@ async function activatePrivacyMode(options: {
         });
         void updatePrivacyBadge();
 
-        // Step 2: STOPPING_AI (abort every in-flight AI / Agentic network request & record safe metadata ledger)
         const cancelledEntries = abortActiveAiRequests(reason);
         const cancelledAi = cancelledEntries.length;
         for (const entry of cancelledEntries) {
             await recordInterruptedMetadata({
                 kind: entry.path.startsWith('/agent') ? 'agentic' : 'ai-request',
                 path: entry.path,
-                label: `Interrupted request (${entry.path}) during ${mode === 'share-safe' ? 'Share-Safe' : 'Privacy'} Mode`,
+                label: `Interrupted request (${entry.path}) during ${isRecording ? 'Recording Privacy' : (mode === 'share-safe' ? 'Share-Safe' : 'Privacy')} Mode`,
                 tabId: entry.tabId ?? null,
                 origin: entry.origin || '',
                 dedupeKey: entry.dedupeKey,
@@ -481,7 +578,6 @@ async function activatePrivacyMode(options: {
         }
         await advancePrivacyPhase('STOPPING_AI', `Cancelled ${cancelledAi} active AI request(s)`);
 
-        // Step 3: CANCELLING_AUTOMATION (stop tab automation, journals, agentic monitors, close sidebar/detached panel)
         const broadcastRes = await broadcastPrivacyState('stop');
         if (broadcastRes.stoppedAutomation > 0) {
             await recordInterruptedMetadata({
@@ -491,28 +587,70 @@ async function activatePrivacyMode(options: {
         }
         const shouldCloseDetached = options.closeDetached !== false && shareSessionSource !== 'presentation-workspace';
         const closedDetached = shouldCloseDetached ? await closeDetachedPanelForPrivacy() : false;
-        await advancePrivacyPhase('CANCELLING_AUTOMATION', `Stopped automation on ${broadcastRes.tabCount} tab(s)`);
+        const closedAux = isRecording && options.closeAuxiliaryWindows !== false
+            ? await closeAuxiliaryWindowsForRecording()
+            : 0;
+        const closedWindowsCount = (closedDetached ? 1 : 0) + closedAux;
+        await advancePrivacyPhase('CANCELLING_AUTOMATION', `Stopped automation on ${broadcastRes.tabCount} tab(s)${closedWindowsCount ? `; closed ${closedWindowsCount} window(s)` : ''}`);
 
-        // Step 4: CLEARING_DATA (clear temporary sensitive screenshots, page context, and session state; preserve preferences)
         let clearedItems: string[] = [];
         if (privacySettingsCache.clearTempDataOnPrivacy !== false) {
             clearedItems = await clearTemporarySensitiveStorage();
+            if (isRecording && chrome.tabs?.query) {
+                const tabs = await chrome.tabs.query({}).catch(() => []);
+                await Promise.all(tabs.map(tab => Number.isInteger(tab?.id)
+                    ? chrome.tabs.sendMessage(tab.id!, { action: 'privacy:clearTabTempData' }, { frameId: 0 }).catch(() => null)
+                    : null));
+            }
         }
-        const totalInterrupted = cancelledAi + broadcastRes.stoppedAutomation + (closedDetached ? 1 : 0);
+        const totalInterrupted = cancelledAi + broadcastRes.stoppedAutomation + closedWindowsCount;
         const summaryParts: string[] = [];
         if (cancelledAi) summaryParts.push(`${cancelledAi} AI request${cancelledAi === 1 ? '' : 's'} cancelled`);
         if (broadcastRes.stoppedAutomation) summaryParts.push(`${broadcastRes.stoppedAutomation} tab task${broadcastRes.stoppedAutomation === 1 ? '' : 's'} stopped`);
         if (closedDetached) summaryParts.push('separate panel closed');
+        if (closedAux) summaryParts.push(`${closedAux} auxiliary window${closedAux === 1 ? '' : 's'} closed`);
         const interruptedTaskSummary = summaryParts.length ? summaryParts.join(', ') : 'All AI & automation gates paused';
         await advancePrivacyPhase('CLEARING_DATA', clearedItems.length ? `Cleared ${clearedItems.length} temp cache key(s)` : 'Temp cache cleanup skipped per setting', {
+            closedWindowsCount,
             lastClearedAt: clearedItems.length ? Date.now() : privacyStateCache.lastClearedAt,
             lastClearedItems: clearedItems.length ? clearedItems : privacyStateCache.lastClearedItems,
             interruptedTasksCount: totalInterrupted,
             interruptedTaskSummary,
         });
 
-        // Step 5: WAITING_FOR_USER_AUTH (stay locked until explicit user restoration)
-        await advancePrivacyPhase('WAITING_FOR_USER_AUTH', 'Waiting for explicit user authorization to restore');
+        await advancePrivacyPhase('WAITING_FOR_USER_AUTH', isRecording
+            ? 'Recording Privacy Mode locked — stop recording & confirm restore when done'
+            : 'Waiting for explicit user authorization to restore');
+        void updatePrivacyBadge();
+        await broadcastPrivacyState();
+        return privacyStatusPayload();
+    });
+}
+
+async function stopRecordingPrivacySession(source = 'manual', _sessionId?: string) {
+    return serializePrivacyTransition(async () => {
+        await ensurePrivacyLoaded();
+        if (!isRecordingPrivacyNow()) {
+            return { ok: false, status: 409, error: 'Recording Privacy Mode is not active.' };
+        }
+        const now = Date.now();
+        const api = privacyApi();
+        const detail = `Recording stopped (${source}) — awaiting explicit confirmation to restore`;
+        const nextActivity = api?.appendActivity
+            ? api.appendActivity(privacyStateCache, 'RECORDING_STOPPED', detail, now)
+            : (privacyStateCache.activityLog || []);
+        privacyStateCache = {
+            ...privacyStateCache,
+            recordingSessionActive: false,
+            recordingStoppedAt: now,
+            shareSessionActive: false,
+            activeSessions: [],
+            awaitingRestoreAfterShare: true,
+            activationReason: 'Recording stopped. Confirm Restore Assistant to reconnect backend and show UI.',
+            updatedAt: now,
+            activityLog: nextActivity,
+        };
+        await persistPrivacyState(privacyStateCache);
         void updatePrivacyBadge();
         await broadcastPrivacyState();
         return privacyStatusPayload();
@@ -697,7 +835,11 @@ async function markShareSessionEnded(source = 'media-stream', sessionId?: string
     });
 }
 
-async function restoreNormalMode(authorized: boolean, source = 'user') {
+async function restoreNormalMode(
+    authorized: boolean,
+    source = 'user',
+    options?: { verifyHealth?: boolean; restoreUi?: boolean },
+) {
     return serializePrivacyTransition(async () => {
         await ensurePrivacyLoaded();
         if (authorized !== true) {
@@ -709,11 +851,22 @@ async function restoreNormalMode(authorized: boolean, source = 'user') {
         if (privacyStateCache.phase !== 'WAITING_FOR_USER_AUTH') {
             return { ok: false, status: 409, error: `Cannot restore while Assistant is in state ${privacyStateCache.phase}.` };
         }
+        const wasRecording = isRecordingPrivacyNow();
         await advancePrivacyPhase('RESTORING_NORMAL', `Authorized by ${source}`, {}, true);
-        await advancePrivacyPhase('NORMAL', 'Restored Normal Mode (queued tasks are not auto-restarted)', {}, true);
+        const backendHealth = (options?.verifyHealth || wasRecording)
+            ? await probeBackendHealthForSync()
+            : null;
+        await advancePrivacyPhase(
+            'NORMAL',
+            wasRecording
+                ? `Restored from Recording Privacy Mode (backend: ${backendHealth?.status || 'unchecked'}; queued tasks not auto-restarted)`
+                : 'Restored Normal Mode (queued tasks are not auto-restarted)',
+            backendHealth ? { lastBackendHealthCheck: backendHealth } : {},
+            true,
+        );
         void updatePrivacyBadge();
-        await broadcastPrivacyState('restored');
-        return privacyStatusPayload();
+        await broadcastPrivacyState('restored', { restoreUi: Boolean(options?.restoreUi || wasRecording) });
+        return { ...privacyStatusPayload(), ...(backendHealth ? { backendHealth } : {}) };
     });
 }
 
@@ -1281,6 +1434,56 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         })().then(sendResponse).catch(error => sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }));
         return true;
     }
+    if (request.action.startsWith('recording:')) {
+        if (sender.id !== chrome.runtime.id) {
+            sendResponse({ ok: false, error: 'Blocked untrusted recording sender.' });
+            return false;
+        }
+        const isExtensionPage = isTrustedExtensionOrigin(sender);
+        (async () => {
+            await ensurePrivacyLoaded();
+            if (request.action === 'recording:getStatus') {
+                return privacyStatusPayload();
+            }
+            if (request.action === 'recording:clearTemp') {
+                if (!isExtensionPage) {
+                    return { ok: false, status: 403, error: 'Open popup or Private Workspace to clear temporary data.' };
+                }
+                return await userClearSensitiveData('temp', sender);
+            }
+            if (request.action === 'recording:start') {
+                if (!isExtensionPage) {
+                    return { ok: false, status: 403, error: 'Open popup or Private Workspace to start Recording Privacy Mode.' };
+                }
+                return await activatePrivacyMode({
+                    mode: 'recording',
+                    reason: typeof request.reason === 'string' && request.reason.trim()
+                        ? request.reason
+                        : 'Recording Privacy Mode started (manual)',
+                    shareSessionSource: typeof request.shareSessionSource === 'string' ? request.shareSessionSource : 'manual',
+                    sessionId: typeof request.sessionId === 'string' ? request.sessionId : undefined,
+                    closeAuxiliaryWindows: request.closeAuxiliaryWindows !== false,
+                });
+            }
+            if (request.action === 'recording:stop') {
+                if (!isExtensionPage) {
+                    return { ok: false, status: 403, error: 'Open popup or Private Workspace to stop Recording Privacy Mode.' };
+                }
+                return await stopRecordingPrivacySession(
+                    typeof request.shareSessionSource === 'string' ? request.shareSessionSource : 'manual',
+                    typeof request.sessionId === 'string' ? request.sessionId : undefined,
+                );
+            }
+            if (request.action === 'recording:restore') {
+                if (!isExtensionPage || request.confirmed !== true || request.authorized !== true) {
+                    return { ok: false, status: 403, error: 'Explicit user confirmation is required to restore from Recording Privacy Mode.' };
+                }
+                return await restoreNormalMode(true, 'recording-restore-confirmed', { verifyHealth: true, restoreUi: true });
+            }
+            return { ok: false, error: `Unknown recording action: ${request.action}` };
+        })().then(sendResponse).catch(error => sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+        return true;
+    }
     if (request.action.startsWith('collaborative:')) {
         if (sender.id !== chrome.runtime.id) {
             sendResponse({ ok: false, error: 'Blocked untrusted collaborative sender.' });
@@ -1339,10 +1542,11 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
             if (request.action === 'privacy:getState') return privacyStatusPayload();
             if (request.action === 'privacy:activate') {
                 return await activatePrivacyMode({
-                    mode: request.mode === 'share-safe' ? 'share-safe' : 'privacy',
+                    mode: request.mode === 'recording' ? 'recording' : (request.mode === 'share-safe' ? 'share-safe' : 'privacy'),
                     reason: typeof request.reason === 'string' ? request.reason : undefined,
                     shareSessionSource: typeof request.shareSessionSource === 'string' ? request.shareSessionSource : 'manual',
                     sessionId: typeof request.sessionId === 'string' ? request.sessionId : undefined,
+                    closeAuxiliaryWindows: request.closeAuxiliaryWindows,
                 });
             }
             if (request.action === 'privacy:toggle') {
@@ -1382,6 +1586,12 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                 });
             }
             if (request.action === 'privacy:shareSessionEnded') {
+                if (isRecordingPrivacyNow()) {
+                    return await stopRecordingPrivacySession(
+                        typeof request.shareSessionSource === 'string' ? request.shareSessionSource : 'media-stream',
+                        typeof request.sessionId === 'string' ? request.sessionId : undefined,
+                    );
+                }
                 return await markShareSessionEnded(
                     typeof request.shareSessionSource === 'string' ? request.shareSessionSource : 'media-stream',
                     typeof request.sessionId === 'string' ? request.sessionId : undefined,
@@ -1733,14 +1943,20 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
             && sender.url === chrome.runtime.getURL('history.html'))
             || (isCollaborativeNow() && request.path === '/health' && method === 'GET');
         if (isPrivacyPausedNow() && !allowWhilePaused) {
+            const isRec = isRecordingPrivacyNow();
+            const code = isCollaborativeNow()
+                ? 'collaborative_ai_paused'
+                : (isRec ? 'recording_privacy_mode_active' : 'privacy_mode_active');
             const msg = isCollaborativeNow()
                 ? 'AI processing is paused by user in Collaborative Mode.'
-                : 'Privacy Mode is active. AI processing and background network requests are paused.';
+                : (isRec
+                    ? 'Recording Privacy Mode is active. AI processing and background network requests are paused.'
+                    : 'Privacy Mode is active. AI processing and background network requests are paused.');
             sendResponse({
                 ok: false,
                 status: 423,
                 error: msg,
-                data: { detail: { code: isCollaborativeNow() ? 'collaborative_ai_paused' : 'privacy_mode_active', message: msg } },
+                data: { detail: { code, message: msg } },
             });
             return false;
         }

@@ -16,6 +16,7 @@
     const sessionDetailEl = document.getElementById('pws-session-detail');
     const privacyBtn = document.querySelector<HTMLButtonElement>('#pws-privacy-btn');
     const shareSafeBtn = document.querySelector<HTMLButtonElement>('#pws-share-safe-btn');
+    const recordingBtn = document.querySelector<HTMLButtonElement>('#pws-recording-btn');
     const collabBtn = document.querySelector<HTMLButtonElement>('#pws-collab-btn');
     const collabConsentRow = document.getElementById('pws-collab-consent-row');
     const collabConsentBox = document.querySelector<HTMLInputElement>('#pws-collab-consent');
@@ -76,6 +77,7 @@
 
     const privacyCheckMap: Array<[string, string]> = [
         ['#pws-close-sidebar', 'closeSidebarOnPrivacy'],
+        ['#pws-close-aux-recording', 'closeAuxiliaryWindowsOnRecording'],
         ['#pws-clear-temp', 'clearTempDataOnPrivacy'],
         ['#pws-auto-pw', 'autoPauseOnPresentationStart'],
         ['#pws-redact-keys', 'redactApiKeys'],
@@ -409,9 +411,12 @@
         const isFullLock = privApi()?.isFullPrivacyLocked
             ? privApi().isFullPrivacyLocked(privacyState)
             : Boolean(privacyState?.phase && privacyState.phase !== 'NORMAL' && privacyState.phase !== 'COLLABORATIVE_ACTIVE');
+        const isRecording = privApi()?.isRecordingPrivacy
+            ? privApi().isRecordingPrivacy(privacyState)
+            : (isFullLock && Boolean(privacyState?.recordingPrivacyActive || privacyState?.mode === 'recording'));
         const paused = privApi()?.isPaused ? privApi().isPaused(privacyState) : Boolean(privacyState?.aiPaused || isFullLock);
-        const isShareSafe = isFullLock && (privacyState?.shareSafeActive || privacyState?.mode === 'share-safe');
-        const modeClass = isCollab ? 'collaborative' : (!isFullLock ? 'normal' : (isShareSafe ? 'share-safe' : 'privacy'));
+        const isShareSafe = isFullLock && !isRecording && (privacyState?.shareSafeActive || privacyState?.mode === 'share-safe');
+        const modeClass = isCollab ? 'collaborative' : (isRecording ? 'recording' : (!isFullLock ? 'normal' : (isShareSafe ? 'share-safe' : 'privacy')));
         const sessions: any[] = Array.isArray(privacyState?.activeSessions) ? privacyState.activeSessions : [];
         const autoEnabled = privacyState?.automationEnabled !== false;
         applyThemeFromSettings(data?.theme);
@@ -555,6 +560,13 @@
         const res = await sendBg({ action: 'privacy:activate', mode: 'share-safe', reason: 'Activated Share-Safe from Private Workspace' });
         if (res?.ok) {
             setBanner('Share-Safe Mode active. Ready for sharing.');
+            await loadSnapshot();
+        }
+    });
+    recordingBtn?.addEventListener('click', async () => {
+        const res = await sendBg({ action: 'recording:start', reason: 'Started Recording Privacy Mode from Private Workspace', shareSessionSource: 'manual' });
+        if (res?.ok) {
+            setBanner('Recording Privacy Mode active. AI paused, floating panel closed, temporary data cleared.');
             await loadSnapshot();
         }
     });

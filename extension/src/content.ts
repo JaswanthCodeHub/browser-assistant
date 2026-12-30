@@ -477,13 +477,18 @@ function mountJournalCountdown(signal: AbortSignal) {
         const api = privacyApi();
         const label = api?.formatPrivacyStatusLabel
             ? api.formatPrivacyStatusLabel(privacyState)
-            : (privacyState?.shareSafeActive ? 'Share-Safe Mode' : 'Privacy Mode');
-        const isShareSafe = Boolean(privacyState?.shareSafeActive || privacyState?.mode === 'share-safe');
-        const sessionText = privacyState?.shareSessionActive
-            ? `Active session: ${privacyState.shareSessionSource === 'presentation-workspace' ? 'Presentation Workspace' : 'Browser screen share'}`
-            : privacyState?.awaitingRestoreAfterShare
-                ? 'Sharing ended · Waiting for your authorization to restore'
-                : 'Manual lock · External sharing apps require manual toggle';
+            : (privacyState?.recordingPrivacyActive ? 'Recording Privacy Mode' : (privacyState?.shareSafeActive ? 'Share-Safe Mode' : 'Privacy Mode'));
+        const isRecording = Boolean(privacyState?.recordingPrivacyActive || privacyState?.mode === 'recording');
+        const isShareSafe = !isRecording && Boolean(privacyState?.shareSafeActive || privacyState?.mode === 'share-safe');
+        const sessionText = isRecording
+            ? (privacyState?.recordingSessionActive
+                ? 'Recording Privacy active · External recorders require manual activation'
+                : 'Recording stopped · Confirm Restore Assistant in the popup to reconnect')
+            : privacyState?.shareSessionActive
+                ? `Active session: ${privacyState.shareSessionSource === 'presentation-workspace' ? 'Presentation Workspace' : 'Browser screen share'}`
+                : privacyState?.awaitingRestoreAfterShare
+                    ? 'Sharing ended · Waiting for your authorization to restore'
+                    : 'Manual lock · External sharing apps require manual toggle';
         const interruptedText = privacyState?.interruptedTaskSummary
             ? escapeHtml(privacyState.interruptedTaskSummary)
             : 'All AI requests, captures, and automation are paused.';
@@ -491,7 +496,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             <div class="assistant-tab assistant-privacy-locked" id="assistant-panel" role="dialog" aria-label="${escapeHtml(label)}">
                 <div class="assistant-header">
                     <div class="assistant-title-row">
-                        <span class="assistant-mark" aria-hidden="true">${isShareSafe ? 'SH' : 'PR'}</span>
+                        <span class="assistant-mark" aria-hidden="true">${isRecording ? 'RC' : (isShareSafe ? 'SH' : 'PR')}</span>
                         <h3 class="assistant-title">${escapeHtml(label)}</h3>
                     </div>
                     <div class="assistant-header-actions">
@@ -499,7 +504,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                     </div>
                 </div>
                 <div class="assistant-privacy-body">
-                    <div class="assistant-privacy-pill ${isShareSafe ? 'share-safe' : 'privacy'}" role="status">
+                    <div class="assistant-privacy-pill ${isRecording ? 'recording' : (isShareSafe ? 'share-safe' : 'privacy')}" role="status">
                         <span class="assistant-privacy-dot" aria-hidden="true"></span>
                         <strong>AI Processing Paused</strong>
                     </div>
@@ -1198,9 +1203,16 @@ function mountJournalCountdown(signal: AbortSignal) {
                 syncCollaborativeDisclosure();
                 if (isFullPrivacyLocked()) {
                     applyPrivacyEnforcement(privacyState, { closeSidebar: !wasLocked, clearTempData: false });
-                } else if (wasLocked) {
+                } else if (wasLocked || (request.restoreUi && !isFullPrivacyLocked())) {
                     if (journalCountdownBadge) journalCountdownBadge.style.display = '';
-                    if (!isCollapsed && !isHidden) render();
+                    if (request.restoreUi && isHidden) {
+                        isHidden = false;
+                        isCollapsed = true;
+                        root.style.display = '';
+                        render();
+                    } else if (!isCollapsed && !isHidden) {
+                        render();
+                    }
                 } else if (isCollaborativeMode() && privacyState?.automationEnabled === false) {
                     stopRunningAutomationOnly();
                 }
@@ -4879,10 +4891,14 @@ function mountJournalCountdown(signal: AbortSignal) {
                 renderPrivacyLockedPanel();
                 return;
             }
-            const isShareSafe = Boolean(privacyState?.shareSafeActive || privacyState?.mode === 'share-safe');
+            const isRecording = Boolean(privacyState?.recordingPrivacyActive || privacyState?.mode === 'recording');
+            const isShareSafe = !isRecording && Boolean(privacyState?.shareSafeActive || privacyState?.mode === 'share-safe');
+            const badgeCls = isRecording ? 'recording' : (isShareSafe ? 'share-safe' : 'privacy');
+            const badgeText = isRecording ? 'REC' : (isShareSafe ? 'SHS' : 'PRV');
+            const badgeLabel = isRecording ? 'Recording Privacy Mode Active' : (isShareSafe ? 'Share-Safe Mode Active' : 'Privacy Mode Active');
             root.innerHTML = `
-                <button class="assistant-tab collapsed assistant-privacy-badge ${isShareSafe ? 'share-safe' : 'privacy'}" id="assistant-trigger" type="button" aria-label="${isShareSafe ? 'Share-Safe Mode Active' : 'Privacy Mode Active'}" title="${isShareSafe ? 'Share-Safe Mode Active (AI Paused)' : 'Privacy Mode Active (AI Paused)'}">
-                    <span class="assistant-mark" aria-hidden="true">${isShareSafe ? 'SHS' : 'PRV'}</span>
+                <button class="assistant-tab collapsed assistant-privacy-badge ${badgeCls}" id="assistant-trigger" type="button" aria-label="${badgeLabel}" title="${badgeLabel} (AI Paused)">
+                    <span class="assistant-mark" aria-hidden="true">${badgeText}</span>
                 </button>
             `;
             document.getElementById('assistant-trigger').onclick = () => { openPanel(); };

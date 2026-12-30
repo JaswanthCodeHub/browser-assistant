@@ -502,6 +502,21 @@ if (separatePanelButton) {
     const interruptedEl = document.getElementById('privacy-interrupted-summary');
     const privacyToggleBtn = document.querySelector<HTMLButtonElement>('#privacy-toggle-btn');
     const shareSafeToggleBtn = document.querySelector<HTMLButtonElement>('#share-safe-toggle-btn');
+    const recordingStartBtn = document.querySelector<HTMLButtonElement>('#recording-start-btn');
+    const recordingPanel = document.getElementById('recording-status-panel');
+    const recordingStatusToggleBtn = document.querySelector<HTMLButtonElement>('#recording-status-toggle-btn');
+    const recordingStatusGrid = document.getElementById('recording-status-grid');
+    const recValState = document.getElementById('rec-val-state');
+    const recValSource = document.getElementById('rec-val-source');
+    const recValWindows = document.getElementById('rec-val-windows');
+    const recValBackend = document.getElementById('rec-val-backend');
+    const recValReason = document.getElementById('rec-val-reason');
+    const recordingStopBtn = document.querySelector<HTMLButtonElement>('#recording-stop-btn');
+    const recordingClearTempBtn = document.querySelector<HTMLButtonElement>('#recording-clear-temp-btn');
+    const recordingRestoreBtn = document.querySelector<HTMLButtonElement>('#recording-restore-btn');
+    const recordingRestoreConfirm = document.getElementById('recording-restore-confirm');
+    const recordingRestoreConfirmYes = document.querySelector<HTMLButtonElement>('#recording-restore-confirm-yes');
+    const recordingRestoreConfirmNo = document.querySelector<HTMLButtonElement>('#recording-restore-confirm-no');
     const collabModeBtn = document.querySelector<HTMLButtonElement>('#collaborative-mode-btn');
     const collabConsentRow = document.getElementById('collaborative-consent-row');
     const collabConsentBox = document.querySelector<HTMLInputElement>('#collaborative-consent-checkbox');
@@ -534,6 +549,7 @@ if (separatePanelButton) {
 
     const settingInputs: Array<[string, string]> = [
         ['#privacy-close-sidebar', 'closeSidebarOnPrivacy'],
+        ['#privacy-close-aux-recording', 'closeAuxiliaryWindowsOnRecording'],
         ['#privacy-clear-temp', 'clearTempDataOnPrivacy'],
         ['#privacy-auto-pw', 'autoPauseOnPresentationStart'],
         ['#privacy-redact-keys', 'redactApiKeys'],
@@ -613,9 +629,12 @@ if (separatePanelButton) {
         const isFullLock = api?.isFullPrivacyLocked
             ? api.isFullPrivacyLocked(state)
             : Boolean(state.phase && state.phase !== 'NORMAL' && state.phase !== 'COLLABORATIVE_ACTIVE');
+        const isRecording = api?.isRecordingPrivacy
+            ? api.isRecordingPrivacy(state)
+            : (isFullLock && Boolean(state.recordingPrivacyActive || state.mode === 'recording'));
         const paused = api?.isPaused ? api.isPaused(state) : Boolean(state.aiPaused || isFullLock);
-        const isShareSafe = isFullLock && (state.shareSafeActive || state.mode === 'share-safe');
-        const modeClass = isCollab ? 'collaborative' : (!isFullLock ? 'normal' : (isShareSafe ? 'share-safe' : 'privacy'));
+        const isShareSafe = isFullLock && !isRecording && (state.shareSafeActive || state.mode === 'share-safe');
+        const modeClass = isCollab ? 'collaborative' : (isRecording ? 'recording' : (!isFullLock ? 'normal' : (isShareSafe ? 'share-safe' : 'privacy')));
         const sessions: any[] = Array.isArray(state.activeSessions) ? state.activeSessions : [];
         const sessionCount = sessions.length;
         const autoEnabled = state.automationEnabled !== false;
@@ -624,11 +643,13 @@ if (separatePanelButton) {
         badge.className = `privacy-badge ${modeClass}`;
         badge.textContent = api?.formatPrivacyStatusLabel
             ? api.formatPrivacyStatusLabel(state)
-            : (isCollab ? 'Collaborative Mode' : (!isFullLock ? 'Normal Mode' : (isShareSafe ? 'Share-Safe Mode' : 'Privacy Mode')));
+            : (isCollab ? 'Collaborative Mode' : (isRecording ? 'Recording Privacy Mode' : (!isFullLock ? 'Normal Mode' : (isShareSafe ? 'Share-Safe Mode' : 'Privacy Mode'))));
         if (subtitle) {
             subtitle.textContent = isCollab
                 ? (paused ? 'Collaborative · AI Processing Paused' : 'Collaborative · AI Processing RUNNING')
-                : (paused ? 'AI Processing Paused' : 'AI Processing Ready');
+                : (isRecording
+                    ? (state.recordingSessionActive ? 'Recording Active · AI Processing Paused' : 'Recording Stopped · Confirm Restore')
+                    : (paused ? 'AI Processing Paused' : 'AI Processing Ready'));
         }
         if (sessionStatus) {
             const parts: string[] = [];
@@ -636,6 +657,10 @@ if (separatePanelButton) {
                 parts.push(sessionCount > 0
                     ? `Active session(s): ${sessionCount} · Visible disclosure ON`
                     : 'Manual Collaborative Mode · Visible disclosure ON');
+            } else if (isRecording) {
+                parts.push(state.recordingSessionActive
+                    ? `Recording Privacy active (${state.recordingSource === 'media-stream' ? 'browser capture' : 'manual'})`
+                    : 'Recording stopped · Explicit confirmation required to restore');
             } else if (state.shareSessionActive) {
                 parts.push(state.shareSessionSource === 'presentation-workspace'
                     ? 'Active session: Presentation Workspace'
@@ -662,14 +687,50 @@ if (separatePanelButton) {
             }
         }
         if (privacyToggleBtn) {
-            privacyToggleBtn.textContent = isFullLock && !isShareSafe ? 'Privacy Active' : 'Privacy Mode';
-            privacyToggleBtn.setAttribute('aria-pressed', String(isFullLock && !isShareSafe));
-            privacyToggleBtn.classList.toggle('active', isFullLock && !isShareSafe);
+            privacyToggleBtn.textContent = isFullLock && !isShareSafe && !isRecording ? 'Privacy Active' : 'Privacy Mode';
+            privacyToggleBtn.setAttribute('aria-pressed', String(isFullLock && !isShareSafe && !isRecording));
+            privacyToggleBtn.classList.toggle('active', isFullLock && !isShareSafe && !isRecording);
         }
         if (shareSafeToggleBtn) {
             shareSafeToggleBtn.textContent = isShareSafe ? 'Share-Safe Active' : 'Share-Safe Mode';
             shareSafeToggleBtn.setAttribute('aria-pressed', String(isShareSafe));
             shareSafeToggleBtn.classList.toggle('active', isShareSafe);
+        }
+        if (recordingStartBtn) {
+            recordingStartBtn.textContent = isRecording
+                ? (state.recordingSessionActive ? 'Recording Privacy Active' : 'Recording Stopped (Locked)')
+                : 'Start Recording Privacy Mode';
+            recordingStartBtn.setAttribute('aria-pressed', String(isRecording));
+            recordingStartBtn.classList.toggle('active', isRecording);
+        }
+        if (recordingPanel) recordingPanel.hidden = !isRecording;
+        if (isRecording) {
+            if (recValState) {
+                recValState.textContent = state.recordingSessionActive ? 'ACTIVE' : 'STOPPED';
+                recValState.className = `col-val ${state.recordingSessionActive ? 'off' : 'warn'}`;
+            }
+            if (recValSource) {
+                recValSource.textContent = state.recordingSource === 'media-stream'
+                    ? 'BROWSER SHARE'
+                    : (state.recordingSource === 'presentation-workspace' ? 'PRESENTATION' : 'MANUAL');
+            }
+            if (recValWindows) recValWindows.textContent = String(state.closedWindowsCount || 0);
+            if (recValBackend) {
+                recValBackend.textContent = state.phase === 'WAITING_FOR_USER_AUTH' ? 'PAUSED (SYNCED)' : 'PAUSING';
+                recValBackend.className = 'col-val warn';
+            }
+            if (recValReason) {
+                const clearedNote = state.lastClearedAt
+                    ? ` · Temp cleared ${new Date(state.lastClearedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                    : '';
+                recValReason.textContent = `${state.activationReason || 'Recording Privacy Mode paused AI processing.'}${clearedNote}`;
+            }
+            if (recordingStopBtn) {
+                recordingStopBtn.disabled = state.recordingSessionActive === false;
+                recordingStopBtn.textContent = state.recordingSessionActive === false ? 'Recording Stopped' : 'Stop Recording Privacy Mode';
+            }
+        } else if (recordingRestoreConfirm) {
+            recordingRestoreConfirm.hidden = true;
         }
         if (collabModeBtn) {
             collabModeBtn.textContent = isCollab ? 'Collaborative Active' : 'Collaborative Mode';
@@ -703,7 +764,7 @@ if (separatePanelButton) {
             updateCollabBackendField();
         }
         if (restoreBtn) {
-            restoreBtn.hidden = !isFullLock;
+            restoreBtn.hidden = !isFullLock || isRecording;
             restoreBtn.disabled = state.phase !== 'WAITING_FOR_USER_AUTH' && isFullLock;
         }
         if (shareStreamBtn) {
@@ -723,7 +784,7 @@ if (separatePanelButton) {
         }
         if (el) {
             if (isFullLock) {
-                el.textContent = 'paused (Privacy Mode)';
+                el.textContent = isRecording ? 'paused (Recording Privacy Mode)' : 'paused (Privacy Mode)';
                 el.className = 'paused';
                 lastBackendState = 'paused';
                 updateCollabBackendField();
@@ -776,6 +837,67 @@ if (separatePanelButton) {
                 if (res?.ok) setStatusMsg('Share-Safe Mode active. Ready to share safely.');
             });
         }
+    });
+
+    recordingStartBtn?.addEventListener('click', () => {
+        const isRec = pApi()?.isRecordingPrivacy ? pApi().isRecordingPrivacy(currentState) : false;
+        if (isRec) {
+            setStatusMsg('Recording Privacy Mode is already active. Use Stop Recording Privacy Mode, then Restore Assistant.');
+            return;
+        }
+        const firstSessionId = activeShareStreams.keys().next().value;
+        void sendPrivacy({
+            action: 'recording:start',
+            shareSessionSource: firstSessionId ? 'media-stream' : 'manual',
+            sessionId: firstSessionId,
+            reason: firstSessionId
+                ? 'Recording Privacy Mode started with linked browser screen share'
+                : 'Recording Privacy Mode started (manual)',
+        }).then(res => {
+            if (res?.ok) setStatusMsg('Recording Privacy Mode active. AI paused, panels/windows closed, and temporary data cleared.');
+        });
+    });
+
+    recordingStatusToggleBtn?.addEventListener('click', () => {
+        if (!recordingStatusGrid) return;
+        const willHide = !recordingStatusGrid.hidden;
+        recordingStatusGrid.hidden = willHide;
+        recordingStatusToggleBtn.textContent = willHide ? 'View Recording Mode Status' : 'Hide Status';
+    });
+
+    recordingStopBtn?.addEventListener('click', async () => {
+        for (const [id, stream] of activeShareStreams.entries()) {
+            for (const track of stream.getTracks()) track.stop();
+            activeShareStreams.delete(id);
+        }
+        const res = await sendPrivacy({ action: 'recording:stop', shareSessionSource: 'manual' });
+        if (res?.ok) setStatusMsg('Recording stopped. AI remains paused — click Restore Assistant and confirm when ready.');
+    });
+
+    recordingClearTempBtn?.addEventListener('click', () => {
+        void sendPrivacy({ action: 'recording:clearTemp' }).then(res => {
+            if (res?.ok) setStatusMsg(`Cleared ${Array.isArray(res.cleared) ? res.cleared.length : 0} temporary item(s). Preferences preserved.`);
+        });
+    });
+
+    recordingRestoreBtn?.addEventListener('click', () => {
+        if (recordingRestoreConfirm) recordingRestoreConfirm.hidden = false;
+    });
+    recordingRestoreConfirmNo?.addEventListener('click', () => {
+        if (recordingRestoreConfirm) recordingRestoreConfirm.hidden = true;
+    });
+    recordingRestoreConfirmYes?.addEventListener('click', () => {
+        if (recordingRestoreConfirm) recordingRestoreConfirm.hidden = true;
+        void sendPrivacy({ action: 'recording:restore', authorized: true, confirmed: true }).then(res => {
+            if (res?.ok) {
+                const bh = res.backendHealth;
+                const bhLabel = bh?.ok
+                    ? `backend online${bh.version ? ` v${bh.version}` : ''}`
+                    : (bh?.status === 'auth_required' ? 'backend requires API password' : 'backend offline');
+                setStatusMsg(`Assistant restored (${bhLabel}). Cancelled requests were NOT restarted.`);
+                checkPopupHealth();
+            }
+        });
     });
 
     collabModeBtn?.addEventListener('click', () => {

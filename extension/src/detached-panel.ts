@@ -173,7 +173,8 @@
         const isCollab = api?.isCollaborative
             ? api.isCollaborative(currentPrivacyState)
             : currentPrivacyState?.phase === 'COLLABORATIVE_ACTIVE';
-        const isShareSafe = !isCollab && Boolean(currentPrivacyState?.shareSafeActive || currentPrivacyState?.mode === 'share-safe');
+        const isRecording = !isCollab && Boolean(currentPrivacyState?.recordingPrivacyActive || currentPrivacyState?.mode === 'recording');
+        const isShareSafe = !isCollab && !isRecording && Boolean(currentPrivacyState?.shareSafeActive || currentPrivacyState?.mode === 'share-safe');
         status.textContent = `${label} · AI Processing Paused`;
         countdown.hidden = true;
         shell.replaceChildren();
@@ -183,7 +184,7 @@
         const body = document.createElement('div');
         body.className = 'assistant-privacy-body';
         const pill = document.createElement('div');
-        pill.className = `assistant-privacy-pill ${isCollab ? 'collaborative' : (isShareSafe ? 'share-safe' : 'privacy')}`;
+        pill.className = `assistant-privacy-pill ${isCollab ? 'collaborative' : (isRecording ? 'recording' : (isShareSafe ? 'share-safe' : 'privacy'))}`;
         const dot = document.createElement('span');
         dot.className = 'assistant-privacy-dot';
         const strong = document.createElement('strong');
