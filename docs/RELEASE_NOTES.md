@@ -1,3 +1,9 @@
+# Browser Assistant 3.1.6
+
+- Fixed horizontal overflow in the toolbar popup **Authorized websites** list and cleaned up overall popup card styling (`extension/src/popup.ts`, `extension/styles.css`):
+  - Converted each authorized site row into a contained two-row layout (URL + status pill on top, right-aligned `Verify` / `Revoke` buttons below) so controls always stay neatly inside the card.
+  - Widened `body.assistant-popup` to `340px`, tightened borders/padding/focus rings, and unified monochrome button, input, and checkbox alignment across all popup cards.
+
 # Browser Assistant 3.1.5
 
 - Synced explicit, backend-verified Agentic V3 origin authorizations directly into **QA Control** (`extension/src/automation-policy.ts`, `extension/src/content.ts`):

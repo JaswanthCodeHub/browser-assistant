@@ -1,3 +1,9 @@
+# 3.1.6
+
+- Fix toolbar popup **Authorized websites** horizontal overflow and polish popup UI layout (`extension/src/popup.ts`, `extension/styles.css`):
+  - Stack each authorized website entry cleanly as a two-row card (`agentic-origin-top` with origin URL + status badge, and right-aligned `agentic-origin-actions` buttons below) so `Verify` / `Revoke` buttons never overflow past card or popup borders.
+  - Widen the popup from `290px` to `340px`, add card border containment (`overflow: hidden; min-width: 0;`), align checkbox labels cleanly, and apply consistent monochrome button/input styling matching the rest of the extension.
+
 # 3.1.5
 
 - Propagate explicit, backend-verified Agentic V3 website authorizations into **QA Control** (`extension/src/automation-policy.ts`, `extension/src/content.ts`, `extension/src/assistant.d.ts`) via strict one-way sync:

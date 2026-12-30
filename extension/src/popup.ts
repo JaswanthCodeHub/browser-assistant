@@ -159,13 +159,17 @@ async function refreshAgenticOrigins() {
         const verified = backendOrigins.has(origin);
         const li = document.createElement('li');
         li.className = 'agentic-origin-row';
+        const top = document.createElement('div');
+        top.className = 'agentic-origin-top';
         const info = document.createElement('span');
         info.className = 'agentic-origin-label';
         info.textContent = origin;
+        info.title = origin;
         const badge = document.createElement('span');
         badge.className = verified ? 'agentic-origin-badge verified' : 'agentic-origin-badge';
         badge.textContent = verified ? 'Verified' : (backendAvailable ? 'Local only' : 'Unchecked');
-        const actions = document.createElement('span');
+        top.append(info, badge);
+        const actions = document.createElement('div');
         actions.className = 'agentic-origin-actions';
         if (!verified && localOrigins.includes(origin)) {
             const verifyBtn = document.createElement('button');
@@ -207,7 +211,7 @@ async function refreshAgenticOrigins() {
             await refreshAgenticOrigins();
         });
         actions.append(revokeBtn);
-        li.append(info, badge, actions);
+        li.append(top, actions);
         agenticOriginsList.append(li);
     }
     const enforcement = (res.data as {enforcement_required?: boolean})?.enforcement_required;
