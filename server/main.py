@@ -563,7 +563,7 @@ def _verify_main_mcp_oauth_token(token: str):
 
 
 _shared_agentic_orchestrator = None
-app = FastAPI(title="Browser Assistant API", version="3.1.11", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="3.1.12", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,
@@ -4266,6 +4266,12 @@ async def _solve_vision(content: VisionContent):
                 )
             if comparison:
                 system_prompt += '\n' + RELATIVE_PERCENTAGE_INSTRUCTION
+            if not is_code_scan and not sentence and not writing and not comparison and checkbox_question is None and displayed_single_choices(content.text):
+                system_prompt += (
+                    '\nFORMAT STRICTNESS: Return exactly ONE item in the JSON array for the supplied single-choice question '
+                    'with "answer":"Option X: exact option text" matching one displayed option verbatim '
+                    '(no markdown bold, no "Answer:" prefix, no extra explanation inside the answer field).'
+                )
             vision_prompt = "Identify and solve all visible questions using readable evidence."
             if allow_overview:
                 vision_prompt += " Answer only the supplied questions; if none is present, return an empty array. Do not summarize the webpage."
@@ -4586,10 +4592,47 @@ async def _solve_vision(content: VisionContent):
                 elif comparison and not has_mcq:
                     raise VisionUnconfirmedError('Expected a chart comparison answer.')
                 elif has_mcq and not is_code_scan and not (content.general_scan and allow_overview):
-                    cleaned = await cross_check_visual_answers(
-                        solution_messages, cleaned, vision_model, vision_verifier, comparison,
-                        require_agreement=content.verify_answer, question_text=content.text,
-                    )
+                    try:
+                        cleaned = await cross_check_visual_answers(
+                            solution_messages, cleaned, vision_model, vision_verifier, comparison,
+                            require_agreement=content.verify_answer, question_text=content.text,
+                        )
+                    except VisionUnconfirmedError as init_exc:
+                        if 'The initial visual solve did not provide every answer.' not in str(init_exc):
+                            raise
+                        logger.warning(
+                            "Initial visual solve on %s returned an unbindable/incomplete answer format; retrying once with strict schema.",
+                            vision_model,
+                        )
+                        retry_solve_messages = [
+                            *solution_messages,
+                            {
+                                "role": "user",
+                                "content": (
+                                    "Your previous answer did not match the exact required answer format for every question. "
+                                    "Re-solve independently from the original images and supplied question/options. "
+                                    "Return ONLY a valid JSON array with one complete answer per question using "
+                                    "\"answer\":\"Option X: exact option text\" verbatim (no markdown, no explanation inside answer). "
+                                    "Return [] if the evidence is genuinely unreadable or missing."
+                                ),
+                            },
+                        ]
+                        retried_cleaned = await generate_validated_result(
+                            vision_generator,
+                            retry_solve_messages,
+                            language,
+                            require_code=False,
+                            review_code=False,
+                            starter_code=content.starter_code,
+                            allow_overview=False,
+                            coding_context=None,
+                        )
+                        if retried_cleaned == "[]":
+                            raise
+                        cleaned = await cross_check_visual_answers(
+                            solution_messages, retried_cleaned, vision_model, vision_verifier, comparison,
+                            require_agreement=content.verify_answer, question_text=content.text,
+                        )
                 provider_label = (
                     f"groq-text-fallback ({GROQ_TEXT_MODEL})"
                     if used_text_fallback
@@ -4621,7 +4664,16 @@ async def _solve_vision(content: VisionContent):
             rate_limit_resets.append(loop.time() + exc.retry_after)
         except VisionUnconfirmedError as exc:
             unconfirmed = True
-            hard_unconfirmed = True
+            exc_lower = str(exc).lower()
+            is_format_only = bool(re.search(
+                r'did not provide every answer|did not include every|did not match|does not match|empty/unparseable|answer format repair',
+                exc_lower,
+            )) and not bool(re.search(
+                r'disagree|could not agree|could not confirm the same|unreadable|cropped|ambiguous|missing|required',
+                exc_lower,
+            ))
+            if not is_format_only:
+                hard_unconfirmed = True
             errors.append(f"{vision_model}: {exc}")
             logger.warning(errors[-1])
         except HTTPException as http_exc:

@@ -1146,6 +1146,19 @@ def bind_displayed_choice(value, choices, *, matrix_math, scalar_math=False):
     if type(value) not in (str, int, float):
         return None
     answer = str(value).strip()
+    # Strip harmless presentation wrappers (Answer: prefix, outer quotes, markdown bold/italic)
+    # without relaxing exact letter-vs-option agreement checks.
+    answer = re.sub(r'^(?:final\s+|correct\s+|selected\s+)?(?:answer|option\s+choice)\s*[:\-]\s*', '', answer, flags=re.I).strip()
+    while len(answer) >= 2 and (
+        (answer.startswith('**') and answer.endswith('**') and answer.count('**') == 2)
+        or (answer.startswith('__') and answer.endswith('__') and answer.count('__') == 2)
+        or (answer[0] == answer[-1] and answer[0] in {'"', "'", '`'})
+        or (answer[0] == '“' and answer[-1] == '”')
+    ):
+        step = 2 if answer.startswith(('**', '__')) else 1
+        answer = answer[step:-step].strip()
+    answer = re.sub(r'^\*\*\s*((?:Option\s+)?[A-Z](?:\s*[:.)])?)\s*\*\*', r'\1', answer, flags=re.I).strip()
+    answer = re.sub(r'^__\s*((?:Option\s+)?[A-Z](?:\s*[:.)])?)\s*__', r'\1', answer, flags=re.I).strip()
 
     def key(text):
         return normalize_checked_answer(text, matrix_math=matrix_math)

@@ -304,3 +304,56 @@ class VisionRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 await main.solve_vision(req)
         self.assertEqual(caught.exception.status_code, 422)
         gemini_try.assert_not_awaited()
+
+    def test_bind_displayed_choice_strips_harmless_wrappers_without_relaxing_conflicts(self):
+        from vision_images import bind_displayed_choice
+
+        choices = {'A': '4', 'B': '5'}
+        for raw in ('Option A: 4', 'Answer: Option A: 4', '**Option A:** 4', '**Option A: 4**', '"Option A: 4"', 'Correct answer: **A.** 4'):
+            with self.subTest(raw=raw):
+                self.assertEqual(bind_displayed_choice(raw, choices, matrix_math=False), 'A')
+        self.assertIsNone(bind_displayed_choice('Option B: 4', choices, matrix_math=False))
+        self.assertIsNone(bind_displayed_choice('Answer: **Option B:** 4', choices, matrix_math=False))
+
+    async def test_initial_unbindable_visual_answer_retries_then_falls_back_to_gemini(self):
+        from unittest.mock import AsyncMock
+
+        bad_initial = response([{'type': 'mcq', 'answer': 'Option B: 4'}])
+        req = main.VisionContent(
+            image='fixture-image',
+            text=TEXT,
+            url='https://example.test',
+            practice_type='mcq',
+            verify_answer=True,
+            require_answer_agreement=True,
+        )
+        # 1. Groq retries once cleanly with strict schema and succeeds after independent cross-check
+        create = self.fixture([bad_initial, response(ANSWER), response(CHECK)])
+        result = await main.solve_vision(req)
+        self.assertTrue(result['answer_agreement'])
+        self.assertEqual(json.loads(result['results'])[0]['answer'], 'Option A: 4')
+        self.assertEqual(create.call_count, 3)
+
+        # 2. If Groq still returns format-only unbindable answer, configured Gemini backup recovers with cross-check
+        gemini_try = AsyncMock(side_effect=[json.dumps(ANSWER), json.dumps(CHECK)])
+        create = self.fixture([bad_initial, bad_initial])
+        with patch.object(main.gemini_client, 'is_configured', return_value=True), \
+             patch.object(main.gemini_client, 'configured_model', return_value='gemini-test'), \
+             patch.object(main.gemini_client, 'try_gemini', gemini_try):
+            result = await main.solve_vision(req)
+        self.assertTrue(result['answer_agreement'])
+        self.assertIn('gemini-vision', result['provider'])
+        self.assertEqual(gemini_try.await_count, 2)
+
+        # 3. Genuine disagreement still skips Gemini backup
+        disagree = {'readable': True, 'answers': [{'id': 1, 'answer': 'Option B: 5'}]}
+        gemini_try.reset_mock()
+        gemini_try.side_effect = None
+        create = self.fixture([response(ANSWER), response(disagree), response(disagree)])
+        with patch.object(main.gemini_client, 'is_configured', return_value=True), \
+             patch.object(main.gemini_client, 'configured_model', return_value='gemini-test'), \
+             patch.object(main.gemini_client, 'try_gemini', gemini_try):
+            with self.assertRaises(HTTPException) as caught:
+                await main.solve_vision(req)
+        self.assertEqual(caught.exception.detail['reason'], 'disagreement')
+        gemini_try.assert_not_awaited()

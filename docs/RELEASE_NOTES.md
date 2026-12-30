@@ -1,3 +1,12 @@
+# Browser Assistant 3.1.12
+
+- Fixed recurring `Vision Error: HTTP 422` (`qwen/qwen3.8-27b: The initial visual solve did not provide every answer.`) on `/solve-vision` (`server/vision_images.py`, `server/main.py`):
+  - Normalized harmless answer wrappers (`Answer:` prefix, outer quotes, markdown bold) in `bind_displayed_choice` without relaxing conflicting letter/text rejection.
+  - Added strict single-choice verbatim JSON format guidance to the initial vision prompt.
+  - Added one clean strict-schema re-solve before giving up on initial format-only failures (still followed by full independent cross-checking).
+  - Enabled configured Google Gemini multimodal backup (with independent cross-check) when Groq fails solely with a format-only `VisionUnconfirmedError`, while keeping Gemini disabled for disagreements, unreadable/cropped images, ambiguity, and missing context.
+- Added regression coverage in `server/test_vision_recovery.py`.
+
 # Browser Assistant 3.1.11
 
 - Hardened the **Agentic V3 (Closed Shadow)** Hide/Show shortcut (`extension/src/agentic-monitor.ts`, `extension/src/background.ts`, `extension/manifest.json`, `extension/popup.html`):

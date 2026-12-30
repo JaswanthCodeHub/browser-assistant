@@ -1,3 +1,12 @@
+# 3.1.12
+
+- Fix recurring `Vision Error: HTTP 422` (`The initial visual solve did not provide every answer.`) on `/solve-vision` (`server/vision_images.py`, `server/main.py`):
+  - Strip harmless wrappers (`Answer:` / `Correct answer:` prefixes, outer quotes, and markdown bold around option labels) in `bind_displayed_choice` while still strictly rejecting conflicting option letter vs text.
+  - Add strict verbatim format guidance for single-choice vision prompts (`"answer":"Option X: exact option text"`).
+  - Retry once with a clean strict-schema visual solve when `cross_check_visual_answers` rejects the initial solve solely for an unbindable/incomplete answer format, still requiring independent cross-check agreement before returning any answer.
+  - Allow configured Google Gemini multimodal backup to run (with full cross-check verification) on format-only `VisionUnconfirmedError` failures while continuing to skip Gemini on genuine disagreements, unreadable images, ambiguity, and missing context.
+- Add regression tests in `server/test_vision_recovery.py`.
+
 # 3.1.11
 
 - Harden the **Agentic V3 (Closed Shadow)** toggle shortcut (`extension/src/agentic-monitor.ts`, `extension/src/background.ts`, `extension/manifest.json`, `extension/popup.html`):
