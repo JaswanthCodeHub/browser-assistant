@@ -1,3 +1,10 @@
+# 3.1.11
+
+- Harden the **Agentic V3 (Closed Shadow)** toggle shortcut (`extension/src/agentic-monitor.ts`, `extension/src/background.ts`, `extension/manifest.json`, `extension/popup.html`):
+  - Listen on `window` in capture phase (with `document` fallback) and allow non-text `<input>` targets (`radio`/`checkbox`/`button`/`submit`/`reset`/`image`/`file`) so page scripts or radio selections cannot swallow `Alt + Q`.
+  - Add an optional Chrome command `agentic-toggle` (without `suggested_key`, keeping Chrome's 4-`suggested_key` cap intact) wired to `{action: 'agent:toggle'}` (verifying `sender.id === chrome.runtime.id`) so users can bind any global shortcut in `chrome://extensions/shortcuts` that works even inside iframes and code editors.
+  - Extend unit test coverage in `extension/phase2-agentic.test.cts`.
+
 # 3.1.10
 
 - Change the **Agentic V3 (Closed Shadow)** Hide/Show keyboard shortcut from **`Alt + G`** to **`Alt + Q`** (`⌥Q`) (`extension/src/agentic-monitor.ts`, `extension/popup.html`, `extension/phase2-agentic.test.cts`) to avoid colliding with Chrome's built-in **Ask Gemini** (`Alt + G`) shortcut.

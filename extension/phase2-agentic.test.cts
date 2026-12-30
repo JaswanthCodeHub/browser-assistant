@@ -286,30 +286,47 @@ test('agentic-monitor Alt+Q shortcut toggles Hide/Show, skips typing inputs/untr
         return el;
     };
     let keyHandler = null;
-    document.addEventListener = (type, fn) => { if (type === 'keydown') keyHandler = fn; };
-    document.removeEventListener = (type, fn) => { if (type === 'keydown' && keyHandler === fn) keyHandler = null; };
+    let runtimeHandler = null;
+    const addListener = (type, fn) => { if (type === 'keydown') keyHandler = fn; };
+    const removeListener = (type, fn) => { if (type === 'keydown' && keyHandler === fn) keyHandler = null; };
+    const windowProxy = new Proxy(window, {
+        get(target, prop) {
+            if (prop === 'addEventListener') return addListener;
+            if (prop === 'removeEventListener') return removeListener;
+            const val = Reflect.get(target, prop);
+            return typeof val === 'function' ? val.bind(target) : val;
+        },
+    });
     const chrome = {
         storage: {local: {get: async () => ({assistantAgenticOrigins: []}), set: async () => {}}},
-        runtime: {sendMessage: (_m, cb) => cb({ok: true})},
+        runtime: {
+            id: 'ours',
+            sendMessage: (_m, cb) => cb({ok: true}),
+            onMessage: {
+                addListener: fn => { runtimeHandler = fn; },
+                removeListener: fn => { if (runtimeHandler === fn) runtimeHandler = null; },
+            },
+        },
     };
     const ctx = vm.createContext({
-        chrome, URL, window, document, console, AbortController, HTMLInputElement: window.HTMLInputElement,
+        chrome, URL, window: windowProxy, document, console, AbortController, HTMLInputElement: window.HTMLInputElement,
     });
     loadExtensionModules(ctx, ['agentic-policy.js', 'agentic-monitor.js']);
     await new Promise(resolve => setTimeout(resolve, 10));
 
     assert.ok(keyHandler);
+    assert.ok(runtimeHandler);
     assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().open, true);
 
     // Ignore untrusted Alt+Q
     keyHandler({isTrusted: false, altKey: true, code: 'KeyQ', key: 'q', target: document.body, preventDefault() {}, stopPropagation() {}});
     assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().open, true);
 
-    // Ignore Alt+Q while typing inside an input
+    // Ignore Alt+Q while typing inside a text input
     keyHandler({isTrusted: true, altKey: true, code: 'KeyQ', key: 'q', target: document.getElementById('chat'), preventDefault() {}, stopPropagation() {}});
     assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().open, true);
 
-    // Toggle Hide then Show
+    // Toggle Hide then Show via Alt+Q
     let prevented = false;
     keyHandler({isTrusted: true, altKey: true, code: 'KeyQ', key: 'q', target: document.body, preventDefault() { prevented = true; }, stopPropagation() {}});
     assert.equal(prevented, true);
@@ -320,8 +337,17 @@ test('agentic-monitor Alt+Q shortcut toggles Hide/Show, skips typing inputs/untr
     assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().open, true);
     assert.equal(capturedShadow.querySelector('#agentic-toggle-btn').textContent, 'Hide');
 
+    // Toggle via Chrome browser command (agent:toggle) works even across iframes/editors
+    runtimeHandler({action: 'agent:toggle'}, {id: 'evil'}, () => {});
+    assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().open, true);
+    let reply = null;
+    runtimeHandler({action: 'agent:toggle'}, {id: 'ours'}, res => { reply = res; });
+    assert.equal(reply?.open, false);
+    assert.equal(window.BrowserAssistantAgenticMonitor.getSnapshot().open, false);
+
     window.BrowserAssistantAgenticMonitor.unmount();
     assert.equal(keyHandler, null);
+    assert.equal(runtimeHandler, null);
 });
 
 test('agentic-executor returns VALIDATION_ERROR on invalid selector or malformed navigate URL', async () => {

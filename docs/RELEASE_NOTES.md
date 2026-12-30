@@ -1,3 +1,10 @@
+# Browser Assistant 3.1.11
+
+- Hardened the **Agentic V3 (Closed Shadow)** Hide/Show shortcut (`extension/src/agentic-monitor.ts`, `extension/src/background.ts`, `extension/manifest.json`, `extension/popup.html`):
+  - Switched `Alt + Q` handling to `window` capture phase (with `document` fallback) and stopped blocking non-text `<input>` controls (`radio`/`checkbox`/`button`).
+  - Added Chrome command `agentic-toggle` (configurable at `chrome://extensions/shortcuts`) routed securely via `agent:toggle` so it works even when focus sits inside an iframe or code editor.
+  - Expanded regression coverage in `extension/phase2-agentic.test.cts`.
+
 # Browser Assistant 3.1.10
 
 - Changed the **Agentic V3 (Closed Shadow)** toggle shortcut from **`Alt + G`** to **`Alt + Q`** (`⌥Q`) (`extension/src/agentic-monitor.ts`, `extension/popup.html`, `extension/phase2-agentic.test.cts`) so it no longer collides with Chrome's built-in **Ask Gemini** (`Alt + G`) shortcut.

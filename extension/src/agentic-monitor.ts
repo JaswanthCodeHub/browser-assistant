@@ -16,6 +16,8 @@
     let sessionRegistered = false;
     let storageChangeListener: ((changes: Record<string, chrome.storage.StorageChange>, area: string) => void) | null = null;
     let shortcutListener: ((e: KeyboardEvent) => void) | null = null;
+    let shortcutTarget: {addEventListener: typeof document.addEventListener; removeEventListener?: typeof document.removeEventListener} | null = null;
+    let commandListener: ((request: AssistantMessage, sender: chrome.runtime.MessageSender, sendResponse: (res?: unknown) => void) => boolean) | null = null;
     const browserSessionId = newClientTaskId().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
     const cancelledTaskIds = new Set<string>();
 
@@ -662,20 +664,35 @@
             };
             chrome.storage.onChanged.addListener(storageChangeListener);
         }
-        if (typeof document.addEventListener === 'function' && !shortcutListener) {
+        const listenHost = typeof window.addEventListener === 'function' ? window : (typeof document.addEventListener === 'function' ? document : null);
+        if (listenHost && !shortcutListener) {
+            const nonTypingTypes = new Set(['radio', 'checkbox', 'button', 'submit', 'reset', 'image', 'file']);
             shortcutListener = (e: KeyboardEvent) => {
-                if (!host?.isConnected || !isTrustedEvent(e) || e.repeat || e.isComposing || e.defaultPrevented) return;
+                if (!host?.isConnected || !isTrustedEvent(e) || e.repeat || e.isComposing) return;
                 if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
                 if (e.code !== 'KeyQ' && String(e.key || '').toLowerCase() !== 'q') return;
                 const target = e.target as HTMLElement | null;
                 const tag = String(target?.tagName || '').toUpperCase();
-                if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+                const isTextInput = tag === 'INPUT' && !nonTypingTypes.has(String((target as HTMLInputElement).type || 'text').toLowerCase());
+                if (isTextInput || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
                 e.preventDefault();
                 e.stopPropagation();
                 isOpen = !isOpen;
                 renderMonitor();
             };
-            document.addEventListener('keydown', shortcutListener, true);
+            shortcutTarget = listenHost;
+            listenHost.addEventListener('keydown', shortcutListener, true);
+        }
+        if (chrome.runtime?.onMessage?.addListener && !commandListener) {
+            commandListener = (request, sender, sendResponse) => {
+                if (request?.action !== 'agent:toggle' || !host?.isConnected) return false;
+                if (chrome.runtime.id && sender?.id !== chrome.runtime.id) return false;
+                isOpen = !isOpen;
+                renderMonitor();
+                sendResponse({ok: true, open: isOpen});
+                return false;
+            };
+            chrome.runtime.onMessage.addListener(commandListener);
         }
         if (originAllowed) {
             await checkBackendOriginVerification();
@@ -690,9 +707,14 @@
             chrome.storage.onChanged.removeListener(storageChangeListener);
             storageChangeListener = null;
         }
-        if (shortcutListener && typeof document.removeEventListener === 'function') {
-            document.removeEventListener('keydown', shortcutListener, true);
+        if (shortcutListener && shortcutTarget && typeof shortcutTarget.removeEventListener === 'function') {
+            shortcutTarget.removeEventListener('keydown', shortcutListener, true);
             shortcutListener = null;
+            shortcutTarget = null;
+        }
+        if (commandListener && chrome.runtime?.onMessage?.removeListener) {
+            chrome.runtime.onMessage.removeListener(commandListener);
+            commandListener = null;
         }
         syncBrowserSessionHeartbeat(false);
         host?.remove();

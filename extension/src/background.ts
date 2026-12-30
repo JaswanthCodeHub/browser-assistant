@@ -277,6 +277,13 @@ void updateJournalBadge();
 // Browser-level shortcuts from manifest.commands. They still work when a site
 // swallows keydown events or focus sits in a subframe.
 chrome.commands?.onCommand.addListener(async (command: string) => {
+    if (command === 'agentic-toggle') {
+        const [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true});
+        if (!tab?.id) return;
+        try { await chrome.tabs.sendMessage(tab.id, {action: 'agent:toggle'}, {frameId: 0}); }
+        catch { /* Not a page running Agentic V3. */ }
+        return;
+    }
     const match = /^panel-(open|close|vision|minimal)$/.exec(command);
     if (!match) return;
     const [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true});
