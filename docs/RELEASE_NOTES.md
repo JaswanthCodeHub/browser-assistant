@@ -1,3 +1,8 @@
+# Browser Assistant 3.8.0
+
+- Completely removed the **Plan & Limits** popup card and Razorpay licensing/quota subsystem introduced in `v3.7.0`, restoring the extension popup and backend routes to the clean `v3.6.0` baseline.
+- Retained the Chrome Web Store PNG icons (`16×16`, `48×48`, `128×128`), [PRIVACY_POLICY.md](PRIVACY_POLICY.md), and [CHROME_WEB_STORE.md](CHROME_WEB_STORE.md) (updated to match the licensing-free build).
+
 # Browser Assistant 3.7.0
 
 - Added optional **Razorpay Licensing & Freemium Quotas** (`LICENSING_ENABLED=false` by default) so hosted Chrome Web Store deployments can monetize cleanly:

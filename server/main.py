@@ -10,7 +10,7 @@ import socket
 import sys
 import time
 from contextvars import ContextVar
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Literal
 from uuid import UUID
@@ -35,14 +35,6 @@ from fastapi import Query, status
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exception_handlers import http_exception_handler
 from local_security import configured_secrets, env_flag, install_local_guards, redact, sanitize_data
-from licensing import (
-    check_and_consume_feature,
-    create_billing_router,
-    free_daily_text_limit,
-    get_billing_store,
-    licensing_enabled,
-    razorpay_configured,
-)
 from agentic_memory import AgentMemoryUnavailableError
 from agentic_oauth import create_mcp_oauth_router, is_mcp_oauth_enabled, verify_oauth_access_token
 import httpx
@@ -571,7 +563,7 @@ def _verify_main_mcp_oauth_token(token: str):
 
 
 _shared_agentic_orchestrator = None
-app = FastAPI(title="Browser Assistant API", version="3.7.0", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="3.8.0", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,
@@ -583,53 +575,26 @@ install_local_guards(
 )
 
 
-_current_request: ContextVar[Request | None] = ContextVar("current_request", default=None)
-
-
 @app.middleware("http")
 async def limit_groq_calls_per_request(request, call_next):
     token = _groq_budget.set((0, 0))
     telemetry = {"model": None, "prompt_tokens": 0, "completion_tokens": 0}
     tel_token = _request_telemetry.set(telemetry)
-    req_token = _current_request.set(request)
     started = time.perf_counter()
     path = request.url.path if hasattr(request, "url") else ""
-    method = (getattr(request, "method", "") or "").upper()
     track = path in {"/solve", "/solve-vision", "/ask", "/journal"}
     status_code = 500
     error_code = None
-    billing_reservation = None
     try:
-        if licensing_enabled() and method != "OPTIONS":
-            billing_feature = None
-            if path == "/solve-vision" and method == "POST":
-                billing_feature = "vision_scan"
-            elif path == "/ask" and method == "POST":
-                billing_feature = "text_scan"
-            elif path == "/journal" and method == "POST":
-                billing_feature = "journal"
-            elif path.startswith("/agent/") and path not in {"/agent/status", "/agent/origins/revoke"}:
-                billing_feature = "agentic"
-            if billing_feature is not None:
-                allowed, billing_reservation, err_resp = check_and_consume_feature(request, billing_feature)
-                if not allowed and err_resp is not None:
-                    status_code = err_resp.status_code
-                    return err_resp
         response = await call_next(request)
         status_code = getattr(response, "status_code", 200)
-        if billing_reservation is not None and status_code >= 500:
-            get_billing_store().release_usage(*billing_reservation)
         return response
     except HTTPException as exc:
         status_code = exc.status_code
-        if billing_reservation is not None and status_code >= 500:
-            get_billing_store().release_usage(*billing_reservation)
         if isinstance(exc.detail, dict):
             error_code = exc.detail.get("code") or exc.detail.get("reason")
         raise
     except Exception as exc:
-        if billing_reservation is not None:
-            get_billing_store().release_usage(*billing_reservation)
         error_code = type(exc).__name__
         raise
     finally:
@@ -637,7 +602,6 @@ async def limit_groq_calls_per_request(request, call_next):
             latency_ms = max(0, int((time.perf_counter() - started) * 1000))
             _record_request_telemetry(path, latency_ms, telemetry, status_code, error_code or telemetry.get("error_code"))
         _request_telemetry.reset(tel_token)
-        _current_request.reset(req_token)
         _groq_budget.reset(token)
 
 @app.exception_handler(HTTPException)
@@ -850,9 +814,6 @@ async def health():
         "code_execution": False,
         "agentic_v3_enabled": env_flag("AGENTIC_V3_ENABLED", False),
         "mcp_server_enabled": env_flag("MCP_SERVER_ENABLED", False),
-        "licensing_enabled": licensing_enabled(),
-        "razorpay_configured": razorpay_configured(),
-        "free_daily_text_limit": free_daily_text_limit(),
     }
 
 
@@ -3343,34 +3304,13 @@ async def solve_questions(content: PageContent):
         apply_context(content)
     except ValueError as exc:
         raise HTTPException(422, detail={'code':'coding_context_invalid','message':str(exc)}) from exc
-    solve_reservation = None
-    active_req = _current_request.get()
-    if licensing_enabled() and active_req is not None:
-        require_code_gate = is_code_generation_request(
-            content.text,
-            content.practice_type,
-            detect_requested_language(content.text) is not None or content.language is not None,
-        )
-        solve_feature = "coding" if require_code_gate else "text_scan"
-        allowed, solve_reservation, err_resp = check_and_consume_feature(active_req, solve_feature)
-        if not allowed and err_resp is not None:
-            return err_resp
-    try:
-        async with acquire_bounded_slot(_text_semaphores, TEXT_SOLVE_CONCURRENCY, "text solve"):
-            result = await _solve_questions_impl(content)
-            if not content.language and not detect_requested_language(content.text) and any(
-                    item.get('type') == 'code' for item in json.loads(result['results'])):
-                raise HTTPException(422, detail={'code':'coding_language_required',
-                    'message':'Coding content was found. Choose its language and scan again.'})
-            return response_context(content, result)
-    except HTTPException as exc:
-        if solve_reservation is not None and exc.status_code >= 500:
-            get_billing_store().release_usage(*solve_reservation)
-        raise
-    except Exception:
-        if solve_reservation is not None:
-            get_billing_store().release_usage(*solve_reservation)
-        raise
+    async with acquire_bounded_slot(_text_semaphores, TEXT_SOLVE_CONCURRENCY, "text solve"):
+        result = await _solve_questions_impl(content)
+        if not content.language and not detect_requested_language(content.text) and any(
+                item.get('type') == 'code' for item in json.loads(result['results'])):
+            raise HTTPException(422, detail={'code':'coding_language_required',
+                'message':'Coding content was found. Choose its language and scan again.'})
+        return response_context(content, result)
 
 
 def _unreadable_text_error(language: str) -> HTTPException:
@@ -5176,7 +5116,6 @@ app.include_router(create_mcp_router(
 ))
 app.include_router(create_mcp_well_known_router())
 app.include_router(create_mcp_oauth_router(lambda: get_agentic_orchestrator().store))
-app.include_router(create_billing_router())
 
 
 def resolve_server_bind() -> tuple[str, int]:

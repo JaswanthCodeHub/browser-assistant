@@ -266,7 +266,7 @@ def install_local_guards(
                 headers={
                     'Access-Control-Allow-Origin': origin,
                     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-                    'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept, X-License-Key, X-Client-Id, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID',
+                    'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID',
                     'Access-Control-Expose-Headers': 'Mcp-Session-Id, MCP-Protocol-Version, Retry-After',
                     'Access-Control-Max-Age': '600',
                     'Vary': 'Origin',
@@ -292,19 +292,8 @@ def install_local_guards(
                 status_code=401,
             )
         scoped_cfg = _match_scoped_prefix(path)
-        is_billing_public = path in {
-            '/billing/checkout',
-            '/billing/order',
-            '/billing/verify',
-            '/billing/webhook',
-            '/billing/status',
-            '/billing/activate',
-            '/billing/admin/issue',
-            '/billing/admin/revoke',
-        }
         if (
-            is_billing_public
-            or (is_oauth_protected_meta and env_flag('MCP_SERVER_ENABLED', False) and request.method == 'GET')
+            (is_oauth_protected_meta and env_flag('MCP_SERVER_ENABLED', False) and request.method == 'GET')
             or (((is_oauth_as_meta and request.method == 'GET') or is_oauth_route) and oauth_active)
         ):
             enforce_server_token = False

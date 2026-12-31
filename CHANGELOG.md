@@ -1,3 +1,8 @@
+# 3.8.0
+
+- Completely remove the **Plan & Limits** card and Razorpay licensing/quota suite added in `v3.7.0` (`server/licensing.py`, `server/test_licensing.py`, `extension/billing-plan.test.cts`, popup Plan & Limits UI, billing headers, `LICENSING_ENABLED` / `RAZORPAY_*` env flags, and `/billing/*` routes), restoring the extension popup and backend routes to the clean `v3.6.0` baseline.
+- Keep Chrome Web Store readiness assets (`extension/icons/icon-{16,48,128}.png`, `manifest.json` `icons`, [docs/PRIVACY_POLICY.md](docs/PRIVACY_POLICY.md), and [docs/CHROME_WEB_STORE.md](docs/CHROME_WEB_STORE.md)).
+
 # 3.7.0
 
 - Add **Razorpay Licensing, Freemium Quotas & Chrome Web Store Readiness** (`server/licensing.py`, `server/main.py`, `server/local_security.py`, `server/.env.example`, `extension/manifest.json`, `extension/icons/icon-{16,48,128}.png`, `extension/popup.html`, `extension/src/popup.ts`, `extension/src/background.ts`, `extension/src/answer-requests.ts`, `extension/styles.css`, `docs/PRIVACY_POLICY.md`, `docs/CHROME_WEB_STORE.md`):
