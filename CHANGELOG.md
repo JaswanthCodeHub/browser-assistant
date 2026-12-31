@@ -1,3 +1,9 @@
+# 3.6.0
+
+- Completely remove the **Privacy & Collaborative** feature suite introduced across `v3.2.0`–`v3.5.0` (Privacy Mode, Share-Safe Mode, Private Workspace window, Collaborative Mode, Recording Privacy Mode, and Privacy Settings), restoring the extension popup, floating panel, detached panel, history page, service worker, styles, and backend security middleware to the clean `v3.1.13` baseline.
+  - Removed files: `extension/src/privacy-core.ts`, `extension/src/private-workspace-core.ts`, `extension/src/private-workspace.ts`, `extension/private-workspace.html`, `docs/PRIVATE_WORKSPACE.md`, `extension/privacy-mode.test.cts`, `extension/private-workspace.test.cts`, `extension/collaborative-mode.test.cts`, `extension/recording-privacy-mode.test.cts`, `scripts/test_privacy_browser.cjs`, `scripts/test_private_workspace_browser.cjs`, `scripts/test_collaborative_browser.cjs`, `scripts/test_recording_privacy_browser.cjs`, and `server/test_privacy_redaction.py`.
+  - Kept the accurate `SERVER_API_TOKEN` and `SERVER_ALLOWED_EXTENSION_IDS` documentation note in [README.md](README.md).
+
 # 3.5.0
 
 - Add dedicated **Recording Privacy Mode** for demonstrations, tutorials, and screen recordings (`extension/src/privacy-core.ts`, `extension/src/assistant.d.ts`, `extension/src/background.ts`, `extension/src/content.ts`, `extension/src/detached-panel.ts`, `extension/popup.html`, `extension/src/popup.ts`, `extension/private-workspace.html`, `extension/src/private-workspace.ts`, `extension/styles.css`, `server/local_security.py`, `server/main.py`):

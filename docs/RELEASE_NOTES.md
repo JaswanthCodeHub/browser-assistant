@@ -1,3 +1,9 @@
+# Browser Assistant 3.6.0
+
+- Completely removed the **Privacy & Collaborative** card and all associated modes introduced in `v3.2.0`–`v3.5.0` (Privacy Mode, Share-Safe Mode, Private Workspace, Collaborative Mode, Recording Privacy Mode, and Privacy Settings), restoring the extension and backend to the clean `v3.1.13` baseline.
+  - Removed the `Privacy & Collaborative` popup card, `privacy-core.js`, `private-workspace.*`, mode badges/overlays, `X-Assistant-Mode` middleware checks, `/health` mode metadata, and their mode-specific tests.
+  - Retained the accurate `SERVER_API_TOKEN` and `SERVER_ALLOWED_EXTENSION_IDS` authentication guidance in [README.md](../README.md).
+
 # Browser Assistant 3.5.0
 
 - Added dedicated **Recording Privacy Mode** for demonstrations, tutorials, and screen recordings:
@@ -22,7 +28,7 @@
   - **Workspace Isolation**: Dedicated extension window with live Shared ↔ Private separation checks, `TRUSTED_CONTEXTS`-only window session state, strict `403` blocking of content-script access to `privateWorkspace:*` and `privacy:updateSettings`, and outbound AI leak detection blocking configured API tokens or Private Notes from `/solve`, `/solve-vision`, `/ask`, and `/journal`.
   - **Private Notes & Config**: Local CRUD, search, JSON export, and confirmed wipe for Private Notes (never placed in webpage DOM or cleared by temp-data cleanup), plus backend URL/password, connection test, coding language, and Agentic credential controls.
   - **Share-Safe Recovery & Deduplication**: Concurrent identical AI requests are rejected (`409 duplicate_request_prevented`). Interrupted AI/screenshot/automation operations record sanitized metadata only in `assistantInterruptedTasks` with idempotent **Recover tab** / **Dismiss** controls after explicit restoration — never auto-restarting cancelled tasks.
-  - **Honest Capture Disclosure**: Explicitly notes that standard Chrome/Edge windows do not provide OS/browser capture exclusion and external desktop sharing/recording apps require manual Share-Safe activation. See [PRIVATE_WORKSPACE.md](PRIVATE_WORKSPACE.md).
+  - **Honest Capture Disclosure**: Explicitly notes that standard Chrome/Edge windows do not provide OS/browser capture exclusion and external desktop sharing/recording apps require manual Share-Safe activation (documented in `docs/PRIVATE_WORKSPACE.md`, removed in v3.6.0).
 - Added unit and Edge/Chromium acceptance tests (`extension/private-workspace.test.cts`, `scripts/test_private_workspace_browser.cjs`).
 
 # Browser Assistant 3.2.0

@@ -7,7 +7,7 @@ import re
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-EXTENSION = ('manifest.json', 'privacy-core.js', 'private-workspace-core.js', 'private-workspace.html', 'private-workspace.js', 'background.js', 'editor-bridge.js', 'automation-policy.js',
+EXTENSION = ('manifest.json', 'background.js', 'editor-bridge.js', 'automation-policy.js',
              'detached-panel-background.js', 'detached-panel.html', 'detached-panel.js',
              'question-visuals.js', 'answer-requests.js', 'coding-automation.js', 'coding-batch.js', 'coding-context.js', 'content.js', 'journal-automation.js',
              'agentic-bootstrap.js', 'agentic-policy.js', 'agentic-extractor.js', 'agentic-executor.js', 'agentic-monitor.js',
@@ -19,7 +19,7 @@ BACKEND = ('server/main.py', 'server/study_tools.py', 'server/gemini_client.py',
            'docker-compose.yml', 'README.md', 'LICENSE', 'CONTRIBUTING.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md', 'CHANGELOG.md',
            'docs/SETUP.md', 'docs/API.md', 'docs/JOURNALS.md', 'docs/ARCHITECTURE.md', 'docs/AUDIT.md', 'docs/LAUNCH.md',
            'docs/ROADMAP.md', 'docs/RELEASE_NOTES.md', 'docs/FEATURE_PRESERVATION.md', 'docs/REPAIR_REPORT.md',
-           'docs/SEPARATE_PANEL.md', 'docs/PRIVATE_WORKSPACE.md', 'docs/OMNIMIND_WINDOWS.md',
+           'docs/SEPARATE_PANEL.md', 'docs/OMNIMIND_WINDOWS.md',
            'docs/CODING_ASSISTANCE.md', 'docs/CODING_ASSISTANCE_VERIFICATION.md')
 
 
@@ -39,7 +39,7 @@ def release_files():
         'tools/dev_agent/coordinator.py', 'tools/dev_agent/test_coordinator.py', 'tools/dev_agent/README.md',
         'scripts/mark_workspace_build.cjs','scripts/start_journal_assistant.ps1','scripts/smoke_backend.py','scripts/test_extension.cjs','scripts/test_separate_panel.cjs',
         'scripts/test_presentation_workspace.cjs', 'scripts/test_coding_context_browser.cjs', 'scripts/test_practice_safety.cjs', 'scripts/test_topin_browser.cjs', 'scripts/test_ui_controls_browser.cjs',
-        'scripts/test_keyboard_shortcuts.cjs', 'scripts/test_panel_tone.cjs', 'scripts/test_privacy_browser.cjs', 'scripts/test_private_workspace_browser.cjs', 'scripts/test_collaborative_browser.cjs', 'scripts/test_recording_privacy_browser.cjs',
+        'scripts/test_keyboard_shortcuts.cjs', 'scripts/test_panel_tone.cjs',
         'scripts/test_classroom_browser.cjs', 'scripts/test_manual_scan_browser.cjs', 'scripts/test_external_ide_browser.cjs', 'scripts/test_pseudocode_browser.cjs', 'scripts/test_sentence_scan_browser.cjs', 'scripts/test_keyword_transform_browser.cjs',
         'scripts/test_writing_browser.cjs', 'scripts/test_vision_recovery_browser.cjs', 'scripts/test_phase2_browser.cjs', '.github/workflows/ci.yml','.github/workflows/release.yml')))
     return [('extension',extension),('backend',BACKEND),('source',source)]

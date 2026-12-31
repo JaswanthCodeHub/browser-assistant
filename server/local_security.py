@@ -53,51 +53,7 @@ def redact(value, secrets=()):
     for secret in secrets:
         if secret:
             text = text.replace(secret, '[redacted]')
-    text = re.sub(
-        r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----',
-        '[redacted]',
-        text,
-    )
-    return re.sub(
-        r'gsk_[\w-]+'
-        r'|\bsk-(?:proj-|ant-|live-|test-)?[\w-]+'
-        r'|\bAIza[0-9A-Za-z_-]{20,}'
-        r'|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}'
-        r'|\bgithub_pat_[A-Za-z0-9_]{22,}'
-        r'|\bAKIA[0-9A-Z]{16}\b'
-        r'|\bxox[baprs]-[A-Za-z0-9-]{10,}'
-        r'|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'
-        r'|Bearer\s+[^\s,;\"\'}]+',
-        '[redacted]',
-        text,
-        flags=re.I,
-    )
-
-
-def redact_pii(value, *, emails: bool = True, phones: bool = True, passwords: bool = True) -> str:
-    """Redact emails, phone numbers, and password assignments from text safely."""
-    text = str(value or "")
-    if passwords:
-        text = re.sub(
-            r'((?:"password"|"passwd"|"pwd"|"passcode"|password|passwd|pwd|passcode)\s*[:=]\s*["\']?)(?!\[REDACTED)([^\s"\'`,;}{)]{3,})(["\']?)',
-            r'\1[REDACTED_PASSWORD]\3',
-            text,
-            flags=re.I,
-        )
-    if emails:
-        text = re.sub(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b', '[REDACTED_EMAIL]', text)
-    if phones:
-        text = re.sub(
-            r'(?<!\w)\+(?:[1-9]\d{0,2}[\s.-]?)(?:\(?\d{2,4}\)?[\s.-]?){2,4}\d{2,4}\b',
-            lambda m: '[REDACTED_PHONE]' if 8 <= len(re.sub(r'\D', '', m.group(0))) <= 15 else m.group(0),
-            text,
-        )
-        text = re.sub(
-            r'(?<![\w./:-])(?:\(\d{3}\)\s*\d{3}[-.\s]\d{4}|\d{3}[-.\s]\d{3}[-.\s]\d{4})(?![\w./:-])',
-            '[REDACTED_PHONE]',
-            text,
-        )
-    return text
+    return re.sub(r'gsk_[\w-]+|\bsk-[\w-]+|Bearer\s+[^\s,;\"\'}]+', '[redacted]', text, flags=re.I)
 
 
 def sanitize_data(value, secrets=()):
@@ -388,18 +344,6 @@ def install_local_guards(
             scheme, _, supplied = request.headers.get('authorization', '').partition(' ')
             if scheme.lower() != 'bearer' or not supplied or not hmac.compare_digest(supplied.encode(), api_token.encode()):
                 return JSONResponse({'detail': 'API authorization is required.'}, status_code=401)
-        if path in {'/solve', '/solve-vision', '/ask', '/journal'}:
-            assistant_mode = (request.headers.get('x-assistant-mode') or '').strip().lower()
-            if assistant_mode == 'privacy':
-                return JSONResponse(
-                    {'detail': {'code': 'privacy_mode_active', 'message': 'Privacy Mode is active; AI request rejected by server.'}},
-                    status_code=423,
-                )
-            if assistant_mode == 'recording':
-                return JSONResponse(
-                    {'detail': {'code': 'recording_privacy_mode_active', 'message': 'Recording Privacy Mode is active; AI request rejected by server.'}},
-                    status_code=423,
-                )
         if path in {'/solve', '/solve-vision', '/journal'} or is_agent_route or is_mcp_route or is_oauth_route:
             client_host = request.client.host if request.client else 'local'
             group = ('vision' if path == '/solve-vision'

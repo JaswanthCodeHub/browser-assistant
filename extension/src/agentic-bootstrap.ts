@@ -6,22 +6,7 @@
 
     async function syncAgenticActivation() {
         try {
-            const privacyKey = window.BrowserAssistantPrivacy?.STATE_KEY || 'assistantPrivacyState';
-            const saved = await chrome.storage.local.get(['assistantAgenticEnabled', privacyKey]);
-            const rawPrivacy = saved?.[privacyKey] as { aiPaused?: boolean; phase?: string; automationEnabled?: boolean } | undefined;
-            const paused = window.BrowserAssistantPrivacy?.isPaused
-                ? window.BrowserAssistantPrivacy.isPaused(rawPrivacy)
-                : Boolean(rawPrivacy?.aiPaused || (rawPrivacy?.phase && rawPrivacy.phase !== 'NORMAL' && rawPrivacy.phase !== 'COLLABORATIVE_ACTIVE'));
-            const collabAutoBlocked = rawPrivacy?.phase === 'COLLABORATIVE_ACTIVE' && rawPrivacy?.automationEnabled === false;
-            if (paused || collabAutoBlocked) {
-                bootRequested = false;
-                if (window.BrowserAssistantAgenticMonitor?.enforcePrivacyPause) {
-                    window.BrowserAssistantAgenticMonitor.enforcePrivacyPause();
-                } else {
-                    window.BrowserAssistantAgenticMonitor?.unmount();
-                }
-                return;
-            }
+            const saved = await chrome.storage.local.get(['assistantAgenticEnabled']);
             if (saved?.assistantAgenticEnabled === true) {
                 if (window.BrowserAssistantAgenticMonitor) {
                     await window.BrowserAssistantAgenticMonitor.mount();
@@ -41,8 +26,7 @@
     }
 
     chrome.storage.local.onChanged?.addListener(changes => {
-        const privacyKey = window.BrowserAssistantPrivacy?.STATE_KEY || 'assistantPrivacyState';
-        if ('assistantAgenticEnabled' in changes || privacyKey in changes) {
+        if ('assistantAgenticEnabled' in changes) {
             void syncAgenticActivation();
         }
     });

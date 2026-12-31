@@ -12,123 +12,6 @@
             <span class="popup-mark" aria-hidden="true">BA</span>
             <h1>Browser Assistant</h1>
         </header>
-        <section class="popup-card privacy-card" id="privacy-control-card" aria-labelledby="privacy-title" data-privacy-mode="normal">
-            <div class="privacy-card-head">
-                <div>
-                    <h2 id="privacy-title">Privacy &amp; Collaborative</h2>
-                    <p id="privacy-subtitle" class="privacy-subtitle">AI Processing Ready</p>
-                </div>
-                <span id="privacy-status-badge" class="privacy-badge normal" role="status" aria-live="polite">Normal Mode</span>
-            </div>
-            <div id="privacy-session-status" class="privacy-session-status" role="status" aria-live="polite">No active sharing session · External apps require manual control</div>
-            <div id="privacy-interrupted-summary" class="privacy-meta" hidden></div>
-            <div class="privacy-actions-grid" id="privacy-mode-buttons">
-                <button type="button" id="privacy-toggle-btn" class="privacy-btn">Privacy Mode</button>
-                <button type="button" id="share-safe-toggle-btn" class="privacy-btn">Share-Safe Mode</button>
-                <button type="button" id="recording-start-btn" class="privacy-btn privacy-btn-recording">Start Recording Privacy Mode</button>
-                <button type="button" id="collaborative-mode-btn" class="privacy-btn privacy-btn-collab">Collaborative Mode</button>
-            </div>
-            <div id="recording-status-panel" class="recording-status-panel" aria-live="polite" hidden>
-                <div class="col-status-head">
-                    <strong>RECORDING PRIVACY MODE</strong>
-                    <button type="button" id="recording-status-toggle-btn" class="pws-btn-sm">Hide Status</button>
-                </div>
-                <dl class="col-status-grid" id="recording-status-grid">
-                    <div><dt>Recording State</dt><dd id="rec-val-state" class="col-val off">ACTIVE</dd></div>
-                    <div><dt>Detection</dt><dd id="rec-val-source" class="col-val">MANUAL</dd></div>
-                    <div><dt>AI Processing</dt><dd id="rec-val-ai" class="col-val off">PAUSED</dd></div>
-                    <div><dt>Automation</dt><dd id="rec-val-auto" class="col-val off">STOPPED</dd></div>
-                    <div><dt>UI Windows Closed</dt><dd id="rec-val-windows" class="col-val">0</dd></div>
-                    <div><dt>Backend Health</dt><dd id="rec-val-backend" class="col-val warn">PAUSED</dd></div>
-                </dl>
-                <p id="rec-val-reason" class="privacy-meta"></p>
-                <div class="col-actions-grid">
-                    <button type="button" id="recording-stop-btn" class="privacy-btn">Stop Recording Privacy Mode</button>
-                    <button type="button" id="recording-clear-temp-btn" class="privacy-btn">Clear Temporary Data</button>
-                </div>
-                <button type="button" id="recording-restore-btn" class="privacy-btn privacy-btn-restore">Restore Assistant</button>
-                <div id="recording-restore-confirm" class="recording-restore-confirm" hidden>
-                    <span>Confirm restore: reconnect backend, verify /health, and show Browser Assistant? Cancelled tasks will NOT auto-restart.</span>
-                    <div class="privacy-confirm-actions">
-                        <button type="button" id="recording-restore-confirm-yes" class="privacy-btn-restore">Confirm Restore</button>
-                        <button type="button" id="recording-restore-confirm-no">Cancel</button>
-                    </div>
-                </div>
-            </div>
-            <label class="privacy-consent-row" id="collaborative-consent-row">
-                <input type="checkbox" id="collaborative-consent-checkbox">
-                <span>I consent to keeping AI active with visible disclosure during authorized screen sharing</span>
-            </label>
-            <div id="collaborative-status-panel" class="col-status-panel" aria-live="polite" hidden>
-                <div class="col-status-head">
-                    <strong>BROWSER ASSISTANT</strong>
-                    <span class="col-disclosure-tag">Disclosure Visible</span>
-                </div>
-                <dl class="col-status-grid">
-                    <div><dt>Collaborative Mode</dt><dd id="col-val-mode" class="col-val ok">ACTIVE</dd></div>
-                    <div><dt>AI Processing</dt><dd id="col-val-ai" class="col-val ok">RUNNING</dd></div>
-                    <div><dt>Backend Connection</dt><dd id="col-val-backend" class="col-val">CHECKING</dd></div>
-                    <div><dt>Screen Sharing</dt><dd id="col-val-share" class="col-val">MANUAL</dd></div>
-                    <div><dt>Automation</dt><dd id="col-val-auto" class="col-val ok">ENABLED</dd></div>
-                    <div><dt>Privacy Protection</dt><dd id="col-val-privacy" class="col-val ok">ACTIVE</dd></div>
-                </dl>
-                <div class="col-actions-grid">
-                    <button type="button" id="col-ai-toggle-btn" class="privacy-btn">Pause AI Processing</button>
-                    <button type="button" id="col-auto-toggle-btn" class="privacy-btn">Stop Automation</button>
-                    <button type="button" id="col-end-btn" class="privacy-btn privacy-btn-danger">End Collaborative Session</button>
-                    <button type="button" id="col-open-settings-btn" class="privacy-btn">Open Privacy Settings</button>
-                </div>
-            </div>
-            <div class="privacy-actions-row">
-                <button type="button" id="share-safe-stream-btn" class="privacy-btn privacy-btn-secondary">Share Window / Tab</button>
-                <button type="button" id="privacy-restore-btn" class="privacy-btn privacy-btn-restore" hidden>Restore Assistant</button>
-            </div>
-            <button type="button" id="open-private-workspace-btn" class="privacy-btn privacy-open-pws-btn">Open Private Workspace</button>
-            <p id="privacy-action-status" class="privacy-status-msg" role="status" aria-live="polite" hidden></p>
-            <details id="privacy-settings-details" class="privacy-settings">
-                <summary>Privacy Settings</summary>
-                <div class="privacy-shortcut-box">
-                    <label for="privacy-shortcut-input">Share-Safe shortcut</label>
-                    <div class="privacy-shortcut-row">
-                        <input id="privacy-shortcut-input" type="text" autocomplete="off" spellcheck="false" aria-describedby="privacy-shortcut-hint">
-                        <button type="button" id="privacy-shortcut-record">Record</button>
-                        <button type="button" id="privacy-shortcut-reset">Reset</button>
-                    </div>
-                    <p id="privacy-shortcut-hint" class="privacy-meta">Default: Alt+Shift+P. Global shortcut configurable in chrome://extensions/shortcuts.</p>
-                </div>
-                <div class="privacy-checks">
-                    <label class="privacy-check-row"><input id="privacy-close-sidebar" type="checkbox"> Close sidebar on Privacy Mode</label>
-                    <label class="privacy-check-row"><input id="privacy-close-aux-recording" type="checkbox"> Close Private Workspace &amp; History windows on Recording Privacy Mode</label>
-                    <label class="privacy-check-row"><input id="privacy-clear-temp" type="checkbox"> Clear temporary sensitive data on pause</label>
-                    <label class="privacy-check-row"><input id="privacy-auto-pw" type="checkbox"> Auto-pause when Presentation Workspace starts</label>
-                    <label class="privacy-check-row"><input id="privacy-redact-keys" type="checkbox"> Redact API keys before AI requests</label>
-                    <label class="privacy-check-row"><input id="privacy-redact-passwords" type="checkbox"> Redact passwords before AI requests</label>
-                    <label class="privacy-check-row"><input id="privacy-redact-emails" type="checkbox"> Redact emails before AI requests</label>
-                    <label class="privacy-check-row"><input id="privacy-redact-phones" type="checkbox"> Redact phone numbers before AI requests</label>
-                    <label class="privacy-check-row"><input id="privacy-redact-screen" type="checkbox"> Mask sensitive fields in screenshots</label>
-                </div>
-                <div class="privacy-data-controls">
-                    <button type="button" id="privacy-clear-temp-btn">Clear temporary data</button>
-                    <button type="button" id="privacy-clear-history-btn">Clear saved scan history</button>
-                    <div id="privacy-history-confirm" class="privacy-confirm" hidden>
-                        <span>Delete all saved scans from the local database?</span>
-                        <div class="privacy-confirm-actions">
-                            <button type="button" id="privacy-history-confirm-yes">Delete scans</button>
-                            <button type="button" id="privacy-history-confirm-no">Cancel</button>
-                        </div>
-                    </div>
-                </div>
-                <div class="privacy-capabilities">
-                    <strong>Sharing detection support</strong>
-                    <ul id="privacy-capabilities-list"></ul>
-                    <p id="privacy-limitation-note" class="privacy-meta"></p>
-                </div>
-                <div class="privacy-capabilities">
-                    <strong>Recent mode activity (redacted)</strong>
-                    <ul id="privacy-activity-list" class="privacy-activity-log"></ul>
-                </div>
-            </details>
-        </section>
         <section class="popup-card" aria-label="Server status">
             <div>Server <span id="server-status" role="status">Checking…</span></div>
             <p id="journal-countdown" hidden></p>
@@ -224,11 +107,8 @@
             <div class="shortcut-row"><span>Answer and submit</span> <kbd>⇧4</kbd></div>
             <div class="shortcut-row"><span>Select without submitting</span> <kbd>⇧3</kbd></div>
             <div class="shortcut-row" title="Or bind any global shortcut in chrome://extensions/shortcuts"><span>Toggle Agentic V3</span> <kbd>⌥Q</kbd></div>
-            <div class="shortcut-row" title="Configurable in Privacy Settings or chrome://extensions/shortcuts"><span>Privacy / Share-Safe</span> <kbd id="popup-privacy-shortcut-kbd">⌥⇧P</kbd></div>
         </section>
     </main>
-    <script src="privacy-core.js"></script>
-    <script src="private-workspace-core.js"></script>
     <script src="presentation-workspace.js"></script>
     <script src="popup.js"></script>
 </body>

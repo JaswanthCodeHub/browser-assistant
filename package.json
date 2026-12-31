@@ -1,6 +1,6 @@
 {
   "name": "browser-assistant",
-  "version": "3.5.0",
+  "version": "3.6.0",
   "description": "Chrome extension and local Python backend for exploring webpage questions and coding exercises",
   "license": "MIT",
   "repository": {
@@ -14,10 +14,6 @@
   "files": [
     "LICENSE",
     "extension/manifest.json",
-    "extension/privacy-core.js",
-    "extension/private-workspace-core.js",
-    "extension/private-workspace.html",
-    "extension/private-workspace.js",
     "extension/background.js",
     "extension/detached-panel-background.js",
     "extension/detached-panel.html",

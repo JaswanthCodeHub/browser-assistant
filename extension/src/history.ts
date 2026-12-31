@@ -25,27 +25,11 @@
     const metadata = document.getElementById('history-result-meta');
     const refresh = document.getElementById('history-refresh') as HTMLButtonElement;
     const clear = document.getElementById('history-clear') as HTMLButtonElement;
-    const clearTemp = document.getElementById('history-clear-temp') as HTMLButtonElement | null;
-    const privacyBanner = document.getElementById('history-privacy-banner');
     const confirmation = document.getElementById('history-confirmation');
     const confirmClear = document.getElementById('history-confirm-clear') as HTMLButtonElement;
     const cancelClear = document.getElementById('history-cancel-clear') as HTMLButtonElement;
     let records: ScanRecord[] = [];
     let busy = false;
-    let privacyPaused = false;
-
-    function applyHistoryPrivacyState(state: any) {
-        const api = window.BrowserAssistantPrivacy;
-        privacyPaused = api?.isPaused ? api.isPaused(state) : Boolean(state?.aiPaused);
-        if (privacyBanner) {
-            const label = api?.formatPrivacyStatusLabel ? api.formatPrivacyStatusLabel(state) : 'Privacy Mode';
-            privacyBanner.hidden = !privacyPaused;
-            privacyBanner.textContent = privacyPaused
-                ? `${label} is active — AI processing is paused. You can still delete saved scans or temporary cache here.`
-                : '';
-        }
-        clear.disabled = busy || (!privacyPaused && records.length === 0);
-    }
 
     function setStatus(message: string, error = false) {
         status.textContent = message;
@@ -54,8 +38,7 @@
     function setBusy(value: boolean) {
         busy = value;
         refresh.disabled = value;
-        clear.disabled = value || (!privacyPaused && records.length === 0);
-        if (clearTemp) clearTemp.disabled = value;
+        clear.disabled = value || records.length === 0;
         confirmClear.disabled = value;
         cancelClear.disabled = value;
     }
@@ -148,23 +131,7 @@
     }
     refresh.addEventListener('click', () => { void loadHistory(); });
     clear.addEventListener('click', () => { if (!busy) confirmation.hidden = false; });
-    clearTemp?.addEventListener('click', () => {
-        if (busy) return;
-        setBusy(true);
-        void chrome.runtime.sendMessage({ action: 'privacy:clearSensitiveData', scope: 'temp' })
-            .then(res => setStatus(res?.ok ? 'Temporary sensitive screenshots and cache cleared. Preferences preserved.' : (res?.error || 'Could not clear temporary cache.'), !res?.ok))
-            .catch(() => setStatus('Could not clear temporary cache.', true))
-            .finally(() => setBusy(false));
-    });
     cancelClear.addEventListener('click', () => { if (!busy) confirmation.hidden = true; });
     confirmClear.addEventListener('click', () => { void deleteHistory(); });
-    chrome.storage?.local?.onChanged?.addListener?.(changes => {
-        const key = window.BrowserAssistantPrivacy?.STATE_KEY || 'assistantPrivacyState';
-        if (changes[key]) applyHistoryPrivacyState(changes[key].newValue);
-    });
-    void chrome.runtime.sendMessage({ action: 'privacy:getState' }).then(res => {
-        if (res?.ok && res.state) applyHistoryPrivacyState(res.state);
-        if (!privacyPaused) void loadHistory();
-        else setStatus('Privacy Mode is active — automatic history fetch paused. Click Refresh after restoring, or delete saved scans now.');
-    }).catch(() => { void loadHistory(); });
+    void loadHistory();
 })();

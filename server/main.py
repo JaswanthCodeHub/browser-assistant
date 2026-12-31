@@ -563,7 +563,7 @@ def _verify_main_mcp_oauth_token(token: str):
 
 
 _shared_agentic_orchestrator = None
-app = FastAPI(title="Browser Assistant API", version="3.5.0", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="3.6.0", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,
@@ -814,10 +814,6 @@ async def health():
         "code_execution": False,
         "agentic_v3_enabled": env_flag("AGENTIC_V3_ENABLED", False),
         "mcp_server_enabled": env_flag("MCP_SERVER_ENABLED", False),
-        "assistant_modes_supported": ["normal", "privacy", "collaborative", "recording"],
-        "privacy_pause_enforced_server_side": False,
-        "collaborative_mode_supported": True,
-        "recording_privacy_mode_supported": True,
     }
 
 
