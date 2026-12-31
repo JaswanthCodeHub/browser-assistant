@@ -65,6 +65,7 @@ saveBackend?.addEventListener('click', async () => {
         backendSettingsStatus!.textContent = `Saved: ${rawUrl || 'http://127.0.0.1:8000'}`;
         backendSettingsStatus!.hidden = false;
         checkPopupHealth();
+        void refreshBillingStatus();
     } catch (error) {
         backendSettingsStatus!.textContent = error.message;
         backendSettingsStatus!.hidden = false;
@@ -249,6 +250,112 @@ saveAgenticBtn?.addEventListener('click', async () => {
     }
 });
 void agenticOriginsSection;
+
+// ── Plan, Razorpay upgrade & server-side daily quota controller ───────────────
+const planBadge = document.getElementById('plan-badge');
+const planQuota = document.getElementById('plan-quota');
+const planFeatures = document.getElementById('plan-features');
+const licenseInput = document.querySelector<HTMLInputElement>('#license-key-input');
+const licenseActivateBtn = document.querySelector<HTMLButtonElement>('#license-activate-btn');
+const licenseRemoveBtn = document.querySelector<HTMLButtonElement>('#license-remove-btn');
+const planUpgradeBtn = document.querySelector<HTMLButtonElement>('#plan-upgrade-btn');
+const planStatus = document.getElementById('plan-status');
+
+function setPlanStatus(text: string, isError = false) {
+    if (!planStatus) return;
+    planStatus.textContent = text;
+    planStatus.hidden = !text;
+    planStatus.dataset.error = String(isError);
+}
+
+function renderBillingSnapshot(data: any, hasStoredKey: boolean) {
+    if (!planBadge || !planQuota) return;
+    const enabled = data?.licensing_enabled === true;
+    const isPro = data?.plan === 'pro' && data?.license_valid === true;
+    if (isPro) {
+        planBadge.textContent = 'Pro Active';
+        planBadge.className = 'plan-badge pro';
+        const textLim = data?.limits?.text_scan || {};
+        const expiry = data?.expires_at ? new Date(Number(data.expires_at) * 1000).toLocaleDateString() : 'active';
+        planQuota.textContent = `Key ${data.key_prefix || 'active'} · expires ${expiry} · ${textLim.total_used ?? 0} / ${textLim.limit ?? 500} calls today`;
+        if (planFeatures) planFeatures.textContent = 'Unlocked: Text Scan, Vision Scan, Coding, Journal & Agentic V3';
+    } else if (!enabled) {
+        planBadge.textContent = 'Unlimited (Local)';
+        planBadge.className = 'plan-badge';
+        planQuota.textContent = 'Licensing is disabled on this backend (LICENSING_ENABLED=false).';
+        if (planFeatures) planFeatures.textContent = 'Enable LICENSING_ENABLED=true on your hosted server to enforce Free/Pro limits.';
+    } else {
+        planBadge.textContent = 'Free Plan';
+        planBadge.className = 'plan-badge free';
+        const textLim = data?.limits?.text_scan || {};
+        planQuota.textContent = `Text scans today: ${textLim.used ?? 0} / ${textLim.limit ?? 10} (${textLim.remaining ?? 0} left)`;
+        if (planFeatures) planFeatures.textContent = 'Pro unlocks: Vision Scan, Coding Solutions, Journal & Agentic V3';
+    }
+    if (licenseRemoveBtn) licenseRemoveBtn.hidden = !hasStoredKey;
+    if (planUpgradeBtn) {
+        const monthly = data?.plans?.pro_monthly;
+        const priceLabel = monthly?.amount_paise ? `₹${Math.round(Number(monthly.amount_paise) / 100)}/mo` : 'Razorpay';
+        planUpgradeBtn.textContent = isPro ? `Renew (${priceLabel})` : `Upgrade (${priceLabel})`;
+    }
+}
+
+async function refreshBillingStatus() {
+    if (!planBadge || !chrome.runtime?.sendMessage) return;
+    const saved = await chrome.storage.local.get('assistantLicenseKey').catch(() => ({} as Record<string, unknown>));
+    const storedKey = typeof saved.assistantLicenseKey === 'string' ? saved.assistantLicenseKey.trim() : '';
+    if (licenseInput && document.activeElement !== licenseInput) licenseInput.value = storedKey;
+    try {
+        const res = await chrome.runtime.sendMessage({ action: 'apiRequest', path: '/billing/status', method: 'GET' });
+        if (!res?.ok) throw new Error(res?.error || 'Could not load plan status.');
+        renderBillingSnapshot(res.data, Boolean(storedKey));
+    } catch {
+        planBadge.textContent = 'Offline';
+        planBadge.className = 'plan-badge';
+        if (planQuota) planQuota.textContent = 'Connect to backend to check plan & daily quota.';
+        if (licenseRemoveBtn) licenseRemoveBtn.hidden = !storedKey;
+    }
+}
+
+licenseActivateBtn?.addEventListener('click', async () => {
+    const rawKey = licenseInput?.value.trim() || '';
+    if (!rawKey) { setPlanStatus('Enter your Pro license key first.', true); return; }
+    if (licenseActivateBtn) licenseActivateBtn.disabled = true;
+    setPlanStatus('Verifying license key…');
+    try {
+        const res = await chrome.runtime.sendMessage({
+            action: 'apiRequest', path: '/billing/activate', method: 'POST', body: { license_key: rawKey },
+        });
+        if (!res?.ok) {
+            const detail = res?.data?.detail;
+            throw new Error((typeof detail === 'object' && detail?.message) || res?.error || 'Invalid license key.');
+        }
+        await chrome.storage.local.set({ assistantLicenseKey: rawKey });
+        renderBillingSnapshot(res.data, true);
+        setPlanStatus('Pro license activated! All features unlocked.');
+    } catch (error) {
+        setPlanStatus(error instanceof Error ? error.message : 'Activation failed.', true);
+    } finally {
+        if (licenseActivateBtn) licenseActivateBtn.disabled = false;
+    }
+});
+
+licenseRemoveBtn?.addEventListener('click', async () => {
+    await chrome.storage.local.remove('assistantLicenseKey');
+    if (licenseInput) licenseInput.value = '';
+    setPlanStatus('License key removed from this browser.');
+    void refreshBillingStatus();
+});
+
+planUpgradeBtn?.addEventListener('click', async () => {
+    try {
+        const res = await chrome.runtime.sendMessage({ action: 'billing:openCheckout' });
+        if (!res?.ok) throw new Error(res?.error || 'Could not open Razorpay Checkout.');
+    } catch (error) {
+        setPlanStatus(error instanceof Error ? error.message : 'Checkout unavailable.', true);
+    }
+});
+
+void refreshBillingStatus();
 
 const journalCountdown = document.getElementById('journal-countdown');
 let journalTimers: AssistantJournalTimer[] = [];

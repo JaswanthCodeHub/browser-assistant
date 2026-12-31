@@ -74,20 +74,32 @@ async function isAgenticEnabled(): Promise<boolean> {
     return saved?.assistantAgenticEnabled === true;
 }
 
-async function agenticConnection(): Promise<{url: string; token: string}> {
+async function agenticConnection(): Promise<{url: string; token: string; billingHeaders: Record<string, string>}> {
     const base = await backendConnection();
-    if (!chrome.storage?.local) return {url: base.url, token: ''};
+    if (!chrome.storage?.local) return {url: base.url, token: '', billingHeaders: base.billingHeaders};
     const saved = await chrome.storage.local.get('assistantAgenticToken');
-    return {url: base.url, token: typeof saved.assistantAgenticToken === 'string' ? saved.assistantAgenticToken.trim() : ''};
+    return {url: base.url, token: typeof saved.assistantAgenticToken === 'string' ? saved.assistantAgenticToken.trim() : '', billingHeaders: base.billingHeaders};
 }
 const LOCAL_BACKEND_URL = 'http://127.0.0.1:8000';
 
-async function backendConnection() {
-    if (!chrome.storage?.local) return {url: LOCAL_BACKEND_URL, token: ''};
-    const saved = await chrome.storage.local.get(['assistantBackendUrl', 'assistantBackendToken']);
+async function backendConnection(): Promise<{ url: string; token: string; billingHeaders: Record<string, string> }> {
+    if (!chrome.storage?.local) return {url: LOCAL_BACKEND_URL, token: '', billingHeaders: {}};
+    const saved = await chrome.storage.local.get(['assistantBackendUrl', 'assistantBackendToken', 'assistantClientId', 'assistantLicenseKey']);
     const rawUrl = typeof saved.assistantBackendUrl === 'string' ? saved.assistantBackendUrl.trim() : '';
     const token = typeof saved.assistantBackendToken === 'string' ? saved.assistantBackendToken.trim() : '';
-    if (!rawUrl) return {url: LOCAL_BACKEND_URL, token: ''};
+    let clientId = typeof saved.assistantClientId === 'string' ? saved.assistantClientId.trim() : '';
+    if (!clientId || clientId.length < 8) {
+        clientId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `ba_${Date.now()}_${Math.random().toString(16).slice(2, 12)}`;
+        void chrome.storage.local.set?.({ assistantClientId: clientId })?.catch?.(() => {});
+    }
+    const licenseKey = typeof saved.assistantLicenseKey === 'string' ? saved.assistantLicenseKey.trim() : '';
+    const billingHeaders: Record<string, string> = {
+        'X-Client-Id': clientId,
+        ...(licenseKey ? { 'X-License-Key': licenseKey } : {}),
+    };
+    if (!rawUrl) return {url: LOCAL_BACKEND_URL, token: '', billingHeaders};
     let parsed: URL;
     try { parsed = new URL(rawUrl); }
     catch { throw Error('Invalid backend URL. Open Backend connection and save a valid server URL.'); }
@@ -97,7 +109,7 @@ async function backendConnection() {
         || (!local && isPrivateOrBlockedHost(parsed.hostname))) {
         throw Error('Use a plain HTTPS backend URL, or an HTTP loopback URL for a local server.');
     }
-    return {url: parsed.origin, token};
+    return {url: parsed.origin, token, billingHeaders};
 }
 async function workspaceVersionFile(file: string) {
     const response = await fetch(`${chrome.runtime.getURL(file)}?workspace=${Date.now()}`, {
@@ -596,13 +608,31 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         return true; // Keep the message channel open for async response
     }
 
+    if (request.action === 'billing:openCheckout') {
+        if (sender.id !== chrome.runtime.id || sender.tab) {
+            sendResponse({ ok: false, error: 'Open the extension popup to upgrade.' });
+            return false;
+        }
+        (async () => {
+            const connection = await backendConnection();
+            const url = `${connection.url}/billing/checkout`;
+            if (chrome.tabs?.create) await chrome.tabs.create({ url });
+            return { ok: true, url };
+        })().then(sendResponse).catch(error => sendResponse({ ok: false, error: error.message }));
+        return true;
+    }
+
     if (request.action === "apiRequest") {
         const allowedMethods = {'/health':['GET'],'/solve':['POST'],'/solve-vision':['POST'],
-            '/ask':['POST'],
+            '/ask':['POST'],'/billing/status':['GET'],'/billing/activate':['POST'],
             '/history':['GET','POST','DELETE'],'/automation-history':['GET','PUT'],'/journal':['POST']};
         const method = request.method || 'POST';
         if (sender.id !== chrome.runtime.id || !allowedMethods[request.path]?.includes(method)) {
             sendResponse({ error: "Blocked API sender, path or method" });
+            return false;
+        }
+        if ((request.path === '/billing/status' || request.path === '/billing/activate') && sender.tab) {
+            sendResponse({ error: 'Open the extension popup to view or manage your license.' });
             return false;
         }
         // History contains scans from other websites. Never return it to a
@@ -627,6 +657,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
             const send = () => fetch(`${connection.url}${request.path}`, {
                 signal: AbortSignal.timeout(requestTimeoutMs), method,
                 headers: {"Content-Type": "application/json",
+                    ...connection.billingHeaders,
                     ...(connection.token ? {Authorization: `Bearer ${connection.token}`} : {})},
                 body,
                 // A redirect must never move a private request to another server.
@@ -743,14 +774,14 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
                         return {ok: false, status: 403, error: 'Agentic access requires this page to be authorized.'};
                     }
                 }
-                const {url, token} = await agenticConnection();
+                const {url, token, billingHeaders} = await agenticConnection();
                 if (!token) return {ok: false, status: 401, error: 'Agentic API token is required in popup settings.'};
                 let body: string | undefined;
                 try { body = request.body === undefined ? undefined : JSON.stringify(request.body); }
                 catch { return {error: 'Invalid Agentic request body'}; }
                 const response = await fetch(`${url}${path}`, {
                     signal: AbortSignal.timeout(60000), method,
-                    headers: {'Content-Type': 'application/json', Authorization: `Bearer ${token}`},
+                    headers: {'Content-Type': 'application/json', ...billingHeaders, Authorization: `Bearer ${token}`},
                     body, redirect: 'error',
                 });
                 const text = await response.text();

@@ -26,7 +26,8 @@
         return error;
     }
     function temporary(error) {
-        if (error.code==='vision_request_too_large' || error.reason==='disagreement'
+        if (error.code==='vision_request_too_large' || error.code==='upgrade_required' || error.code==='quota_exceeded'
+            || error.reason==='disagreement'
             || ['capture_complete_question','clarify_question','review_writing'].includes(error.action)) return false;
         // Retry exhausted provider/vision keys only after their explicit cooldown expires.
         if (error.code==='vision_rate_limited' || error.code==='groq_cooldown') {

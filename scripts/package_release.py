@@ -11,15 +11,16 @@ EXTENSION = ('manifest.json', 'background.js', 'editor-bridge.js', 'automation-p
              'detached-panel-background.js', 'detached-panel.html', 'detached-panel.js',
              'question-visuals.js', 'answer-requests.js', 'coding-automation.js', 'coding-batch.js', 'coding-context.js', 'content.js', 'journal-automation.js',
              'agentic-bootstrap.js', 'agentic-policy.js', 'agentic-extractor.js', 'agentic-executor.js', 'agentic-monitor.js',
-             'popup.html', 'popup.js', 'presentation-workspace.js', 'history.html', 'history.js', 'history.css', 'styles.css')
-BACKEND = ('server/main.py', 'server/study_tools.py', 'server/gemini_client.py', 'server/kev_client.py', 'server/workspace_server.py', 'server/code_contract.py', 'server/coding_context.py', 'server/local_security.py', 'server/vision_images.py', 'server/journal.py',
+             'popup.html', 'popup.js', 'presentation-workspace.js', 'history.html', 'history.js', 'history.css', 'styles.css',
+             'icons/icon-16.png', 'icons/icon-48.png', 'icons/icon-128.png')
+BACKEND = ('server/main.py', 'server/study_tools.py', 'server/gemini_client.py', 'server/kev_client.py', 'server/workspace_server.py', 'server/code_contract.py', 'server/coding_context.py', 'server/local_security.py', 'server/licensing.py', 'server/vision_images.py', 'server/journal.py',
            'server/agentic_memory.py', 'server/agentic_planner.py', 'server/agentic_router.py', 'server/agentic_verifier.py', 'server/agentic_orchestrator.py', 'server/agentic_transport.py', 'server/agentic_mcp.py', 'server/agentic_oauth.py', 'server/omnimind_client.py', 'server/omnimind_windows_bridge.mjs', 'server/omnimind_atomic_move.py',
            'server/journal_prompt.md', 'server/journal_syllabus.json', 'server/practice_quiz.html', 'server/requirements.txt', 'server/requirements.lock.txt',
            'server/.env.example', 'server/Dockerfile', 'server/.dockerignore',
            'docker-compose.yml', 'README.md', 'LICENSE', 'CONTRIBUTING.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md', 'CHANGELOG.md',
            'docs/SETUP.md', 'docs/API.md', 'docs/JOURNALS.md', 'docs/ARCHITECTURE.md', 'docs/AUDIT.md', 'docs/LAUNCH.md',
            'docs/ROADMAP.md', 'docs/RELEASE_NOTES.md', 'docs/FEATURE_PRESERVATION.md', 'docs/REPAIR_REPORT.md',
-           'docs/SEPARATE_PANEL.md', 'docs/OMNIMIND_WINDOWS.md',
+           'docs/SEPARATE_PANEL.md', 'docs/OMNIMIND_WINDOWS.md', 'docs/PRIVACY_POLICY.md', 'docs/CHROME_WEB_STORE.md',
            'docs/CODING_ASSISTANCE.md', 'docs/CODING_ASSISTANCE_VERIFICATION.md')
 
 
@@ -73,8 +74,9 @@ def validate_inputs(groups):
             assert path.is_file() and path.resolve().is_relative_to(ROOT.resolve()), f'Invalid release source: {name}'
             assert path.name != '.env' and path.suffix not in {'.db','.log','.zip','.pyc','.token'}, name
             assert not any(part in {'node_modules','__pycache__','.git','.venv','tmp','.cache'} for part in path.parts), name
-            text = path.read_text(encoding='utf-8-sig')
-            assert not re.search(r'gsk_[a-zA-Z0-9]{24,}|\bsk-[a-zA-Z0-9]{24,}',text), f'Credential-like value in release input: {name}'
+            if path.suffix.lower() not in {'.png', '.jpg', '.jpeg', '.webp', '.ico'}:
+                text = path.read_text(encoding='utf-8-sig')
+                assert not re.search(r'gsk_[a-zA-Z0-9]{24,}|\bsk-[a-zA-Z0-9]{24,}',text), f'Credential-like value in release input: {name}'
     for line in (ROOT/'server/.env.example').read_text().splitlines():
         if re.match(r'GROQ_API_KEY(?:_[2-7])?=',line):
             assert not line.split('=',1)[1].strip(), 'Example keys must be empty'

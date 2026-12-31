@@ -1009,6 +1009,41 @@ body.detached-panel.detached-minimal #assistant-root .assistant-header { padding
     gap: 8px;
 }
 .assistant-popup .pw-card-head h2 { margin: 0; }
+.assistant-popup .plan-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.assistant-popup .plan-card-head h2 { margin: 0; }
+.assistant-popup .plan-badge {
+    display: inline-block;
+    padding: 1px 7px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--ink);
+    white-space: nowrap;
+}
+.assistant-popup .plan-badge.pro { border-color: var(--correct); color: var(--correct); }
+.assistant-popup .plan-meta { margin: 5px 0 0; font-size: 11px; color: var(--muted); line-height: 1.35; }
+.assistant-popup .plan-actions-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.assistant-popup .plan-actions-row button {
+    flex: 1 1 auto;
+    padding: 6px 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 11px;
+    font-weight: 650;
+    cursor: pointer;
+}
+.assistant-popup .plan-actions-row button:hover { border-color: var(--ink); }
+.assistant-popup .plan-btn-upgrade { border-color: var(--ink); font-weight: 750; }
+.assistant-popup #plan-status[data-error="true"] { font-weight: 700; }
 .assistant-popup .pw-badge,
 .detached-panel .pw-badge {
     display: inline-block;

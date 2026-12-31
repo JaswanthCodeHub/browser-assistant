@@ -10,6 +10,7 @@
 !journal_prompt.md
 !journal_syllabus.json
 !local_security.py
+!licensing.py
 !vision_images.py
 !agentic_memory.py
 !agentic_planner.py

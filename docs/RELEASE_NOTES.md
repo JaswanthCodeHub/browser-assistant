@@ -1,3 +1,12 @@
+# Browser Assistant 3.7.0
+
+- Added optional **Razorpay Licensing & Freemium Quotas** (`LICENSING_ENABLED=false` by default) so hosted Chrome Web Store deployments can monetize cleanly:
+  - **Server-Side Limits**: Free tier gets `FREE_DAILY_TEXT_LIMIT` (default `10`/UTC day) for text/ask scans; Pro unlocks Vision Scan, Coding Solutions, Reflective Journal, and Agentic V3 (with `PRO_DAILY_LIMIT=500` abuse cap). Enforces HTTP `402 upgrade_required` and `429 quota_exceeded` on the backend.
+  - **Razorpay Checkout & Webhooks**: Adds `server/licensing.py` with SHA-256-hashed SQLite license storage, real Razorpay Orders API integration, HMAC-SHA256 payment verification, signed webhook fulfillment/auto-revocation on refunds, hosted `/billing/checkout` page (UPI, cards, netbanking), and `BILLING_ADMIN_TOKEN`-protected manual issue/revoke routes.
+  - **Extension Plan & Limits Card**: Displays live Free/Pro status and daily usage, license activation/removal, and Upgrade button opening Razorpay Checkout in a tab (MV3 CSP compliant).
+- Added **Chrome Web Store Readiness**: Generated `16×16`, `48×48`, and `128×128` PNG icons declared in `extension/manifest.json`, plus [PRIVACY_POLICY.md](PRIVACY_POLICY.md) and [CHROME_WEB_STORE.md](CHROME_WEB_STORE.md).
+- Added automated test coverage in `server/test_licensing.py`.
+
 # Browser Assistant 3.6.0
 
 - Completely removed the **Privacy & Collaborative** card and all associated modes introduced in `v3.2.0`–`v3.5.0` (Privacy Mode, Share-Safe Mode, Private Workspace, Collaborative Mode, Recording Privacy Mode, and Privacy Settings), restoring the extension and backend to the clean `v3.1.13` baseline.

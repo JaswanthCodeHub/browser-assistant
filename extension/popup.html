@@ -18,6 +18,22 @@
              <button type="button" id="open-separate-panel">Open separate panel for this tab</button>
              <p id="separate-panel-status" role="status" hidden></p>
         </section>
+        <section class="popup-card" id="billing-plan-card" aria-labelledby="plan-title">
+            <div class="plan-card-head">
+                <h2 id="plan-title">Plan &amp; Limits</h2>
+                <span id="plan-badge" class="plan-badge">Checking…</span>
+            </div>
+            <p id="plan-quota" class="plan-meta">Checking daily usage…</p>
+            <p id="plan-features" class="plan-meta">Free: Text Scan daily limit · Pro: Vision, Coding, Journal &amp; Agentic</p>
+            <label for="license-key-input">Pro license key</label>
+            <input id="license-key-input" type="password" placeholder="BA-PRO-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false">
+            <div class="plan-actions-row">
+                <button id="license-activate-btn" type="button">Activate</button>
+                <button id="license-remove-btn" type="button" hidden>Remove</button>
+                <button id="plan-upgrade-btn" type="button" class="plan-btn-upgrade">Upgrade (Razorpay)</button>
+            </div>
+            <p id="plan-status" role="status" hidden></p>
+        </section>
         <section class="popup-card" aria-labelledby="backend-connection-title">
             <h2 id="backend-connection-title">Backend connection</h2>
             <label for="backend-url">Server URL</label>
