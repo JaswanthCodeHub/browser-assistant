@@ -1,3 +1,8 @@
+# 3.8.1
+
+- Add [notebooks/browser-assistant-colab-ollama.ipynb](notebooks/browser-assistant-colab-ollama.ipynb), a Google Colab and Kaggle compatible Ollama notebook that exposes Browser Assistant's authenticated native `/api/chat` HTTPS endpoint without requiring an ngrok account or preconfigured secrets (auto-generates a 32+ character Bearer token or reads `ASSISTANT_API_TOKEN` from Colab/Kaggle Secrets, and tunnels via Cloudflare Quick Tunnel with `localhost.run` and Pinggy fallbacks).
+- Auto-selects `qwen2.5-coder:14b` on single-GPU 16–24 GB runtimes (Colab free `T4`, Colab `L4`, Kaggle single `T4`/`P100`) and `qwen3-coder:30b` when total free VRAM is at least 26,000 MiB (Kaggle `T4 x2`, Colab `A100`), with disk checks (avoiding Kaggle's `/kaggle/working` output limit), streaming pull progress, local + public auth self-tests, and an end-to-end public `/api/chat` smoke test.
+
 # 3.8.0
 
 - Completely remove the **Plan & Limits** card and Razorpay licensing/quota suite added in `v3.7.0` (`server/licensing.py`, `server/test_licensing.py`, `extension/billing-plan.test.cts`, popup Plan & Limits UI, billing headers, `LICENSING_ENABLED` / `RAZORPAY_*` env flags, and `/billing/*` routes), restoring the extension popup and backend routes to the clean `v3.6.0` baseline.

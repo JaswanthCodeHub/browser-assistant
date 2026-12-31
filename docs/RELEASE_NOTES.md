@@ -1,3 +1,8 @@
+# Browser Assistant 3.8.1
+
+- Added [notebooks/browser-assistant-colab-ollama.ipynb](../notebooks/browser-assistant-colab-ollama.ipynb) for running Browser Assistant's authenticated native Ollama (`/api/chat`) backend on **Google Colab** (single `T4` / `L4` / `A100`) or **Kaggle** (`T4` / `T4 x2`) with **no ngrok account required** (Cloudflare Quick Tunnel with `localhost.run` and Pinggy fallbacks, plus optional Colab/Kaggle `ASSISTANT_API_TOKEN` Secrets or auto-generated 32+ char session token).
+- Auto-selects `qwen2.5-coder:14b` for 12–25.9 GiB free VRAM and `qwen3-coder:30b` for >= 26 GiB free VRAM, verifies GPU availability with clear Colab instructions, verifies disk space, runs local and public auth + `/api/chat` smoke tests, and prints ready-to-copy `server/.env` settings (`ENABLE_OLLAMA_FALLBACK=true`, `OLLAMA_HOST`, `OLLAMA_MODEL`, `OLLAMA_API_KEY`, `OLLAMA_CONNECT_TIMEOUT_SECONDS=5`).
+
 # Browser Assistant 3.8.0
 
 - Completely removed the **Plan & Limits** popup card and Razorpay licensing/quota subsystem introduced in `v3.7.0`, restoring the extension popup and backend routes to the clean `v3.6.0` baseline.
