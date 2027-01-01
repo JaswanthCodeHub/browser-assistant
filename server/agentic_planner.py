@@ -657,6 +657,11 @@ def _extract_json_object_text(raw_json: str) -> str:
         fenced_inner = re.search(r"```(?:json)?\s*(\{.*\})\s*```", candidate, flags=re.S | re.I)
         if fenced_inner:
             candidate = fenced_inner.group(1).strip()
+        else:
+            start_idx = candidate.find("{")
+            end_idx = candidate.rfind("}")
+            if start_idx != -1 and end_idx > start_idx:
+                candidate = candidate[start_idx:end_idx + 1].strip()
     return candidate
 
 

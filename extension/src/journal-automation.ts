@@ -482,10 +482,18 @@ function browserAssistantJournal(global) {
 }
 if (typeof window !== 'undefined' && isSidusJournalOrigin(location.origin)) {
     const ongoingJournalStartLink = (): HTMLAnchorElement | null => {
-        const links = [...document.querySelectorAll<HTMLAnchorElement>('a[href*="/modules/reflective-journal/"]')].filter(link =>
-            [...(link.closest('tr,[role="row"]')?.querySelectorAll('*') || [])].some(node => /^Ongoing$/i.test(node.textContent.trim())) && link.getClientRects().length
-            && new URL(link.href, location.origin).origin === location.origin
-            && /^\/modules\/reflective-journal\//.test(new URL(link.href, location.origin).pathname));
+        const links = [...document.querySelectorAll<HTMLAnchorElement>('a[href*="/modules/reflective-journal/"]')].filter(link => {
+            if (!link.getClientRects().length) return false;
+            const isOngoing = [...(link.closest('tr,[role="row"]')?.querySelectorAll('*') || [])]
+                .some(node => /^Ongoing$/i.test(node.textContent.trim()));
+            if (!isOngoing) return false;
+            try {
+                const parsed = new URL(link.href, location.origin);
+                return parsed.origin === location.origin && /^\/modules\/reflective-journal\//.test(parsed.pathname);
+            } catch {
+                return false;
+            }
+        });
         return links.length === 1 ? links[0] : null;
     };
     window.BrowserAssistantJournal = window.BrowserAssistantJournal || {

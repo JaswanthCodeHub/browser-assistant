@@ -108,6 +108,20 @@
         const clone = doc.body ? (doc.body.cloneNode(true) as HTMLElement) : null;
         let textSummary = '';
         if (clone) {
+            if (win && typeof win.getComputedStyle === 'function' && doc.body) {
+                const liveAll = doc.body.querySelectorAll('*');
+                const cloneAll = clone.querySelectorAll('*');
+                const alignedCount = Math.min(liveAll.length, cloneAll.length);
+                for (let i = alignedCount - 1; i >= 0; i--) {
+                    const liveNode = liveAll[i];
+                    const cloneNode = cloneAll[i];
+                    if (!cloneNode || !cloneNode.parentNode) continue;
+                    if (isHiddenNode(liveNode, win)) {
+                        if (INJECTION_MARKERS.test(liveNode.textContent || '')) suspiciousHiddenSignals++;
+                        cloneNode.remove();
+                    }
+                }
+            }
             const stripSelectors = [
                 'script', 'style', 'noscript', 'template', 'input[type="password"]',
                 '[hidden]', '[aria-hidden="true"]', '[inert]',
@@ -120,19 +134,6 @@
                         node.remove();
                     });
                 } catch { /* Ignore unsupported selectors in lightweight DOMs. */ }
-            }
-            if (win && typeof win.getComputedStyle === 'function' && doc.body) {
-                const liveAll = doc.body.querySelectorAll('*');
-                const cloneAll = clone.querySelectorAll('*');
-                for (let i = liveAll.length - 1; i >= 0; i--) {
-                    const liveNode = liveAll[i];
-                    const cloneNode = cloneAll[i];
-                    if (!cloneNode || !cloneNode.parentNode) continue;
-                    if (isHiddenNode(liveNode, win)) {
-                        if (INJECTION_MARKERS.test(liveNode.textContent || '')) suspiciousHiddenSignals++;
-                        cloneNode.remove();
-                    }
-                }
             }
             clone.querySelectorAll('[style]').forEach(node => {
                 const style = node.getAttribute('style') || '';

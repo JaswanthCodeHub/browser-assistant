@@ -84,9 +84,13 @@
     function matchesQuestion(question, batch, href) {
         if (!question || question.type !== 'code') return false;
         if (batch.questionUrl) {
-            const expected = new URL(batch.questionUrl, batch.listUrl);
-            const current = new URL(href);
-            if (expected.origin !== current.origin || expected.pathname !== current.pathname) return false;
+            try {
+                const expected = new URL(batch.questionUrl, batch.listUrl);
+                const current = new URL(href);
+                if (expected.origin !== current.origin || expected.pathname !== current.pathname) return false;
+            } catch {
+                return false;
+            }
         }
         const normalize = value => (value || '').normalize('NFKC').toLowerCase()
             .replace(/(?:\s|\u00a0)*(?:easy|medium|hard|not attempted|in progress|solved)\s*$/i, '')
@@ -173,6 +177,7 @@
         const match = text(doc.body).match(/\b([\d,]+)\s+to\s+([\d,]+)\s+of\s+([\d,]+)\b/i);
         if (!match) return null;
         const [start, end, total] = match.slice(1).map(value => Number(value.replace(/,/g, '')));
+        if (![start, end, total].every(Number.isFinite) || start < 1 || end < start || total < end) return null;
         return { start, end, total };
     }
     function pageKey(doc) {

@@ -211,8 +211,20 @@ def install_local_guards(
         allowed_hosts.add(koyeb_host)
 
     if rate_limiter is None:
-        max_reqs = int(os.getenv('RATE_LIMIT_MAX_REQUESTS', '120'))
-        window_secs = float(os.getenv('RATE_LIMIT_WINDOW_SECONDS', '60'))
+        raw_max_reqs = os.getenv('RATE_LIMIT_MAX_REQUESTS', '120').strip()
+        try:
+            max_reqs = int(raw_max_reqs) if raw_max_reqs else 120
+        except ValueError:
+            max_reqs = 120
+        if max_reqs < 1:
+            max_reqs = 120
+        raw_window_secs = os.getenv('RATE_LIMIT_WINDOW_SECONDS', '60').strip()
+        try:
+            window_secs = float(raw_window_secs) if raw_window_secs else 60.0
+        except ValueError:
+            window_secs = 60.0
+        if not math.isfinite(window_secs) or window_secs <= 0:
+            window_secs = 60.0
         rate_limiter = SlidingWindowRateLimiter(max_requests=max_reqs, window_seconds=window_secs)
     app.state.rate_limiter = rate_limiter
     public_path_set = set(public_paths)

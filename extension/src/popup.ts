@@ -56,18 +56,54 @@ saveBackend?.addEventListener('click', async () => {
         if (rawUrl) {
             const parsed = new URL(rawUrl);
             const local = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
-            const cleanHost = parsed.hostname.replace(/^\[|\]$/g, '').split('%')[0].replace(/\.$/, '').toLowerCase();
-            const isPrivateHost = !local && (
-                cleanHost === '0.0.0.0' || cleanHost === '::'
-                || cleanHost.endsWith('.local') || cleanHost.endsWith('.internal')
-                || cleanHost === 'metadata' || cleanHost === 'metadata.google.internal'
-                || /^(?:0|10|127|22[4-9]|23\d|24\d|25[0-5])\./.test(cleanHost)
-                || /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(cleanHost)
-                || /^169\.254\./.test(cleanHost)
-                || /^172\.(?:1[6-9]|2\d|3[01])\./.test(cleanHost)
-                || /^192\.168\./.test(cleanHost)
-                || /^(?:fc|fd|fe[89ab])/i.test(cleanHost)
-            );
+            const parseIpv4 = (host: string): number[] | null => {
+                const c = host.replace(/\.$/, '').toLowerCase();
+                if (/^\d+$/.test(c)) {
+                    const n = Number(c);
+                    return Number.isInteger(n) && n >= 0 && n <= 0xFFFFFFFF ? [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255] : null;
+                }
+                const parts = c.split('.');
+                if (parts.length !== 4) return null;
+                const octets: number[] = [];
+                for (const p of parts) {
+                    if (!/^(?:0|[1-9]\d{0,2})$/.test(p)) return null;
+                    const n = Number(p);
+                    if (n < 0 || n > 255) return null;
+                    octets.push(n);
+                }
+                return octets;
+            };
+            const isPrivateHostName = (host: string): boolean => {
+                const h = host.replace(/^\[|\]$/g, '').split('%')[0].replace(/\.$/, '').toLowerCase();
+                if (!h || h === '0.0.0.0' || h === '::' || h === '::1' || h === '0:0:0:0:0:0:0:1'
+                    || h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.localhost')
+                    || h === 'metadata' || h === 'metadata.google.internal') return true;
+                const ipv4 = parseIpv4(h);
+                if (ipv4) {
+                    const [a, b] = ipv4;
+                    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127)
+                        || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
+                        || (a === 192 && b === 168) || a >= 224;
+                }
+                if (h.includes(':')) {
+                    if (h.startsWith('::ffff:')) {
+                        const mapped = h.slice(7);
+                        const mappedIpv4 = parseIpv4(mapped);
+                        if (mappedIpv4) return isPrivateHostName(mappedIpv4.join('.'));
+                        const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(mapped);
+                        if (hexMatch) {
+                            const hi = parseInt(hexMatch[1], 16);
+                            const lo = parseInt(hexMatch[2], 16);
+                            return isPrivateHostName(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`);
+                        }
+                        return true;
+                    }
+                    if (h.startsWith('64:ff9b:') || /^(?:fc|fd)[0-9a-f]{2}:/i.test(h)
+                        || /^fe[89ab][0-9a-f]:/i.test(h) || /^ff[0-9a-f]{2}:/i.test(h)) return true;
+                }
+                return false;
+            };
+            const isPrivateHost = !local && isPrivateHostName(parsed.hostname);
             if (parsed.username || parsed.password || !['http:', 'https:'].includes(parsed.protocol)
                 || (!local && parsed.protocol !== 'https:') || parsed.pathname !== '/' || parsed.search || parsed.hash
                 || isPrivateHost) {

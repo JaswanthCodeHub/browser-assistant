@@ -51,19 +51,27 @@ async function openDetachedPanel(tabId: number, restore?: chrome.windows.CreateD
     });
     const windowId = previous?.windowId ?? created?.id;
     if (windowId === undefined) throw Error('Chrome could not open the separate panel.');
-    if (previous && previous.targetTabId !== tabId) await releasePanelTab(previous);
-    const session = previous?.targetTabId === tabId ? previous : {windowId, targetTabId: tabId, token: crypto.randomUUID()};
-    await chrome.storage.session.set({[DETACHED_PANEL_KEY]: session});
-    await chrome.storage.local.set({[DETACHED_PANEL_MODE]: 'separate'});
-    if (previous) {
-        const updateData: chrome.windows.UpdateInfo = {focused: true, state: 'normal'};
-        if (restore) {
-            if (typeof restore.left === 'number') updateData.left = Math.round(restore.left);
-            if (typeof restore.top === 'number') updateData.top = Math.round(restore.top);
-            if (typeof restore.width === 'number') updateData.width = Math.round(restore.width);
-            if (typeof restore.height === 'number') updateData.height = Math.round(restore.height);
+    try {
+        if (previous && previous.targetTabId !== tabId) await releasePanelTab(previous);
+        const session = previous?.targetTabId === tabId ? previous : {windowId, targetTabId: tabId, token: crypto.randomUUID()};
+        await chrome.storage.session.set({[DETACHED_PANEL_KEY]: session});
+        await chrome.storage.local.set({[DETACHED_PANEL_MODE]: 'separate'});
+        if (previous) {
+            const updateData: chrome.windows.UpdateInfo = {focused: true, state: 'normal'};
+            if (restore) {
+                if (typeof restore.left === 'number' && Number.isFinite(restore.left)) updateData.left = Math.round(restore.left);
+                if (typeof restore.top === 'number' && Number.isFinite(restore.top)) updateData.top = Math.round(restore.top);
+                if (typeof restore.width === 'number' && Number.isFinite(restore.width) && restore.width >= 200) updateData.width = Math.round(restore.width);
+                if (typeof restore.height === 'number' && Number.isFinite(restore.height) && restore.height >= 200) updateData.height = Math.round(restore.height);
+            }
+            await chrome.windows.update(windowId, updateData);
         }
-        await chrome.windows.update(windowId, updateData);
+    } catch (error) {
+        if (created?.id !== undefined) {
+            await chrome.storage.session.remove(DETACHED_PANEL_KEY).catch(() => undefined);
+            await chrome.windows.remove(created.id).catch(() => undefined);
+        }
+        throw error;
     }
     return {ok: true};
 }
@@ -73,20 +81,33 @@ async function rememberDetachedPanelForUpdate(version: string) {
     if (!session) return;
     const panel = await chrome.windows.get(session.windowId).catch(() => null);
     if (!panel) return;
+    const hasNormalBounds = (!panel.state || panel.state === 'normal')
+        && typeof panel.left === 'number' && Number.isFinite(panel.left)
+        && typeof panel.top === 'number' && Number.isFinite(panel.top)
+        && typeof panel.width === 'number' && Number.isFinite(panel.width) && panel.width >= 200
+        && typeof panel.height === 'number' && Number.isFinite(panel.height) && panel.height >= 200;
+    const bounds: chrome.windows.CreateData = hasNormalBounds
+        ? {left: Math.round(panel.left!), top: Math.round(panel.top!), width: Math.round(panel.width!), height: Math.round(panel.height!)}
+        : {width: 420, height: 690};
     await chrome.storage.local.set({[DETACHED_UPDATE_KEY]: {
-        version, targetTabId: session.targetTabId,
-        bounds: {left: panel.left, top: panel.top, width: panel.width, height: panel.height},
+        version, targetTabId: session.targetTabId, bounds,
     }});
 }
 
 async function restoreDetachedPanelAfterUpdate() {
     const stored = (await chrome.storage.local.get<{
-        [DETACHED_UPDATE_KEY]?: {version: string; targetTabId: number; bounds: chrome.windows.CreateData};
+        [DETACHED_UPDATE_KEY]?: {version: string; targetTabId: number; bounds?: chrome.windows.CreateData};
     }>(DETACHED_UPDATE_KEY))[DETACHED_UPDATE_KEY];
     if (!stored) return;
     await chrome.storage.local.remove(DETACHED_UPDATE_KEY);
     if (stored.version !== chrome.runtime.getManifest().version) return;
-    await serializeDetachedPanel(() => openDetachedPanel(stored.targetTabId, {...stored.bounds, focused: false}));
+    const raw = stored.bounds || {};
+    const safeBounds: chrome.windows.CreateData = {focused: false};
+    if (typeof raw.width === 'number' && Number.isFinite(raw.width) && raw.width >= 200) safeBounds.width = Math.round(raw.width);
+    if (typeof raw.height === 'number' && Number.isFinite(raw.height) && raw.height >= 200) safeBounds.height = Math.round(raw.height);
+    if (typeof raw.left === 'number' && Number.isFinite(raw.left) && raw.left > -10000) safeBounds.left = Math.round(raw.left);
+    if (typeof raw.top === 'number' && Number.isFinite(raw.top) && raw.top > -10000) safeBounds.top = Math.round(raw.top);
+    await serializeDetachedPanel(() => openDetachedPanel(stored.targetTabId, safeBounds));
 }
 
 function browserAssistantDetachedMessage(request: AssistantMessage, sender: chrome.runtime.MessageSender, reply: (data: unknown) => void) {
@@ -109,7 +130,7 @@ function browserAssistantDetachedMessage(request: AssistantMessage, sender: chro
             await chrome.storage.local.set({[DETACHED_PANEL_MODE]: 'floating'});
             await chrome.storage.session.remove(DETACHED_PANEL_KEY);
             await releasePanelTab(session);
-            await chrome.windows.remove(session.windowId);
+            await chrome.windows.remove(session.windowId).catch(() => undefined);
             return {ok: true};
         }
 

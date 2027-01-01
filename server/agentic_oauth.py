@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import html
 import json
+import logging
 import os
 import re
 import secrets
@@ -24,6 +25,8 @@ from agentic_memory import AgentMemoryStore, AgentMemoryUnavailableError
 from agentic_transport import resolve_safe_endpoint_ips, validate_cloud_endpoint
 from local_security import configured_secrets, env_flag, is_trusted_https_request, sanitize_data
 
+_logger = logging.getLogger("browser-assistant.oauth")
+_MAX_OAUTH_BODY_BYTES = 16_384
 DEFAULT_ALLOWED_REDIRECT_ORIGINS: frozenset[str] = frozenset({
     "https://chatgpt.com",
     "https://chat.openai.com",
@@ -577,9 +580,8 @@ class _TursoOAuthBackend:
             ) from exc
         if response.status_code >= 400:
             detail = sanitize_data(response.text[:240], configured_secrets())
-            raise AgentMemoryUnavailableError(
-                f"Turso OAuth store returned HTTP {response.status_code}: {detail}"
-            )
+            _logger.warning("Turso OAuth store returned HTTP %s: %s", response.status_code, detail)
+            raise AgentMemoryUnavailableError("OAuth persistence store is temporarily unavailable.")
         try:
             data = response.json()
         except Exception as exc:
@@ -601,7 +603,8 @@ class _TursoOAuthBackend:
             if item.get("type") != "ok":
                 err = item.get("error") or {}
                 msg = sanitize_data(str(err.get("message") or "Schema init failed"), configured_secrets())
-                raise AgentMemoryUnavailableError(f"Turso OAuth schema error: {msg}")
+                _logger.warning("Turso OAuth schema error: %s", msg)
+                raise AgentMemoryUnavailableError("OAuth persistence store is temporarily unavailable.")
         with _OAUTH_READY_LOCK:
             if len(_OAUTH_READY_CACHE) >= 256:
                 _OAUTH_READY_CACHE.clear()
@@ -628,9 +631,8 @@ class _TursoOAuthBackend:
                     _OAUTH_READY_CACHE.pop(self.cache_key, None)
                 self.initialize()
                 return self.execute_sql(client, sql, params, _retried_schema=True)
-            raise AgentMemoryUnavailableError(
-                f"Turso OAuth query failed: {sanitize_data(raw_msg, configured_secrets())}"
-            )
+            _logger.warning("Turso OAuth query failed: %s", sanitize_data(raw_msg, configured_secrets()))
+            raise AgentMemoryUnavailableError("OAuth persistence store is temporarily unavailable.")
         exec_res = ((item.get("response") or {}).get("result")) or {}
         cols = [str(col.get("name") or f"col_{idx}") for idx, col in enumerate(exec_res.get("cols") or [])]
         raw_rows = exec_res.get("rows") or []
@@ -715,28 +717,28 @@ class McpOAuthStore:
         else:
             client_id = f"ba_client_{secrets.token_urlsafe(18)}"
             client_secret = secrets.token_urlsafe(32) if is_confidential else ""
-        secret_hash = _sha256_hex(client_secret) if client_secret else ""
-        now = _iso_now()
-        with self._connect(immediate=True) as conn:
-            total = conn.execute("SELECT COUNT(*) FROM mcp_oauth_clients").fetchone()[0]
-            if int(total) >= MCP_MAX_REGISTERED_CLIENTS:
-                raise OverflowError("Maximum registered OAuth clients reached.")
-            conn.execute(
-                """INSERT INTO mcp_oauth_clients (
-                    client_id, client_secret_hash, client_name, redirect_uris_json,
-                    token_endpoint_auth_method, grant_types_json, scope, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    client_id,
-                    secret_hash,
-                    req.client_name.strip(),
-                    json.dumps(clean_redirects),
-                    req.token_endpoint_auth_method,
-                    json.dumps(req.grant_types),
-                    " ".join(scopes),
-                    now,
-                ),
-            )
+            secret_hash = _sha256_hex(client_secret) if client_secret else ""
+            now = _iso_now()
+            with self._connect(immediate=True) as conn:
+                total = conn.execute("SELECT COUNT(*) FROM mcp_oauth_clients").fetchone()[0]
+                if int(total) >= MCP_MAX_REGISTERED_CLIENTS:
+                    raise OverflowError("Maximum registered OAuth clients reached.")
+                conn.execute(
+                    """INSERT INTO mcp_oauth_clients (
+                        client_id, client_secret_hash, client_name, redirect_uris_json,
+                        token_endpoint_auth_method, grant_types_json, scope, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        client_id,
+                        secret_hash,
+                        req.client_name.strip(),
+                        json.dumps(clean_redirects),
+                        req.token_endpoint_auth_method,
+                        json.dumps(req.grant_types),
+                        " ".join(scopes),
+                        now,
+                    ),
+                )
         payload: dict[str, Any] = {
             "client_id": client_id,
             "client_id_issued_at": int(_now_ts()),
@@ -758,38 +760,7 @@ class McpOAuthStore:
             return None
         self.initialize()
         if clean_id.startswith(_SIGNED_CLIENT_ID_PREFIX):
-            recovered = _decode_signed_client_id(clean_id)
-            if not recovered:
-                return None
-            if self._turso_backend() is None:
-                try:
-                    with self._connect(immediate=True) as conn:
-                        existing = conn.execute(
-                            "SELECT 1 FROM mcp_oauth_clients WHERE client_id = ?",
-                            (clean_id,),
-                        ).fetchone()
-                        if not existing:
-                            total = conn.execute("SELECT COUNT(*) FROM mcp_oauth_clients").fetchone()[0]
-                            if int(total) < MCP_MAX_REGISTERED_CLIENTS:
-                                conn.execute(
-                                    """INSERT OR IGNORE INTO mcp_oauth_clients (
-                                        client_id, client_secret_hash, client_name, redirect_uris_json,
-                                        token_endpoint_auth_method, grant_types_json, scope, created_at
-                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                                    (
-                                        recovered["client_id"],
-                                        recovered["client_secret_hash"],
-                                        recovered["client_name"],
-                                        json.dumps(recovered["redirect_uris"]),
-                                        recovered["token_endpoint_auth_method"],
-                                        json.dumps(recovered["grant_types"]),
-                                        recovered["scope"],
-                                        _iso_now(),
-                                    ),
-                                )
-                except Exception:
-                    pass
-            return recovered
+            return _decode_signed_client_id(clean_id)
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM mcp_oauth_clients WHERE client_id = ?", (clean_id,)).fetchone()
         if not row:
@@ -1290,15 +1261,18 @@ def create_mcp_oauth_router(memory_store: AgentMemoryStore | Callable[[], AgentM
     async def oauth_register_client(request: Request):
         _require_oauth_configured()
         try:
-            body = await request.json()
+            raw_bytes = await request.body()
+            if len(raw_bytes) > _MAX_OAUTH_BODY_BYTES:
+                return _oauth_error("invalid_request", "Request body too large.", status_code=413)
+            body = json.loads(raw_bytes.decode("utf-8"))
             parsed = ClientRegistrationRequest.model_validate(body)
             registered = _oauth_store().register_client(parsed)
-        except (ValueError, ValidationError, json.JSONDecodeError) as exc:
+        except (ValueError, ValidationError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             return _oauth_error("invalid_client_metadata", str(exc), status_code=400)
         except OverflowError as exc:
             return _oauth_error("too_many_requests", str(exc), status_code=429)
-        except AgentMemoryUnavailableError as exc:
-            return _oauth_error("server_error", str(exc), status_code=503)
+        except AgentMemoryUnavailableError:
+            return _oauth_error("server_error", "OAuth persistence store is temporarily unavailable.", status_code=503)
         return _no_store_json(registered, status_code=201)
 
     @router.get("/oauth/authorize")
@@ -1374,7 +1348,19 @@ def create_mcp_oauth_router(memory_store: AgentMemoryStore | Callable[[], AgentM
     @router.post("/oauth/authorize")
     async def oauth_authorize_post(request: Request):
         _require_oauth_configured()
-        raw_body = (await request.body()).decode("utf-8", errors="replace")
+        content_type = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+        if content_type and content_type != "application/x-www-form-urlencoded":
+            return _security_html_response(
+                _render_oauth_notice_html("Invalid OAuth Request", "Authorization form requires application/x-www-form-urlencoded."),
+                status_code=400,
+            )
+        raw_bytes = await request.body()
+        if len(raw_bytes) > _MAX_OAUTH_BODY_BYTES:
+            return _security_html_response(
+                _render_oauth_notice_html("Invalid OAuth Request", "Authorization request body too large."),
+                status_code=413,
+            )
+        raw_body = raw_bytes.decode("utf-8", errors="replace")
         form = parse_qs(raw_body, keep_blank_values=True)
         csrf_token = (form.get("csrf_token") or [""])[0].strip()
         action = (form.get("action") or ["deny"])[0].strip().lower()
@@ -1423,7 +1409,10 @@ def create_mcp_oauth_router(memory_store: AgentMemoryStore | Callable[[], AgentM
         content_type = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
         if content_type != "application/x-www-form-urlencoded":
             return _oauth_error("invalid_request", "Token endpoint requires application/x-www-form-urlencoded.", status_code=400)
-        raw_body = (await request.body()).decode("utf-8", errors="replace")
+        raw_bytes = await request.body()
+        if len(raw_bytes) > _MAX_OAUTH_BODY_BYTES:
+            return _oauth_error("invalid_request", "Request body too large.", status_code=413)
+        raw_body = raw_bytes.decode("utf-8", errors="replace")
         form = parse_qs(raw_body, keep_blank_values=True)
         grant_type = (form.get("grant_type") or [""])[0].strip()
         client_id, client_secret = _extract_client_credentials(request, form)
@@ -1480,7 +1469,13 @@ def create_mcp_oauth_router(memory_store: AgentMemoryStore | Callable[[], AgentM
     @router.post("/oauth/revoke")
     async def oauth_revoke(request: Request):
         _require_oauth_configured()
-        raw_body = (await request.body()).decode("utf-8", errors="replace")
+        content_type = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+        if content_type != "application/x-www-form-urlencoded":
+            return _oauth_error("invalid_request", "Revocation endpoint requires application/x-www-form-urlencoded.", status_code=400)
+        raw_bytes = await request.body()
+        if len(raw_bytes) > _MAX_OAUTH_BODY_BYTES:
+            return _oauth_error("invalid_request", "Request body too large.", status_code=413)
+        raw_body = raw_bytes.decode("utf-8", errors="replace")
         form = parse_qs(raw_body, keep_blank_values=True)
         client_id, client_secret = _extract_client_credentials(request, form)
         token = (form.get("token") or [""])[0].strip()

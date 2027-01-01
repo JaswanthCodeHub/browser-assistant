@@ -579,8 +579,13 @@
                 if (!container) continue;
                 const options = group.map((control, index) => {
                     const input = control.matches('input[type="radio"],input[type="checkbox"]') ? control : control.querySelector('input[type="radio"],input[type="checkbox"]');
+                    const escapedId = input?.id
+                        ? (typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+                            ? CSS.escape(input.id)
+                            : input.id.replace(/(["\\])/g, '\\$1'))
+                        : '';
                     const label = input?.labels?.[0]
-                        || (input?.id ? doc.querySelector(`[for="${CSS.escape(input.id)}"]`) : null)
+                        || (escapedId ? doc.querySelector(`[for="${escapedId}"]`) : null)
                         || input?.closest('label')
                         || (control.matches('label') ? control : null);
                     const optionControl = label && input ? label : control;

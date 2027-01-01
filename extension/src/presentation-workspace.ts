@@ -1057,6 +1057,7 @@ function pwAttachSystemListeners() {
     if (boundsEvent?.addListener && pwAttachedBoundsEvent !== boundsEvent) {
         boundsEvent.addListener(window => {
             if (!window?.id || Date.now() < pwSuppressBoundsSaveUntil) return;
+            if (window.state && window.state !== 'normal') return;
             if (pwBoundsSaveTimer) clearTimeout(pwBoundsSaveTimer);
             pwBoundsSaveTimer = setTimeout(() => {
                 void serializeDetachedPanel(async () => {

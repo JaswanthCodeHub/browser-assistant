@@ -170,10 +170,20 @@ def register_journal(app, cloud, local=None):
                          + (' or local Ollama' if local is not None else '')
                          + '. Try again shortly and check the configured provider.'
                 ) from exc
+            cleaned_raw = ''
             try:
+                if not isinstance(raw, str):
+                    raise TypeError('Journal provider returned a non-text response.')
                 cleaned_raw = re.sub(r'<think>.*?</think>', '', raw, flags=re.DOTALL | re.IGNORECASE)
                 cleaned_raw = re.sub(r'<think>.*$', '', cleaned_raw, flags=re.DOTALL | re.IGNORECASE).strip()
-                cleaned_raw = re.sub(r'^```(?:json)?\s*|\s*```$', '', cleaned_raw, flags=re.IGNORECASE).strip()
+                fence_match = re.search(r'```(?:json)?\s*([\s\S]*?)\s*```', cleaned_raw, flags=re.IGNORECASE)
+                if fence_match:
+                    cleaned_raw = fence_match.group(1).strip()
+                elif not cleaned_raw.startswith('{'):
+                    start_idx = cleaned_raw.find('{')
+                    end_idx = cleaned_raw.rfind('}')
+                    if start_idx != -1 and end_idx > start_idx:
+                        cleaned_raw = cleaned_raw[start_idx:end_idx + 1]
                 parsed = json.loads(cleaned_raw)
                 if attempt == 3 and isinstance(parsed, dict) and set(parsed) == set(SECTIONS):
                     if all(isinstance(parsed[k], str) and len(parsed[k].split()) >= 50 for k in SECTIONS):

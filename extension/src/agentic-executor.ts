@@ -204,7 +204,7 @@
                             after_snapshot: {url: beforeUrl},
                         };
                     }
-                    if (!['http:', 'https:'].includes(dest.protocol) || dest.origin !== opts.expectedOrigin) {
+                    if (!['http:', 'https:'].includes(dest.protocol) || dest.origin !== opts.expectedOrigin || dest.username || dest.password) {
                         return {
                             ok: false,
                             failure_class: 'PERMISSION_DENIED' as const,
@@ -248,6 +248,15 @@
                             ok: false,
                             failure_class: 'VALIDATION_ERROR' as const,
                             error_message: 'Target element is not an input, textarea, or select control.',
+                            before_snapshot: beforeSnapshot,
+                            after_snapshot: {url: beforeUrl},
+                        };
+                    }
+                    if (targetEl instanceof HTMLInputElement && ['checkbox', 'radio', 'file'].includes((targetEl.type || '').toLowerCase())) {
+                        return {
+                            ok: false,
+                            failure_class: 'VALIDATION_ERROR' as const,
+                            error_message: `Fill action does not support input type "${targetEl.type}".`,
                             before_snapshot: beforeSnapshot,
                             after_snapshot: {url: beforeUrl},
                         };

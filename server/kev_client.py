@@ -176,12 +176,17 @@ async def classify_mcq(
     if confidence is None or confidence < cfg.confidence_threshold:
         return None
     latency_ms = data.get("latency_ms")
+    clean_latency = (
+        float(latency_ms)
+        if isinstance(latency_ms, (int, float)) and not isinstance(latency_ms, bool) and math.isfinite(float(latency_ms))
+        else None
+    )
     return KevChoiceResult(
         letter=letter,
         option_text=choices[letter],
         confidence=confidence,
         model=str(data.get("model") or cfg.model),
-        latency_ms=float(latency_ms) if isinstance(latency_ms, (int, float)) and not isinstance(latency_ms, bool) else None,
+        latency_ms=clean_latency,
     )
 
 

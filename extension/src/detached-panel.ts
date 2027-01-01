@@ -167,7 +167,7 @@
             replacement?.focus({preventScroll: true});
             if (caret && (replacement instanceof HTMLTextAreaElement || replacement instanceof HTMLInputElement)) {
                 replacement.value = (active as HTMLTextAreaElement | HTMLInputElement).value;
-                replacement.setSelectionRange(...caret);
+                try { replacement.setSelectionRange(...caret); } catch { /* Non-text input types reject setSelectionRange. */ }
             }
         }
         lastHtml = html;
@@ -362,7 +362,7 @@
             else if (key === 'j' || event.code === 'KeyJ') {event.preventDefault(); void send('journal');}
             return;
         }
-        const focused = event.target as Element;
+        const focused = event.target instanceof Element ? event.target : null;
         if (focused instanceof HTMLInputElement && focused.id === 'assistant-question-input'
             && event.key === 'Enter' && !event.shiftKey) {
             event.preventDefault();
@@ -371,12 +371,12 @@
         }
         const nonTyping = focused instanceof HTMLInputElement
             && ['radio','checkbox','button','submit','reset','image','file'].includes((focused.type || 'text').toLowerCase());
-        if (!nonTyping && focused.closest('input,textarea,select,[contenteditable="true"]')) return;
+        if (focused && !nonTyping && focused.closest('input,textarea,select,[contenteditable="true"]')) return;
         if (event.shiftKey) {
             if (event.code === 'Digit4' || event.key === '$' || event.key === '4') {event.preventDefault(); void send('answer-submit'); return;}
             if (event.code === 'Digit3' || event.key === '#' || event.key === '3') {event.preventDefault(); void send('select-only'); return;}
         }
-        if (focused.matches('[role="tab"]')) {
+        if (focused?.matches('[role="tab"]')) {
             const tabs = [...shell.querySelectorAll<HTMLElement>('[role="tab"]')];
             const index = tabs.indexOf(focused as HTMLElement);
             const next = {arrowright: (index + 1) % tabs.length, arrowleft: (index + tabs.length - 1) % tabs.length,

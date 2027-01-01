@@ -13,6 +13,7 @@ import threading
 from dataclasses import dataclass
 import hashlib
 import json
+import math
 import os
 import posixpath
 from pathlib import Path
@@ -114,6 +115,8 @@ def load_omnimind_config(*, require_valid: bool = False) -> OmniMindConfig:
     try:
         timeout = float((os.getenv("OMNIMIND_TIMEOUT_SECONDS", "10") or "10").strip())
     except ValueError:
+        timeout = 10.0
+    if not math.isfinite(timeout):
         timeout = 10.0
     timeout = max(2.0, min(60.0, timeout))
     try:
@@ -449,7 +452,7 @@ class OmniMindStdioClient:
                 "params": {
                     "protocolVersion": OMNIMIND_PROTOCOL_VERSIONS[0],
                     "capabilities": {},
-                    "clientInfo": {"name": "browser-assistant", "version": "3.8.3"},
+                    "clientInfo": {"name": "browser-assistant", "version": "3.8.4"},
                 },
             })
             init_res = await self._read_rpc_response(1, cfg.timeout_seconds)

@@ -1925,6 +1925,7 @@ class AgenticOrchestrator:
                 meta["planning_token"] = ""
                 meta["execution_ready"] = False
                 meta["recovery_pending"] = False
+                meta["pending_recovery"] = None
                 grants = dict(meta.get("approval_grants") or {})
                 for gobj in grants.values():
                     if isinstance(gobj, dict) and gobj.get("used") is not True:

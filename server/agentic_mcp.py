@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -54,7 +55,7 @@ MCP_SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = (
 MCP_SESSION_PROTOCOL_VERSIONS = frozenset({"2025-11-25", "2025-06-18", "2025-03-26"})
 MCP_DEFAULT_MAX_PAYLOAD_BYTES = 262_144
 MCP_MAX_SESSIONS = 256
-DEFAULT_BACKEND_VERSION = "3.8.3"
+DEFAULT_BACKEND_VERSION = "3.8.4"
 
 
 def _diagnostic_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
@@ -88,6 +89,8 @@ def _mcp_session_ttl_seconds() -> float:
     try:
         val = float(raw) if raw else 1800.0
     except ValueError:
+        val = 1800.0
+    if not math.isfinite(val):
         val = 1800.0
     return max(30.0, min(86_400.0, val))
 
@@ -714,7 +717,7 @@ class McpAuditStore:
                 """INSERT INTO mcp_audit_log (tool_name, origin, status, summary_json, created_at)
                    VALUES (?, ?, ?, ?, ?)""",
                 (
-                    tool_name,
+                    str(tool_name)[:80],
                     safe_origin,
                     status,
                     json.dumps(safe_summary, ensure_ascii=False),
@@ -1878,6 +1881,8 @@ def create_mcp_router(
                 if claim_key:
                     orch.store.finish_mcp_request(sid, claim_key, status="completed", task_id=produced_task_id)
 
+            if req_id is None:
+                return Response(status_code=202, headers=session_headers)
             return _rpc_error_response(req_id, -32601, f"Unsupported MCP method: {method}", http_status=404, headers=session_headers)
 
         except AgentTaskConflictError as exc:
@@ -1949,7 +1954,7 @@ def create_mcp_router(
                 oauth_scopes=oauth_scopes,
                 diagnostics=_request_diagnostics(request),
             )
-            return {"tool": req.name, "result": result}
+            return {"tool": req.name, "result": _safe_mcp_payload(result)}
         except AgentTaskConflictError as exc:
             raise HTTPException(409, detail={"code": "task_conflict", "message": str(exc)}) from exc
         except ValidationError as exc:
@@ -1989,10 +1994,11 @@ def create_mcp_router(
                     oauth_scopes=oauth_scopes,
                     diagnostics=_request_diagnostics(request),
                 )
+                safe_result = _safe_mcp_payload(result)
                 return {
                     "jsonrpc": "2.0",
                     "id": req.id,
-                    "result": {"content": [{"type": "json", "json": result}], "structuredContent": result, "isError": False},
+                    "result": {"content": [{"type": "json", "json": safe_result}], "structuredContent": safe_result, "isError": False},
                 }
             raise HTTPException(404, detail={"code": "method_not_found", "message": f"Unsupported MCP method: {req.method}"})
         except AgentTaskConflictError as exc:

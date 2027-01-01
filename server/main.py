@@ -116,7 +116,7 @@ def get_physical_bind_ip() -> str | None:
         pass
     return None
 
-_bind_ip = get_physical_bind_ip()
+_bind_ip = get_physical_bind_ip() if _groq_keys else None
 if _bind_ip:
     logger.info(f"Bypassing VPN proxy blocks: binding Groq transport to local physical IP {_bind_ip}")
 
@@ -562,7 +562,7 @@ def _verify_main_mcp_oauth_token(token: str):
 
 
 _shared_agentic_orchestrator = None
-app = FastAPI(title="Browser Assistant API", version="3.8.3", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="3.8.4", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,

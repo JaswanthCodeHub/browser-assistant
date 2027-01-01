@@ -506,7 +506,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         try {
             const entries = Object.entries(backendSolutionsByKey || {}).sort((a, b) => (b[1]?.savedAt || 0) - (a[1]?.savedAt || 0)).slice(0, 10);
             backendSolutionsByKey = Object.fromEntries(entries);
-            void chrome.storage?.local?.set?.({ [backendSolutionsKey]: backendSolutionsByKey });
+            void chrome.storage?.local?.set?.({ [backendSolutionsKey]: backendSolutionsByKey })?.catch?.(() => {});
         } catch { /* Optional storage persistence. */ }
     }
     function persistLastGeneratedCode(explicitQuestionKey?: string) {
@@ -552,12 +552,12 @@ function mountJournalCountdown(signal: AbortSignal) {
         const q = rememberedBackendStore.byKey?.[key];
         if (!q) return;
         rememberedBackendStore = { ...rememberedBackendStore, selectedKey: key, latest: q };
-        try { void chrome.storage?.local?.set({ [backendMemoryKey]: rememberedBackendStore }); } catch {}
+        try { void chrome.storage?.local?.set({ [backendMemoryKey]: rememberedBackendStore })?.catch?.(() => {}); } catch {}
         const savedSol = backendSolutionsByKey[key];
         if (savedSol) {
             lastGeneratedCode = { ...savedSol };
             if (savedSol.code) scratchpadText = savedSol.code;
-            void chrome.storage?.local?.set({ [lastGeneratedCodeKey]: savedSol });
+            void chrome.storage?.local?.set({ [lastGeneratedCodeKey]: savedSol })?.catch?.(() => {});
         } else {
             lastGeneratedCode = null;
         }
@@ -589,7 +589,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             lastGeneratedCode = nextKey && backendSolutionsByKey[nextKey] ? { ...backendSolutionsByKey[nextKey] } : null;
             persistLastGeneratedCode();
         }
-        try { void chrome.storage?.local?.set({ [backendMemoryKey]: rememberedBackendStore }); } catch {}
+        try { void chrome.storage?.local?.set({ [backendMemoryKey]: rememberedBackendStore })?.catch?.(() => {}); } catch {}
         updateBackendIdeGuide();
         if (typeof updateQaCodePreview === 'function') updateQaCodePreview();
     }
@@ -643,7 +643,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             byWorkspace: capMemoryMap(byWorkspace),
             byQuestionId: capMemoryMap(byQuestionId),
         };
-        try { void chrome.storage?.local?.set({ [backendMemoryKey]: rememberedBackendStore }); } catch {}
+        try { void chrome.storage?.local?.set({ [backendMemoryKey]: rememberedBackendStore })?.catch?.(() => {}); } catch {}
     }
     function rememberBackendQuestionFromPage(silent = false): AssistantBackendIdeQuestion | null {
         const captured = window.BrowserAssistantCoding?.getBackendIdeQuestion?.(document, location, !silent) || null;
@@ -1813,7 +1813,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         }
         const persist = phase => {
             batch.phase = phase; batch.updatedAt = Date.now();
-            sessionStorage.setItem(CODING_BATCH_KEY, JSON.stringify(batch));
+            try { sessionStorage.setItem(CODING_BATCH_KEY, JSON.stringify(batch)); } catch { /* Storage may be blocked. */ }
         };
         const waitFor = async (predicate, timeout = 20000) => {
             const deadline = Date.now() + timeout;
@@ -1859,7 +1859,9 @@ function mountJournalCountdown(signal: AbortSignal) {
                     back.click();
                     let saveConfirmed = false;
                     const returned = await waitFor(() => {
-                        if (location.pathname.replace(/\/$/, '') === new URL(batch.listUrl).pathname.replace(/\/$/, '')
+                        let listPath = '';
+                        try { listPath = new URL(batch.listUrl).pathname.replace(/\/$/, ''); } catch { return false; }
+                        if (location.pathname.replace(/\/$/, '') === listPath
                             && window.BrowserAssistantCodingBatch.pageRange(document)) return true;
                         const yes = window.BrowserAssistantCodingBatch.getSaveBeforeLeaving?.(document);
                         if (yes && !saveConfirmed) {
@@ -1875,8 +1877,12 @@ function mountJournalCountdown(signal: AbortSignal) {
                     continue;
                 }
                 automation.state = 'FINDING_UNSOLVED'; updateAutomationUI();
-                const listReady = await waitFor(() => location.pathname.replace(/\/$/, '') === new URL(batch.listUrl).pathname.replace(/\/$/, '')
-                    && window.BrowserAssistantCodingBatch.pageRange(document));
+                const listReady = await waitFor(() => {
+                    let listPath = '';
+                    try { listPath = new URL(batch.listUrl).pathname.replace(/\/$/, ''); } catch { return false; }
+                    return location.pathname.replace(/\/$/, '') === listPath
+                        && window.BrowserAssistantCodingBatch.pageRange(document);
+                });
                 if (!automation.running || automation.runId !== runId) return;
                 if (!listReady) throw new Error('Problem list or pagination count did not load.');
                 const filterStep = window.BrowserAssistantCodingBatch.courseFilterStep?.(document);
@@ -1928,7 +1934,8 @@ function mountJournalCountdown(signal: AbortSignal) {
         if (!saved) return false;
         if (saved.origin !== location.origin || !Number.isFinite(saved.updatedAt)
             || saved.updatedAt > Date.now() + 5000 || Date.now() - saved.updatedAt > 120000) {
-            sessionStorage.removeItem(CODING_BATCH_KEY); return false;
+            try { sessionStorage.removeItem(CODING_BATCH_KEY); } catch {}
+            return false;
         }
         await startCodingBatch(saved);
         return true;
@@ -4226,7 +4233,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             const recognized = typeof response.data.recognized_question === 'string'
                 ? response.data.recognized_question.trim() : '';
             const screenUsed = Boolean(response.data.screen_used ?? (screenshotDataUrl && response.data.provider !== 'ollama'));
-            const answerText = String(response.data.answer || '');
+            const answerText = String(response.data?.answer ?? '');
             if (thread) {
                 thread.push({
                     role: 'user',
@@ -5547,7 +5554,11 @@ function mountJournalCountdown(signal: AbortSignal) {
         if (backendAutoRememberTimer !== null) clearTimeout(backendAutoRememberTimer);
     });
     if (typeof MutationObserver === 'function' && /(?:topin\.tech|ccbp\.in)$/i.test(location.hostname || '')) {
-        const backendObserver = new MutationObserver(() => {
+        const backendObserver = new MutationObserver((records) => {
+            if (Array.isArray(records) && records.length && records.every(record => {
+                const target = record.target instanceof Element ? record.target : record.target?.parentElement;
+                return Boolean(target?.closest?.('#assistant-root,#assistant-journal,#assistant-journal-countdown-badge,#assistant-automation-notice,#assistant-agentic-root'));
+            })) return;
             if (!window.BrowserAssistantCoding?.parseIdeUrl?.(location)
                 && /(?:coding|problem|question|assignment|practice|ide|exam|assessment)/i.test(location.pathname || '')) {
                 scheduleBackendAutoSync();
