@@ -57,7 +57,7 @@ jobs:
           python -c "import os, pathlib, re; tag = os.environ['RELEASE_TAG']; ver = tag.lstrip('v'); text = pathlib.Path('docs/RELEASE_NOTES.md').read_text(encoding='utf-8'); m = re.search(rf'(?ms)^# Browser Assistant {re.escape(ver)}\b.*?(?=^# Browser Assistant |\Z)', text); pathlib.Path('dist', tag, 'release-notes.md').write_text((m.group(0).strip() if m else f'Browser Assistant {tag}') + '\n', encoding='utf-8')"
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: npm-package
           path: ${{ steps.pack.outputs.archive }}
