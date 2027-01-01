@@ -1058,20 +1058,22 @@ function pwAttachSystemListeners() {
         boundsEvent.addListener(window => {
             if (!window?.id || Date.now() < pwSuppressBoundsSaveUntil) return;
             if (pwBoundsSaveTimer) clearTimeout(pwBoundsSaveTimer);
-            pwBoundsSaveTimer = setTimeout(async () => {
-                const state = await pwLoadState();
-                if (state.activeWindowId !== window.id) return;
-                if (!window.width || !window.height || typeof window.left !== 'number' || typeof window.top !== 'number') return;
-                const clean = pwSanitizeRect({
-                    left: window.left,
-                    top: window.top,
-                    width: window.width,
-                    height: window.height,
-                });
-                if (!clean || !state.resolvedWorkspaceDisplayId) return;
-                const settings = await pwLoadSettings();
-                const savedBounds = { ...settings.savedBounds, [state.resolvedWorkspaceDisplayId]: clean };
-                await pwSaveSettings({ ...settings, savedBounds, panelWidth: pwClampNumber(clean.width, MIN_PRESENTATION_WIDTH, MAX_PRESENTATION_WIDTH, settings.panelWidth), panelHeight: pwClampNumber(clean.height, MIN_PRESENTATION_HEIGHT, MAX_PRESENTATION_HEIGHT, settings.panelHeight) });
+            pwBoundsSaveTimer = setTimeout(() => {
+                void serializeDetachedPanel(async () => {
+                    const state = await pwLoadState();
+                    if (state.activeWindowId !== window.id) return;
+                    if (!window.width || !window.height || typeof window.left !== 'number' || typeof window.top !== 'number') return;
+                    const clean = pwSanitizeRect({
+                        left: window.left,
+                        top: window.top,
+                        width: window.width,
+                        height: window.height,
+                    });
+                    if (!clean || !state.resolvedWorkspaceDisplayId) return;
+                    const settings = await pwLoadSettings();
+                    const savedBounds = { ...settings.savedBounds, [state.resolvedWorkspaceDisplayId]: clean };
+                    await pwSaveSettings({ ...settings, savedBounds, panelWidth: pwClampNumber(clean.width, MIN_PRESENTATION_WIDTH, MAX_PRESENTATION_WIDTH, settings.panelWidth), panelHeight: pwClampNumber(clean.height, MIN_PRESENTATION_HEIGHT, MAX_PRESENTATION_HEIGHT, settings.panelHeight) });
+                }).catch(() => {});
             }, 250);
         });
         pwAttachedBoundsEvent = boundsEvent;

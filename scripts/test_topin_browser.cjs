@@ -42,6 +42,18 @@ test('Chromium Topin assessment & assignment: CM6/Monaco/Ace read/write, languag
                 await page.addScriptTag({ path: path.join(root, file) });
             }
             await page.evaluate(() => {
+                let cmText = 'def solve():\n    pass';
+                const cmEl = document.querySelector('.cm-editor');
+                if (cmEl) {
+                    const view = {
+                        state: { readOnly: false, doc: { get length() { return cmText.length; }, toString: () => cmText } },
+                        dispatch({ changes }) {
+                            const list = Array.isArray(changes) ? changes : [changes];
+                            for (const c of list) cmText = cmText.slice(0, c.from) + (c.insert || '') + cmText.slice(c.to);
+                        },
+                    };
+                    cmEl.cmView = { view };
+                }
                 globalThis.qa = { requests: [], displayed: [], errors: [] };
                 globalThis.root = document.createElement('div');
                 root.id = 'assistant-root';
@@ -168,6 +180,22 @@ test('Chromium Topin assessment & assignment: CM6/Monaco/Ace read/write, languag
                 await monacoPage.addScriptTag({ path: path.join(root, file) });
             }
             const monacoCheck = await monacoPage.evaluate(() => {
+                let modelText = '';
+                const monacoEl = document.querySelector('.monaco-editor');
+                const model = {
+                    uri: { path: '/main.cpp', toString: () => 'file:///main.cpp' },
+                    getValue: () => modelText,
+                    getLanguageId: () => 'cpp',
+                    getFullModelRange: () => ({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 }),
+                };
+                const editor = {
+                    getDomNode: () => monacoEl,
+                    getModel: () => model,
+                    getOption: () => false,
+                    pushUndoStop: () => {},
+                    executeEdits: (_src, edits) => { modelText = edits[0].text; },
+                };
+                window.monaco = { editor: { EditorOption: { readOnly: 1 }, getEditors: () => [editor], getModels: () => [model] } };
                 const switched = BrowserAssistantCoding.setPreferredLanguage(document, 'cpp');
                 const q = BrowserAssistantCoding.getQuestion(document, 'cpp');
                 const runBtn = BrowserAssistantCoding.getRun(document);

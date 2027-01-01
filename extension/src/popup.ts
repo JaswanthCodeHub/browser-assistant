@@ -88,7 +88,6 @@ const agenticEnabledInput = document.querySelector<HTMLInputElement>('#agentic-e
 const agenticTokenInput = document.querySelector<HTMLInputElement>('#agentic-token');
 const saveAgenticBtn = document.querySelector<HTMLButtonElement>('#save-agentic');
 const agenticSettingsStatus = document.getElementById('agentic-settings-status');
-const agenticOriginsSection = document.getElementById('agentic-origins-section');
 const refreshAgenticOriginsBtn = document.querySelector<HTMLButtonElement>('#refresh-agentic-origins');
 const agenticOriginsStatus = document.getElementById('agentic-origins-status');
 const agenticOriginsList = document.getElementById('agentic-origins-list');
@@ -261,7 +260,6 @@ saveAgenticBtn?.addEventListener('click', async () => {
         }
     }
 });
-void agenticOriginsSection;
 
 const journalCountdown = document.getElementById('journal-countdown');
 let journalTimers: AssistantJournalTimer[] = [];

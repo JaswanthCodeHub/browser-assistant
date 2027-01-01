@@ -1170,6 +1170,14 @@ async function browserAssistantPasteEditor(code: string, targetFile?: string, la
             const matchUri = (node: Element, target: string, base: string) => {
                 const uri = (node.getAttribute('data-uri') || '').toLowerCase();
                 if (!uri) return false;
+                if (!target.includes('/') && base) {
+                    const sameBaseFiles = new Set(
+                        codeFileEntries()
+                            .filter(entry => (entry.title.split('/').pop() || '').toLowerCase() === base.toLowerCase())
+                            .map(entry => entry.title.toLowerCase()),
+                    );
+                    if (sameBaseFiles.size > 1) return false;
+                }
                 if (uri.endsWith('/' + target.toLowerCase())) return true;
                 if (!base) return false;
                 if (target.includes('/')) {
@@ -1218,7 +1226,7 @@ async function browserAssistantPasteEditor(code: string, targetFile?: string, la
                     const openDeadline = Date.now() + 800;
                     while (Date.now() < openDeadline) {
                         await new Promise(resolve => setTimeout(resolve, 60));
-                        const currentMonacos = [...hostDoc.querySelectorAll('.monaco-editor')].filter(isUsable);
+                        const currentMonacos = queryAllDeep(hostDoc, '.monaco-editor').filter(isUsable);
                         matchedMonaco = currentMonacos.find(node => matchUri(node, cleanFile, basename))
                             || (currentMonacos.length === 1 ? currentMonacos[0] : undefined);
                         if (matchedMonaco && matchUri(matchedMonaco, cleanFile, basename)) break;

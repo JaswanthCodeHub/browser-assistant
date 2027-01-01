@@ -367,7 +367,13 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
         return true;
     }
     if (request.action === 'orderingDrag') {
-        if (!sender.tab || sender.id !== chrome.runtime.id || !sender.url?.startsWith('https://learning.ccbp.in/')) {
+        let allowed = false;
+        try {
+            const topFrame = sender.frameId === undefined || sender.frameId === 0;
+            const url = new URL(sender.url || (topFrame ? sender.tab?.url : ''));
+            allowed = url.origin === 'https://learning.ccbp.in';
+        } catch {}
+        if (!sender.tab || sender.id !== chrome.runtime.id || !allowed) {
             sendResponse({ ok: false }); return false;
         }
         chrome.scripting.executeScript({
@@ -635,7 +641,12 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
             try {
                 return await send();
             } catch (firstError) {
-                if (firstError?.name === 'TimeoutError') throw firstError;
+                const msg = String(firstError?.message || '');
+                const canRetry = firstError?.name !== 'TimeoutError'
+                    && firstError?.name !== 'AbortError'
+                    && !/redirect|backend URL|Backend connection|loopback URL/i.test(msg)
+                    && !(request.path === '/history' && (method === 'POST' || method === 'DELETE'));
+                if (!canRetry) throw firstError;
                 await new Promise(resolve => setTimeout(resolve, 600));
                 return send();
             }

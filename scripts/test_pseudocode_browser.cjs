@@ -92,7 +92,13 @@ test('pseudocode practice preserves full inputs and gates automatic selection in
                     globalThis.getAutomationAdapter = () => adapter;
                     globalThis.getAutomationContext = () => ({mode: 'FULL', target: {id: 'ccbp-learning-practice'}});
                     globalThis.automation = {runId: 0, running: false, processed: new Set()};
-                    globalThis.updateAutomationUI = () => {};
+                    globalThis.updateAutomationUI = () => {
+                        if (automation.state === 'WAITING_FOR_REVIEW' && !qa.reviewSeen) {
+                            qa.reviewSeen = true;
+                            qa.reviewError = automation.error;
+                            stopAutomation('PAUSED');
+                        }
+                    };
                     globalThis.waitWhilePaused = async () => automation.running;
                     globalThis.stopAutomation = state => {automation.running = false; automation.runId++; automation.state = state;};
                     window.BrowserAssistantQuestionVisuals = {nodes: () => []};

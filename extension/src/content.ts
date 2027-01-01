@@ -423,8 +423,16 @@ function mountJournalCountdown(signal: AbortSignal) {
         if (typeof safeSendMessage === 'function' && /^https?:\/\//i.test(pageUrl)) {
             const panelRoot = typeof root !== 'undefined' ? root : null;
             const previousVisibility = panelRoot?.style?.visibility ?? '';
+            const countdownBadge = typeof journalCountdownBadge !== 'undefined' ? journalCountdownBadge : null;
+            const countdownVisibility = countdownBadge?.style?.visibility;
+            const hiddenOverlays = ['#assistant-journal', '#assistant-automation-notice', '#assistant-agentic-root']
+                .map(selector => (typeof document === 'undefined' || typeof document.querySelector !== 'function') ? null : document.querySelector<HTMLElement>(selector))
+                .filter((el): el is HTMLElement => Boolean(el?.style))
+                .map(el => ({el, visibility: el.style.visibility}));
             try {
                 if (panelRoot?.style) panelRoot.style.visibility = 'hidden';
+                if (countdownBadge) countdownBadge.style.visibility = 'hidden';
+                hiddenOverlays.forEach(item => { item.el.style.visibility = 'hidden'; });
                 const capture = await safeSendMessage({ action: 'captureVisibleTab', url: pageUrl });
                 if (capture && typeof capture.dataUrl === 'string' && capture.dataUrl.startsWith('data:image/')) {
                     screenshotDataUrl = await compressAskScreenshot(capture.dataUrl);
@@ -432,6 +440,8 @@ function mountJournalCountdown(signal: AbortSignal) {
             } catch { /* Fallback to text-only memory. */ }
             finally {
                 if (panelRoot?.style) panelRoot.style.visibility = previousVisibility;
+                if (countdownBadge) countdownBadge.style.visibility = countdownVisibility;
+                hiddenOverlays.forEach(item => { item.el.style.visibility = item.visibility; });
             }
         }
         if (!pageText && !screenshotDataUrl) {
@@ -2590,7 +2600,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             }
             if ((requireClassQuizAgreement || requireCodeQuestionAgreement) && response.data?.answer_agreement !== true) {
                 const reason = `${requireClassQuizAgreement ? 'Classroom quiz' : 'Code question'} answers require independent agreement before selection. Update the backend or review this question manually.`;
-                if (requireClassQuizAgreement) {
+                if (requireClassQuizAgreement || automation.singleQuestion) {
                     automation.error = reason;
                     stopAutomation('PAUSED'); break;
                 }
@@ -3069,12 +3079,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                 current = current.parentElement;
             }
             for (let i = chain.length - 1; i >= 0; i--) {
-                visibleCache.set(chain[i], result || (i < chain.length - 1 && visibleCache.get(chain[i + 1]) === false ? false : false));
-            }
-            if (result) {
-                for (const node of chain) visibleCache.set(node, true);
-            } else if (chain.length) {
-                visibleCache.set(chain[chain.length - 1], false);
+                visibleCache.set(chain[i], result);
             }
             return result;
         };
@@ -3682,7 +3687,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                 coding_context: context.codingContext || undefined,
                 verify_answer: !generalScan,
                 require_answer_agreement: context.question?.selectionType === 'single' || context.question?.selectionType === 'multiple' || context.question?.type === 'short-answer',
-                allow_overview: !context.question && !context.codingContext && practiceType === 'auto' && !langOverride,
+                allow_overview: !context.question && !context.codingContext && !context.codingQuestion && practiceType === 'auto' && !langOverride,
                 general_scan: generalScan,
             };
             let res;
@@ -3714,15 +3719,19 @@ function mountJournalCountdown(signal: AbortSignal) {
             }
 
             if (!res.ok && res.status === 422 && (context.codingContext || context.codingQuestion) && requestText.trim().length >= 20) {
-                const fallbackLang = context.codingContext?.language || context.codingQuestion?.language || langOverride || (typeof preferredCodingLanguage === 'string' && preferredCodingLanguage !== 'auto' ? preferredCodingLanguage : 'cpp');
-                res = await apiRequest('/solve', 'POST', {
-                    text: requestText,
-                    url: context.url,
-                    practice_type: 'code',
-                    language: fallbackLang,
-                    coding_context: context.codingContext || undefined,
-                    review_before_submit: fallbackLang !== 'web',
-                });
+                const detailObj = typeof res.data?.detail === 'object' && !Array.isArray(res.data?.detail) ? res.data.detail : null;
+                const detailCode = detailObj?.code;
+                const knownFallbackLang = context.codingContext?.language || context.codingQuestion?.language || langOverride || '';
+                if (knownFallbackLang && detailCode !== 'coding_language_required' && detailCode !== 'coding_context_invalid') {
+                    res = await apiRequest('/solve', 'POST', {
+                        text: requestText,
+                        url: context.url,
+                        practice_type: 'code',
+                        language: knownFallbackLang,
+                        coding_context: context.codingContext || undefined,
+                        review_before_submit: knownFallbackLang !== 'web',
+                    });
+                }
             }
 
             if (!res.ok) {
@@ -3748,7 +3757,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                 window.BrowserAssistantCodingContext?.assertResponse(data, context.codingContext, parsed);
             }
             assertVerifiedScanAnswers(parsed, data.answer_verified, context.question, data.selection_set_verified, data.answer_agreement);
-            if (parsed.some(item => item?.type === 'code') && context.codingContext?.language !== 'web' && data.code_reviewed !== true) {
+            if (parsed.some(item => item?.type === 'code') && (context.codingContext?.language || context.codingQuestion?.language) !== 'web' && data.code_reviewed !== true) {
                 throw new Error('The code has not passed review against the screenshot.');
             }
             displayResults(parsed, data.provider);
@@ -3970,10 +3979,11 @@ function mountJournalCountdown(signal: AbortSignal) {
                     : (generalScan && typeof readSummaryPageText === 'function'
                         ? (readSummaryPageText() || extractSmartText())
                         : extractSmartText());
-                if (!question && typeof buildGeneralScanText === 'function') rawPageText = buildGeneralScanText(typedQuestion, rawPageText);
+                if (generalScan && typeof buildGeneralScanText === 'function') rawPageText = buildGeneralScanText(typedQuestion, rawPageText);
                 res = await apiRequest('/solve', 'POST', {
                     text: rawPageText, url: context.url,
                     practice_type: question ? 'mcq' : practiceType,
+                    language: !question && requestedLanguage ? requestedLanguage : undefined,
                     verify_answer: Boolean(question) || (practiceType !== 'code' && !generalScan),
                     require_answer_agreement: question?.selectionType === 'single' || question?.selectionType === 'multiple' || question?.type === 'short-answer',
                     review_before_submit: !question && practiceType === 'code',
@@ -3990,7 +4000,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                     setLoading("Text isn't readable — analyzing the visible screen…");
                     const fallbackType = selectedMode === 'auto' && !codingQuestion && !question ? 'auto' : practiceType;
                     const lang = typeof detail === 'object' && !Array.isArray(detail) ? detail?.language : null;
-                    await visionScan(true, fallbackType === 'code' ? lang : null, fallbackType, context);
+                    await visionScan(true, fallbackType === 'code' ? (lang || requestedLanguage) : null, fallbackType, context);
                     return;
                 }
                 if (typeof window !== 'undefined' && window.BrowserAssistantAnswerRequests) {
@@ -4140,8 +4150,16 @@ function mountJournalCountdown(signal: AbortSignal) {
             if (shouldCaptureScreen) {
                 const panelRoot = typeof root !== 'undefined' ? root : null;
                 const previousVisibility = panelRoot?.style?.visibility ?? '';
+                const countdownBadge = typeof journalCountdownBadge !== 'undefined' ? journalCountdownBadge : null;
+                const countdownVisibility = countdownBadge?.style?.visibility;
+                const hiddenOverlays = ['#assistant-journal', '#assistant-automation-notice', '#assistant-agentic-root']
+                    .map(selector => (typeof document === 'undefined' || typeof document.querySelector !== 'function') ? null : document.querySelector<HTMLElement>(selector))
+                    .filter((el): el is HTMLElement => Boolean(el?.style))
+                    .map(el => ({el, visibility: el.style.visibility}));
                 try {
                     if (panelRoot?.style) panelRoot.style.visibility = 'hidden';
+                    if (countdownBadge) countdownBadge.style.visibility = 'hidden';
+                    hiddenOverlays.forEach(item => { item.el.style.visibility = 'hidden'; });
                     const capture = await safeSendMessage({ action: 'captureVisibleTab', url: pageUrl });
                     if (capture && typeof capture.dataUrl === 'string' && capture.dataUrl.startsWith('data:image/')) {
                         screenshotDataUrl = capture.dataUrl;
@@ -4152,6 +4170,8 @@ function mountJournalCountdown(signal: AbortSignal) {
                     screenUnavailable = true;
                 } finally {
                     if (panelRoot?.style) panelRoot.style.visibility = previousVisibility;
+                    if (countdownBadge) countdownBadge.style.visibility = countdownVisibility;
+                    hiddenOverlays.forEach(item => { item.el.style.visibility = item.visibility; });
                 }
             }
             if (!screenshotDataUrl && remembered?.screenshotDataUrl) {
@@ -4283,7 +4303,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         label.appendChild(input); container.append(label, button);
         button.onclick = event => {
             if (!isTrustedPanelGesture(event) || !input.value.trim()) return;
-            if (mode === 'vision') void visionScan(input.value.trim(), 'code');
+            if (mode === 'vision') void visionScan(false, input.value.trim(), 'code');
             else void scanPage(input.value.trim());
         };
         input.focus();
@@ -4889,9 +4909,18 @@ function mountJournalCountdown(signal: AbortSignal) {
 
     async function pasteWholeCodeIntoEditor(explicitCode?: string, targetLabel?: string) {
         const activeIdeFile = window.BrowserAssistantCoding?.extractActiveIdeFilePath?.(document) || '';
-        const readonlyList = Array.isArray(lastGeneratedCode?.do_not_modify) ? lastGeneratedCode.do_not_modify : [];
+        const matchedBackend = matchRememberedBackendQuestion();
+        const activeKey = matchedBackend.key;
+        const isIdePage = Boolean(window.BrowserAssistantCoding?.parseIdeUrl?.(location));
+        const hasFreshNonBackendCode = !isIdePage && Boolean(lastGeneratedCode?.code?.trim() && !lastGeneratedCode.questionKey);
+        const activeSolution = hasFreshNonBackendCode
+            ? lastGeneratedCode
+            : (activeKey && typeof backendSolutionsByKey !== 'undefined' && backendSolutionsByKey?.[activeKey])
+                ? backendSolutionsByKey[activeKey]
+                : (!activeKey || (lastGeneratedCode?.questionKey && lastGeneratedCode.questionKey === activeKey) ? lastGeneratedCode : null);
+        const readonlyList = Array.isArray(activeSolution?.do_not_modify) ? activeSolution.do_not_modify : [];
         if (activeIdeFile && readonlyList.length && matchBackendFileByActiveTab(activeIdeFile, readonlyList)) {
-            const allowed = Object.keys(lastGeneratedCode?.files || {});
+            const allowed = Object.keys(activeSolution?.files || {});
             const hint = allowed.length ? ` Open one of: ${allowed.join(', ')}.` : '';
             const msg = `Blocked paste: ${activeIdeFile} is marked Do NOT modify.${hint}`;
             automation.error = msg;
@@ -4900,15 +4929,15 @@ function mountJournalCountdown(signal: AbortSignal) {
             return;
         }
         let code = (typeof explicitCode === 'string' && explicitCode.trim()) ? explicitCode : '';
-        if (!code && lastGeneratedCode?.files && typeof lastGeneratedCode.files === 'object') {
-            const fileEntries = Object.entries(lastGeneratedCode.files).filter(([, src]) => typeof src === 'string' && src.trim());
+        if (!code && activeSolution?.files && typeof activeSolution.files === 'object') {
+            const fileEntries = Object.entries(activeSolution.files).filter(([, src]) => typeof src === 'string' && src.trim());
             if (fileEntries.length) {
                 const matchedKey = matchBackendFileByActiveTab(activeIdeFile, fileEntries.map(([k]) => k));
                 if (matchedKey) {
-                    code = lastGeneratedCode.files[matchedKey];
+                    code = activeSolution.files[matchedKey];
                     targetLabel = targetLabel || matchedKey;
                 } else {
-                    const cmd = window.BrowserAssistantCoding?.buildTerminalCreateCommand?.(lastGeneratedCode.files, readonlyList) || '';
+                    const cmd = window.BrowserAssistantCoding?.buildTerminalCreateCommand?.(activeSolution.files, readonlyList) || '';
                     let copiedCmd = false;
                     if (cmd) {
                         try {
@@ -4928,11 +4957,11 @@ function mountJournalCountdown(signal: AbortSignal) {
             }
         }
         if (!code) {
-            code = (lastGeneratedCode?.code?.trim() ? lastGeneratedCode.code : (typeof scratchpadText === 'string' && scratchpadText.trim() ? scratchpadText : ''));
+            code = (activeSolution?.code?.trim() ? activeSolution.code : ((!activeKey || !isIdePage) && typeof scratchpadText === 'string' && scratchpadText.trim() ? scratchpadText : ''));
         }
         if (!code) {
             const ide = window.BrowserAssistantCoding?.parseIdeUrl?.(location);
-            const matched = matchRememberedBackendQuestion().question;
+            const matched = matchedBackend.question;
             if (ide && matched) {
                 await solveRememberedBackendQuestion(matched);
                 return;
@@ -4944,8 +4973,8 @@ function mountJournalCountdown(signal: AbortSignal) {
         try {
             const isBackendPaste = Boolean(
                 (targetLabel && /\.(?:js|mjs|cjs|json)$/i.test(targetLabel))
-                || (lastGeneratedCode?.files && Object.keys(lastGeneratedCode.files).length)
-                || lastGeneratedCode?.language === 'javascript'
+                || (activeSolution?.files && Object.keys(activeSolution.files).length)
+                || activeSolution?.language === 'javascript'
             );
             const pref = isBackendPaste
                 ? 'javascript'
@@ -5012,10 +5041,10 @@ function mountJournalCountdown(signal: AbortSignal) {
             if (results && results.length > 0) {
                 const first = results[0];
                 if (first.type === 'mcq') {
-                    const match = (first.answer || "").match(/^Option\s*([A-E])/i)
-                        || (first.answer || "").match(/\(([A-E])\)/i)
-                        || (first.answer || "").match(/^([A-E])[:\s.-]/i)
-                        || (first.answer || "").match(/\b([A-E])\b/i);
+                    const match = (first.answer || "").match(/^Option\s*([A-Z])/i)
+                        || (first.answer || "").match(/\(([A-Z])\)/i)
+                        || (first.answer || "").match(/^([A-Z])[:\s.-]/i)
+                        || (first.answer || "").match(/\b([A-Z])\b/i);
                     lastResultSummary = match ? match[1].toUpperCase() : "Ans";
                 } else {
                     lastResultSummary = "OK";

@@ -75,6 +75,8 @@ interface AssistantMessageResponse {
         answer_agreement?: boolean;
         items?: unknown[];
         groq_configured?: boolean;
+        gemini_configured?: boolean;
+        ollama_fallback_enabled?: boolean;
         vision_question_context?: boolean;
         vision_batching?: boolean;
         answer?: string;
@@ -84,7 +86,7 @@ interface AssistantMessageResponse {
         history_turns?: number;
         model?: string;
         uncertain?: boolean;
-        detail?: string | { code?: string; language?: string; message?: string; errors?: string[] }
+        detail?: string | { code?: string; language?: string; message?: string; errors?: string[]; retry_after_seconds?: number; reason?: string; action?: string }
             | { loc?: (string | number)[]; msg?: string }[];
         message?: string;
     };

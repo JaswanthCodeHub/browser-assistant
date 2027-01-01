@@ -1091,11 +1091,6 @@ body.detached-panel.detached-minimal #assistant-root .assistant-header { padding
 .assistant-popup .pw-preview-box[data-role="presentation"] { border-style: solid; font-weight: 700; }
 .assistant-popup .pw-preview-box[data-role="workspace"] { border-style: dashed; border-width: 1.5px; }
 .assistant-popup .pw-preview-box[data-role="both"] { border-style: double; border-width: 2px; }
-.assistant-popup .pw-field-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 6px;
-}
 .assistant-popup .pw-dims-grid {
     display: grid;
     grid-template-columns: 1fr 1fr 1fr;
