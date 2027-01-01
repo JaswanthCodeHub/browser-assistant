@@ -452,7 +452,7 @@ class OmniMindStdioClient:
                 "params": {
                     "protocolVersion": OMNIMIND_PROTOCOL_VERSIONS[0],
                     "capabilities": {},
-                    "clientInfo": {"name": "browser-assistant", "version": "3.8.5"},
+                    "clientInfo": {"name": "browser-assistant", "version": "3.8.6"},
                 },
             })
             init_res = await self._read_rpc_response(1, cfg.timeout_seconds)

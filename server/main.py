@@ -223,16 +223,44 @@ def get_groq_client():
 
 logger.info(f"Loaded {len(_groq_clients)} Groq API key(s)")
 
+def _safe_env_int(name: str, default: int, *, min_value: int | None = None, max_value: int | None = None) -> int:
+    raw = os.getenv(name)
+    try:
+        value = int(raw.strip()) if raw is not None else default
+    except (ValueError, TypeError, AttributeError):
+        value = default
+    if min_value is not None:
+        value = max(min_value, value)
+    if max_value is not None:
+        value = min(max_value, value)
+    return value
+
+
+def _safe_env_float(name: str, default: float, *, min_value: float | None = None, max_value: float | None = None) -> float:
+    raw = os.getenv(name)
+    try:
+        value = float(raw.strip()) if raw is not None else default
+    except (ValueError, TypeError, AttributeError):
+        value = default
+    if not math.isfinite(value):
+        value = default
+    if min_value is not None:
+        value = max(min_value, value)
+    if max_value is not None:
+        value = min(max_value, value)
+    return value
+
+
 # Ollama model is now configurable via .env
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3")
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").strip() or "http://127.0.0.1:11434"
 OLLAMA_API_KEY = os.getenv("OLLAMA_API_KEY", "").strip()
-OLLAMA_CONNECT_TIMEOUT_SECONDS = max(0.1, min(15.0, float(os.getenv("OLLAMA_CONNECT_TIMEOUT_SECONDS", "1.5"))))
+OLLAMA_CONNECT_TIMEOUT_SECONDS = _safe_env_float("OLLAMA_CONNECT_TIMEOUT_SECONDS", 1.5, min_value=0.1, max_value=15.0)
 ENABLE_OLLAMA_FALLBACK = os.getenv("ENABLE_OLLAMA_FALLBACK", "false").strip().lower() in {"1", "true", "yes", "on"}
-OLLAMA_TIMEOUT_SECONDS = int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "180"))
+OLLAMA_TIMEOUT_SECONDS = _safe_env_int("OLLAMA_TIMEOUT_SECONDS", 180, min_value=1)
 OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "15m")
-OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "8192"))
-GROQ_FAILURE_COOLDOWN_SECONDS = int(os.getenv("GROQ_FAILURE_COOLDOWN_SECONDS", "300"))
+OLLAMA_NUM_CTX = _safe_env_int("OLLAMA_NUM_CTX", 8192, min_value=1)
+GROQ_FAILURE_COOLDOWN_SECONDS = _safe_env_int("GROQ_FAILURE_COOLDOWN_SECONDS", 300, min_value=0)
 _groq_disabled_until = 0.0
 
 GROQ_VISION_MODEL = os.getenv("GROQ_VISION_MODEL", "qwen/qwen3.8-27b")
@@ -262,9 +290,9 @@ FAST_CODE_MODE = os.getenv("FAST_CODE_MODE", "true").strip().lower() in {"1", "t
 # not run it in the normal portal batch: reasoning-heavy reviewers can spend
 # tens of seconds before a corrected answer reaches the editor.
 STRICT_REPAIR_REVIEW = os.getenv("STRICT_REPAIR_REVIEW", "false").strip().lower() in {"1", "true", "yes", "on"}
-TEXT_SOLVE_CONCURRENCY = max(1, int(os.getenv("TEXT_SOLVE_CONCURRENCY", "4")))
-VISION_SOLVE_CONCURRENCY = max(1, int(os.getenv("VISION_SOLVE_CONCURRENCY", "2")))
-CONCURRENCY_WAIT_SECONDS = max(0.05, float(os.getenv("CONCURRENCY_WAIT_SECONDS", "5.0")))
+TEXT_SOLVE_CONCURRENCY = _safe_env_int("TEXT_SOLVE_CONCURRENCY", 4, min_value=1)
+VISION_SOLVE_CONCURRENCY = _safe_env_int("VISION_SOLVE_CONCURRENCY", 2, min_value=1)
+CONCURRENCY_WAIT_SECONDS = _safe_env_float("CONCURRENCY_WAIT_SECONDS", 5.0, min_value=0.05)
 _text_semaphores: WeakKeyDictionary = WeakKeyDictionary()
 _vision_semaphores: WeakKeyDictionary = WeakKeyDictionary()
 
@@ -279,8 +307,13 @@ async def acquire_bounded_slot(store: WeakKeyDictionary, limit: int, label: str)
         entry = (asyncio.Semaphore(normalized), normalized)
         store[loop] = entry
     semaphore = entry[0]
+    wait_timeout = (
+        CONCURRENCY_WAIT_SECONDS
+        if math.isfinite(CONCURRENCY_WAIT_SECONDS) and CONCURRENCY_WAIT_SECONDS > 0
+        else 5.0
+    )
     try:
-        await asyncio.wait_for(semaphore.acquire(), timeout=CONCURRENCY_WAIT_SECONDS)
+        await asyncio.wait_for(semaphore.acquire(), timeout=wait_timeout)
     except asyncio.TimeoutError as exc:
         raise HTTPException(
             status_code=429,
@@ -293,19 +326,19 @@ async def acquire_bounded_slot(store: WeakKeyDictionary, limit: int, label: str)
     finally:
         semaphore.release()
 
-GROQ_COMPLETION_TOKEN_LIMIT = int(os.getenv("GROQ_COMPLETION_TOKEN_LIMIT", "4096"))
-GROQ_RETRY_TOKEN_LIMIT = int(os.getenv("GROQ_RETRY_TOKEN_LIMIT", "12288"))
-GROQ_REVIEW_TOKEN_LIMIT = int(os.getenv("GROQ_REVIEW_TOKEN_LIMIT", "4096"))
-MAX_GROQ_CALLS_PER_REQUEST = max(1, min(32, int(os.getenv("MAX_GROQ_CALLS_PER_REQUEST", "12"))))
-MAX_GROQ_RESERVED_OUTPUT_TOKENS = max(1024, min(131072, int(os.getenv("MAX_GROQ_RESERVED_OUTPUT_TOKENS", "32768"))))
+GROQ_COMPLETION_TOKEN_LIMIT = _safe_env_int("GROQ_COMPLETION_TOKEN_LIMIT", 4096, min_value=1)
+GROQ_RETRY_TOKEN_LIMIT = _safe_env_int("GROQ_RETRY_TOKEN_LIMIT", 12288, min_value=1)
+GROQ_REVIEW_TOKEN_LIMIT = _safe_env_int("GROQ_REVIEW_TOKEN_LIMIT", 4096, min_value=1)
+MAX_GROQ_CALLS_PER_REQUEST = _safe_env_int("MAX_GROQ_CALLS_PER_REQUEST", 12, min_value=1, max_value=32)
+MAX_GROQ_RESERVED_OUTPUT_TOKENS = _safe_env_int("MAX_GROQ_RESERVED_OUTPUT_TOKENS", 32768, min_value=1024, max_value=131072)
 # Immutable tuple: (provider calls, settled completion tokens + in-flight reservations).
 _groq_budget: ContextVar[tuple[int, int] | None] = ContextVar("groq_request_budget", default=None)
 _groq_shared_budget: ContextVar[list[int] | None] = ContextVar("groq_shared_request_budget", default=None)
 _ask_local_attempt_reserved: ContextVar[bool] = ContextVar("ask_local_attempt_reserved", default=False)
 _request_telemetry: ContextVar[dict | None] = ContextVar("request_telemetry", default=None)
 
-RESPONSE_CACHE_TTL_SECONDS = float(os.getenv("RESPONSE_CACHE_TTL_SECONDS", "60"))
-RESPONSE_CACHE_MAX_ENTRIES = max(1, min(1024, int(os.getenv("RESPONSE_CACHE_MAX_ENTRIES", "128"))))
+RESPONSE_CACHE_TTL_SECONDS = _safe_env_float("RESPONSE_CACHE_TTL_SECONDS", 60.0, min_value=0.0)
+RESPONSE_CACHE_MAX_ENTRIES = _safe_env_int("RESPONSE_CACHE_MAX_ENTRIES", 128, min_value=1, max_value=1024)
 _response_cache: OrderedDict[tuple, tuple[float, dict]] = OrderedDict()
 
 
@@ -345,7 +378,7 @@ def _provider_cache_scope() -> tuple:
 
 
 def _cache_enabled() -> bool:
-    if RESPONSE_CACHE_TTL_SECONDS <= 0:
+    if not math.isfinite(RESPONSE_CACHE_TTL_SECONDS) or RESPONSE_CACHE_TTL_SECONDS <= 0:
         return False
     # Skip response caching when _groq_clients is replaced with unit-test stubs/mocks
     # (unless try_groq itself was patched for a cache unit test).
@@ -389,7 +422,7 @@ class AskCloudAllowanceUsed(RuntimeError):
     """Stop Ask cloud retries while preserving one attempt for its local fallback."""
 
 
-VISION_MAX_TOKENS = int(os.getenv("VISION_MAX_TOKENS", "2048"))
+VISION_MAX_TOKENS = _safe_env_int("VISION_MAX_TOKENS", 2048, min_value=1)
 _vision_key_cooldowns: dict[tuple[str, int], float] = {}
 _groq_key_cooldowns: dict[int, float] = {}
 LANGUAGE_NAMES = {
@@ -562,7 +595,7 @@ def _verify_main_mcp_oauth_token(token: str):
 
 
 _shared_agentic_orchestrator = None
-app = FastAPI(title="Browser Assistant API", version="3.8.5", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="3.8.6", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,
@@ -4203,7 +4236,13 @@ async def _solve_vision(content: VisionContent):
                     managed_waited = True
                     await asyncio.sleep(wait + 0.2)
                     now = loop.time()
-                    key = next((index for index in key_order if reset_at(index) <= now), None)
+                    key = next(
+                        (index for index in key_order
+                         if reset_at(index) <= now and (vision_model, index) not in inflight_vision_keys),
+                        None,
+                    )
+                    if key is None and any((vision_model, index) in inflight_vision_keys for index in key_order):
+                        continue
                 if key is None:
                     raise VisionRateLimitError(min(map(reset_at, key_order)) - now)
                 break
@@ -5295,6 +5334,8 @@ app.include_router(create_study_router(
     cache_scope=_provider_cache_scope,
     cache_ttl_fn=lambda: RESPONSE_CACHE_TTL_SECONDS,
     cache_max_entries_fn=lambda: RESPONSE_CACHE_MAX_ENTRIES,
+    concurrency_limit_fn=lambda: TEXT_SOLVE_CONCURRENCY,
+    concurrency_wait_seconds_fn=lambda: CONCURRENCY_WAIT_SECONDS,
 ))
 register_journal(app, try_journal_cloud, try_ollama if ENABLE_OLLAMA_FALLBACK else None)
 

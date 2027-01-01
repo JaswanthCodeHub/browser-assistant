@@ -40,6 +40,7 @@
         const response = await window.fetch(imageUrl, {credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(10000)});
         if (!response.ok || !response.headers.get('content-type')?.startsWith('image/')) throw new Error('Question illustration could not be read.');
         if (Number(response.headers.get('content-length')) > 10000000) throw new Error('Question illustration is too large.');
+        if (!response.body) throw new Error('Question illustration could not be read.');
         const reader = response.body.getReader();
         const parts: Uint8Array[] = [];
         let size = 0;
@@ -65,7 +66,10 @@
             if (!data) throw new Error('Question illustration has not loaded. No answer was selected.');
             if (node.tagName.toLowerCase() === 'svg') data = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(data)}`;
             else if (!data.startsWith('data:')) {
-                data = await fetchImageData(new URL(data, location.href).href);
+                let imageUrl: string;
+                try { imageUrl = new URL(data, location.href).href; }
+                catch { throw new Error('Question illustration URL is invalid.'); }
+                data = await fetchImageData(imageUrl);
             }
             const picture = await new Promise<HTMLImageElement>((resolve, reject) => {
                 const img = new Image();
@@ -82,6 +86,7 @@
             canvas.width = Math.max(1, Math.round(picture.naturalWidth * scale));
             canvas.height = Math.max(1, Math.round(picture.naturalHeight * scale));
             const context = canvas.getContext('2d');
+            if (!context) throw new Error('Question illustration could not be rendered.');
             context.fillStyle = 'white';
             context.fillRect(0, 0, canvas.width, canvas.height);
             context.drawImage(picture, 0, 0, canvas.width, canvas.height);

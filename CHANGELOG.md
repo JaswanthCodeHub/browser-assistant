@@ -1,3 +1,11 @@
+# 3.8.6
+
+- **Final Deep Bug-Sweep & Resilience Hardening**:
+  - **Ask Endpoint Parsing & Bounds (`server/study_tools.py`)**: Replaced `find("{")` / `rfind("}")` in `_parse_object()` with `json.JSONDecoder().raw_decode()` (preferring objects with `"answer"`) so trailing prose containing braces never triggers HTTP `422`; guarded `cache_ttl_fn` / `RESPONSE_CACHE_TTL_SECONDS` and `cache_max_entries_fn` against malformed or non-finite (`NaN`/`inf`) values; and added per-event-loop bounded concurrency on `/ask` (returning HTTP `429 server_busy` when saturated, matching `/solve` and `/solve-vision`).
+  - **Environment Parsing & Vision Key Safety (`server/main.py`)**: Added `_safe_env_int()` and `_safe_env_float()` (rejecting malformed, `NaN`, and `inf` values with lower/upper clamps) for `OLLAMA_*`, `GROQ_*`, `*_CONCURRENCY`, `CONCURRENCY_WAIT_SECONDS`, `RESPONSE_CACHE_*`, and `VISION_MAX_TOKENS`; guarded `_cache_enabled()` and `acquire_bounded_slot()` against non-finite runtime overrides; and ensured `complete_vision()` skips in-flight keys after cooldown sleep (waiting on active events instead of overlapping on the same API key).
+  - **Extension Visual Capture & Panel Safety (`extension/src/question-visuals.ts`, `extension/src/detached-panel.ts`)**: Guarded null `response.body`, malformed illustration `src` URLs (`new URL(...)`), and null 2D canvas contexts during illustration capture; added a `CSS.escape()` fallback when restoring focus in the detached panel.
+  - **Regression Coverage**: Added `server/test_v386_regressions.py` and `extension/v386-regressions.test.cts`.
+
 # 3.8.5
 
 - **Scan (Text) & Scan (Vision) Remaining Edge-Case Fixes**:

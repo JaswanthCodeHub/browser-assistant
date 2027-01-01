@@ -1,3 +1,13 @@
+# Browser Assistant 3.8.6
+
+- **Final Deep Bug-Sweep & Resilience Hardening**:
+  - Replaced `find("{")` / `rfind("}")` in `study_tools._parse_object()` with `json.JSONDecoder().raw_decode()` (preferring objects containing `"answer"`) so trailing prose with braces cannot break `/ask`.
+  - Guarded `/ask` cache TTL and `max_entries` against malformed, `NaN`, and `inf` values, and added per-event-loop bounded concurrency (`429 server_busy` with `Retry-After: 2`) wired to `TEXT_SOLVE_CONCURRENCY` and `CONCURRENCY_WAIT_SECONDS`.
+  - Added `_safe_env_int()` and `_safe_env_float()` in `server/main.py` across `OLLAMA_*`, `GROQ_*`, `*_CONCURRENCY`, `CONCURRENCY_WAIT_SECONDS`, `RESPONSE_CACHE_*`, and `VISION_MAX_TOKENS`, plus non-finite runtime guards in `_cache_enabled()` and `acquire_bounded_slot()`.
+  - Fixed `complete_vision()` re-selecting an in-flight API key after cooldown sleep; it now skips in-flight keys and waits on active events instead of overlapping requests.
+  - Guarded null `response.body`, malformed illustration URLs, and null 2D canvas contexts in `extension/src/question-visuals.ts`, and added a `CSS.escape()` fallback in `extension/src/detached-panel.ts`.
+  - Added regression tests in `server/test_v386_regressions.py` and `extension/v386-regressions.test.cts`.
+
 # Browser Assistant 3.8.5
 
 - **Scan (Text) & Scan (Vision) Remaining Edge-Case Fixes**:

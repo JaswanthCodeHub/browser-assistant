@@ -162,8 +162,13 @@
             if (region && region.scrollTop !== scrollTop) region.scrollTop = scrollTop;
         }
         if (activeId && (!document.activeElement || !shell.contains(document.activeElement))) {
-            const replacement = shell.querySelector<HTMLElement>('[data-panel-control="' + CSS.escape(activeId) + '"]')
-                ?? (activeMode ? shell.querySelector<HTMLElement>('#' + CSS.escape(activeMode)) : null);
+            const escapeSelector = (value: string) => (
+                typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+                    ? CSS.escape(value)
+                    : value.replace(/[^a-zA-Z0-9_-]/g, ch => '\\' + ch.charCodeAt(0).toString(16) + ' ')
+            );
+            const replacement = shell.querySelector<HTMLElement>('[data-panel-control="' + escapeSelector(activeId) + '"]')
+                ?? (activeMode ? shell.querySelector<HTMLElement>('#' + escapeSelector(activeMode)) : null);
             replacement?.focus({preventScroll: true});
             if (caret && (replacement instanceof HTMLTextAreaElement || replacement instanceof HTMLInputElement)) {
                 replacement.value = (active as HTMLTextAreaElement | HTMLInputElement).value;
