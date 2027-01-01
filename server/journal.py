@@ -146,10 +146,24 @@ def register_journal(app, cloud, local=None):
             try:
                 try:
                     raw = await cloud(messages, temperature=0.2)
+                except HTTPException as cloud_exc:
+                    if cloud_exc.status_code in {413, 422, 429}:
+                        raise
+                    if local is None:
+                        raise
+                    raw = await local(messages, temperature=0.2)
                 except Exception:
                     if local is None:
                         raise
                     raw = await local(messages, temperature=0.2)
+            except HTTPException as http_exc:
+                if http_exc.status_code in {413, 422, 429}:
+                    raise
+                raise HTTPException(
+                    503, 'Journal generation could not get a response from Groq'
+                         + (' or local Ollama' if local is not None else '')
+                         + '. Try again shortly and check the configured provider.'
+                ) from http_exc
             except Exception as exc:
                 raise HTTPException(
                     503, 'Journal generation could not get a response from Groq'
@@ -157,7 +171,9 @@ def register_journal(app, cloud, local=None):
                          + '. Try again shortly and check the configured provider.'
                 ) from exc
             try:
-                cleaned_raw = re.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip())
+                cleaned_raw = re.sub(r'<think>.*?</think>', '', raw, flags=re.DOTALL | re.IGNORECASE)
+                cleaned_raw = re.sub(r'<think>.*$', '', cleaned_raw, flags=re.DOTALL | re.IGNORECASE).strip()
+                cleaned_raw = re.sub(r'^```(?:json)?\s*|\s*```$', '', cleaned_raw, flags=re.IGNORECASE).strip()
                 parsed = json.loads(cleaned_raw)
                 if attempt == 3 and isinstance(parsed, dict) and set(parsed) == set(SECTIONS):
                     if all(isinstance(parsed[k], str) and len(parsed[k].split()) >= 50 for k in SECTIONS):
@@ -173,7 +189,10 @@ def register_journal(app, cloud, local=None):
                     if isinstance(parsed, dict) and set(parsed) == set(SECTIONS):
                         deltas = []
                         for k in SECTIONS:
-                            wc = len(str(parsed[k]).split())
+                            if not isinstance(parsed[k], str):
+                                deltas.append(f'{k}: must be a string containing 80 words')
+                                continue
+                            wc = len(parsed[k].split())
                             if wc != 80:
                                 diff = 80 - wc
                                 deltas.append(f'{k}: {wc} words ({"add" if diff > 0 else "remove"} {abs(diff)} words)')

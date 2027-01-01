@@ -442,7 +442,7 @@ chrome.runtime.onMessage.addListener((request: AssistantMessage, sender, sendRes
             || typeof request.code !== 'string' || !request.code || request.code.length > 100000
             || (request.targetFile !== undefined && request.targetFile !== null && (typeof request.targetFile !== 'string' || request.targetFile.length > 200 || request.targetFile.includes('..')))
             || (request.language !== undefined && request.language !== null && (typeof request.language !== 'string' || request.language.length > 40))
-            || (request.workspace !== undefined && request.workspace !== null && (typeof request.workspace !== 'string' || !/^[a-z0-9]{1,32}$/i.test(request.workspace)))) {
+            || (request.workspace !== undefined && request.workspace !== null && (typeof request.workspace !== 'string' || !/^[a-z0-9_-]{1,40}$/i.test(request.workspace)))) {
             sendResponse({ ok: false, error: 'Invalid editor paste request.' });
             return false;
         }

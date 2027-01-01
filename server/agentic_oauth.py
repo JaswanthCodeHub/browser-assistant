@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import base64
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import hashlib
 import hmac
 import html
@@ -11,10 +11,11 @@ import os
 import re
 import secrets
 import socket
+import threading
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote_plus, urlencode, urlsplit, urlunsplit
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -51,6 +52,12 @@ _CLIENT_ID_RE = re.compile(
     r"^(?:ba_client_[A-Za-z0-9_-]{16,64}|ba_c1_[A-Za-z0-9_-]{16,4096}\.[A-Za-z0-9_-]{43})$"
 )
 _OAUTH_READY_CACHE: dict[str, Any] = {}
+_OAUTH_READY_LOCK = threading.Lock()
+
+
+def invalidate_oauth_cache() -> None:
+    with _OAUTH_READY_LOCK:
+        _OAUTH_READY_CACHE.clear()
 _OAUTH_SCHEMA_STATEMENTS: tuple[str, ...] = (
     """CREATE TABLE IF NOT EXISTS mcp_oauth_clients (
         client_id TEXT PRIMARY KEY,
@@ -320,7 +327,9 @@ def validate_oauth_redirect_uri(uri: str) -> str:
         return raw
     if scheme != "https":
         raise ValueError("Non-loopback OAuth redirect URIs must use https.")
-    origin = f"https://{parsed.netloc.lower()}"
+    port = parsed.port
+    default_host = f"[{host}]" if ":" in host else host
+    origin = f"https://{default_host}" if (port is None or port == 443) else f"https://{default_host}:{port}"
     if origin not in _allowed_redirect_origins():
         raise ValueError(f"Redirect origin {origin} is not in the trusted MCP OAuth client allowlist.")
     return raw
@@ -420,10 +429,12 @@ def _normalize_turso_http_url(raw: str) -> str:
     if candidate.lower().startswith("libsql://"):
         candidate = "https://" + candidate[len("libsql://"):]
     parsed = urlsplit(candidate)
+    if parsed.query or parsed.fragment or parsed.username is not None or parsed.password is not None:
+        raise AgentMemoryUnavailableError("MCP_OAUTH_TURSO_URL must be a base Turso HTTPS/libSQL origin without path, query, or credentials.")
     if parsed.path.rstrip("/") == "/v2/pipeline":
         candidate = urlunsplit((parsed.scheme, parsed.netloc, "", "", ""))
         parsed = urlsplit(candidate)
-    if parsed.path not in {"", "/"} or parsed.query or parsed.fragment or parsed.username or parsed.password:
+    if parsed.path not in {"", "/"}:
         raise AgentMemoryUnavailableError("MCP_OAUTH_TURSO_URL must be a base Turso HTTPS/libSQL origin without path, query, or credentials.")
     try:
         return validate_cloud_endpoint(candidate)
@@ -579,8 +590,9 @@ class _TursoOAuthBackend:
         return results[: len(requests_payload)]
 
     def initialize(self) -> None:
-        if _OAUTH_READY_CACHE.get(self.cache_key) == 1:
-            return
+        with _OAUTH_READY_LOCK:
+            if _OAUTH_READY_CACHE.get(self.cache_key) == 1:
+                return
         self.assert_safe_network_target()
         payload = [{"type": "execute", "stmt": {"sql": stmt, "args": []}} for stmt in _OAUTH_SCHEMA_STATEMENTS]
         with httpx.Client(timeout=8.0, follow_redirects=False) as client:
@@ -590,9 +602,10 @@ class _TursoOAuthBackend:
                 err = item.get("error") or {}
                 msg = sanitize_data(str(err.get("message") or "Schema init failed"), configured_secrets())
                 raise AgentMemoryUnavailableError(f"Turso OAuth schema error: {msg}")
-        if len(_OAUTH_READY_CACHE) >= 256:
-            _OAUTH_READY_CACHE.clear()
-        _OAUTH_READY_CACHE[self.cache_key] = 1
+        with _OAUTH_READY_LOCK:
+            if len(_OAUTH_READY_CACHE) >= 256:
+                _OAUTH_READY_CACHE.clear()
+            _OAUTH_READY_CACHE[self.cache_key] = 1
 
     def connect(self) -> _TursoConnection:
         return _TursoConnection(self)
@@ -611,7 +624,8 @@ class _TursoOAuthBackend:
             err = item.get("error") or {}
             raw_msg = str(err.get("message") or "Query failed")
             if not _retried_schema and "no such table" in raw_msg.lower():
-                _OAUTH_READY_CACHE.pop(self.cache_key, None)
+                with _OAUTH_READY_LOCK:
+                    _OAUTH_READY_CACHE.pop(self.cache_key, None)
                 self.initialize()
                 return self.execute_sql(client, sql, params, _retried_schema=True)
             raise AgentMemoryUnavailableError(
@@ -654,18 +668,21 @@ class McpOAuthStore:
         try:
             st = self.memory_store.db_path.stat()
             sig = (st.st_ino, st.st_ctime_ns)
-            if _OAUTH_READY_CACHE.get(key) == sig:
-                return
+            with _OAUTH_READY_LOCK:
+                if _OAUTH_READY_CACHE.get(key) == sig:
+                    return
         except OSError:
-            _OAUTH_READY_CACHE.pop(key, None)
+            with _OAUTH_READY_LOCK:
+                _OAUTH_READY_CACHE.pop(key, None)
         with self.memory_store._connect() as conn:
             for stmt in _OAUTH_SCHEMA_STATEMENTS:
                 conn.execute(stmt)
         try:
             st = self.memory_store.db_path.stat()
-            if len(_OAUTH_READY_CACHE) >= 256:
-                _OAUTH_READY_CACHE.clear()
-            _OAUTH_READY_CACHE[key] = (st.st_ino, st.st_ctime_ns)
+            with _OAUTH_READY_LOCK:
+                if len(_OAUTH_READY_CACHE) >= 256:
+                    _OAUTH_READY_CACHE.clear()
+                _OAUTH_READY_CACHE[key] = (st.st_ino, st.st_ctime_ns)
         except OSError:
             pass
 
@@ -901,6 +918,8 @@ class McpOAuthStore:
             if not row:
                 raise ValueError("invalid_grant: Unknown or expired authorization code.")
             if int(row["used"]) != 0:
+                if row["client_id"] != client["client_id"]:
+                    raise ValueError("invalid_grant: Authorization code was not issued to this client.")
                 conn.execute(
                     "UPDATE mcp_oauth_tokens SET revoked = 1 WHERE client_id = ? AND subject_id = ?",
                     (row["client_id"], row["subject_id"]),
@@ -925,7 +944,7 @@ class McpOAuthStore:
                 if cur.rowcount != 1:
                     raise ValueError("invalid_grant: Authorization code already consumed.")
                 scopes = _parse_scopes(row["scope"])
-                issue_refresh = ("offline_access" in scopes) or ("refresh_token" in client["grant_types"])
+                issue_refresh = "refresh_token" in client["grant_types"]
                 token_result = self._mint_token_row(
                     conn,
                     client_id=client["client_id"],
@@ -947,6 +966,8 @@ class McpOAuthStore:
         refresh_token: str,
         requested_scope: str | None = None,
     ) -> dict[str, Any]:
+        if "refresh_token" not in client["grant_types"]:
+            raise ValueError("unauthorized_client: Client is not authorized for refresh_token grant.")
         self.initialize()
         ref_hash = _sha256_hex(refresh_token)
         now_ts = _now_ts()
@@ -956,12 +977,12 @@ class McpOAuthStore:
             row = conn.execute("SELECT * FROM mcp_oauth_tokens WHERE refresh_token_hash = ?", (ref_hash,)).fetchone()
             if not row:
                 raise ValueError("invalid_grant: Unknown refresh token.")
+            if row["client_id"] != client["client_id"]:
+                raise ValueError("invalid_grant: Refresh token does not belong to this client.")
             if int(row["refresh_used"]) != 0 or int(row["revoked"]) != 0:
                 conn.execute("UPDATE mcp_oauth_tokens SET revoked = 1 WHERE family_id = ?", (row["family_id"],))
                 replay_error = "invalid_grant: Refresh token reuse detected; token family revoked."
             else:
-                if row["client_id"] != client["client_id"]:
-                    raise ValueError("invalid_grant: Refresh token does not belong to this client.")
                 if float(row["refresh_expires_at"]) <= now_ts:
                     raise ValueError("invalid_grant: Refresh token expired.")
                 granted_scopes = set(_parse_scopes(row["scope"]))
@@ -1316,6 +1337,10 @@ def create_mcp_oauth_router(memory_store: AgentMemoryStore | Callable[[], AgentM
             return _redirect_err("invalid_request", "PKCE with code_challenge_method=S256 is mandatory.")
         try:
             parsed_scopes = _parse_scopes(scope)
+            client_scopes = set(_parse_scopes(client.get("scope")))
+            disallowed_for_client = [s for s in parsed_scopes if s not in client_scopes]
+            if disallowed_for_client:
+                raise ValueError(f"Requested scope(s) not granted to client: {', '.join(disallowed_for_client)}")
             bound_resource = _validate_resource_param(resource, request)
         except ValueError as exc:
             err_code = "invalid_scope" if "scope" in str(exc).lower() else "invalid_request"

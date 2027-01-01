@@ -40,6 +40,9 @@ def configured_secrets(*extra_collections) -> tuple[str, ...]:
         "MCP_OAUTH_TURSO_AUTH_TOKEN",
         "CLOUD_BROWSER_API_TOKEN",
         "OLLAMA_API_KEY",
+        "GEMINI_API_KEY",
+        *(f"GEMINI_API_KEY_{i}" for i in range(2, 8)),
+        "KEV_API_KEY",
     ):
         token = os.getenv(env_var, "").strip()
         if token and token not in seen:
@@ -53,7 +56,7 @@ def redact(value, secrets=()):
     for secret in secrets:
         if secret:
             text = text.replace(secret, '[redacted]')
-    return re.sub(r'gsk_[\w-]+|\bsk-[\w-]+|Bearer\s+[^\s,;\"\'}]+', '[redacted]', text, flags=re.I)
+    return re.sub(r'gsk_[\w-]+|\bsk-[\w-]+|\bAIza[\w-]{20,}|Bearer\s+[^\s,;\"\'}]+', '[redacted]', text, flags=re.I)
 
 
 def sanitize_data(value, secrets=()):
@@ -79,6 +82,9 @@ _FORBIDDEN_TRANSPORT_KEYS = frozenset({
     "password",
     "secret",
     "credentials",
+    "grant_id",
+    "approval_grants",
+    "planning_token",
 })
 
 
@@ -344,9 +350,10 @@ def install_local_guards(
             scheme, _, supplied = request.headers.get('authorization', '').partition(' ')
             if scheme.lower() != 'bearer' or not supplied or not hmac.compare_digest(supplied.encode(), api_token.encode()):
                 return JSONResponse({'detail': 'API authorization is required.'}, status_code=401)
-        if path in {'/solve', '/solve-vision', '/journal'} or is_agent_route or is_mcp_route or is_oauth_route:
+        if path in {'/solve', '/solve-vision', '/ask', '/journal'} or is_agent_route or is_mcp_route or is_oauth_route:
             client_host = request.client.host if request.client else 'local'
             group = ('vision' if path == '/solve-vision'
+                     else 'ask' if path == '/ask'
                      else 'agent' if is_agent_route
                      else 'mcp' if is_mcp_route
                      else 'oauth' if is_oauth_route

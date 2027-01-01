@@ -313,7 +313,7 @@ def classify_goal_intent(
             verification_requirements=["Target element selector observed", "Value retained or DOM delta confirmed"],
         )
 
-    if has_nav and not has_summarize:
+    if has_nav and not has_summarize and not has_extract and not has_compare:
         caps.extend(["same_origin_navigate", "human_approval_gate"])
         return GoalClassification(
             intent="navigate_docs",
@@ -425,7 +425,7 @@ def enforce_step_risk_floors(plan: TaskPlan) -> TaskPlan:
     return plan.model_copy(update={"steps": fixed_steps})
 
 
-_ALLOWED_ELEMENT_KEYS = ("tag", "id", "name", "type", "role", "selector", "ariaLabel", "placeholder", "text", "href")
+_ALLOWED_ELEMENT_KEYS = ("tag", "id", "name", "type", "role", "label", "selector", "ariaLabel", "placeholder", "text", "href", "disabled", "isSensitive")
 
 
 def _clean_dom_text(value: Any, *, max_len: int) -> str:
@@ -480,7 +480,7 @@ def compact_dom_snapshot(
             for k in _ALLOWED_ELEMENT_KEYS:
                 if k in item and item[k] not in (None, "", False):
                     v = item[k]
-                    compact_item[k] = str(v).strip()[:140] if isinstance(v, str) else v
+                    compact_item[k] = _clean_dom_text(v, max_len=140) if isinstance(v, str) else v
             if not compact_item:
                 continue
             item_chars = len(json.dumps(compact_item, ensure_ascii=False)) + 2

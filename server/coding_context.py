@@ -74,12 +74,12 @@ class CodingContext(BaseModel):
             raise ValueError('Coding language evidence conflicts; choose the language explicitly')
         if self.project_files is not None:
             for item in self.project_files:
-                if not isinstance(item, str) or not item.strip() or len(item) > 260 or '..' in item:
+                if not isinstance(item, str) or not _is_safe_context_path(item):
                     raise ValueError('Invalid project file path in coding context')
         if self.workspace_files is not None:
             total = 0
             for path, source in self.workspace_files.items():
-                if not isinstance(path, str) or not path.strip() or len(path) > 260 or '..' in path or not isinstance(source, str):
+                if not isinstance(path, str) or not _is_safe_context_path(path) or not isinstance(source, str):
                     raise ValueError('Invalid workspace file entry in coding context')
                 total += len(source)
             if total > 40000:
@@ -140,13 +140,24 @@ _SAFE_SHELL_PATH_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_./-]{0,180}$')
 _SAFE_NODE_ENTRY_RE = re.compile(r'^(?:app|server|index)\.(?:js|cjs|mjs)$', re.I)
 
 
+def _is_safe_context_path(raw: str) -> bool:
+    cleaned = raw.strip()
+    if not cleaned or len(cleaned) > 260:
+        return False
+    if cleaned.startswith(('/', '\\')) or re.match(r'^[A-Za-z]:', cleaned) or '\\' in cleaned:
+        return False
+    return '..' not in cleaned.split('/')
+
+
 def _normalize_rel_path(raw: str | None) -> str:
     if not isinstance(raw, str):
         return ''
-    cleaned = raw.strip().replace('\\', '/').lstrip('./')
-    if cleaned.startswith('/'):
-        cleaned = cleaned.lstrip('/')
-    return '' if '..' in cleaned else cleaned
+    cleaned = raw.strip().replace('\\', '/')
+    while cleaned.startswith('./'):
+        cleaned = cleaned[2:]
+    if cleaned.startswith('/') or re.match(r'^[A-Za-z]:', cleaned):
+        return ''
+    return '' if '..' in cleaned.split('/') else cleaned
 
 
 def _safe_shell_quote(value: str) -> str:

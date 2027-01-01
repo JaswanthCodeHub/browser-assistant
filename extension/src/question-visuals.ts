@@ -74,6 +74,9 @@
                 img.onerror = () => { window.clearTimeout(timer); reject(new Error('Question illustration could not be decoded.')); };
                 img.src = data;
             });
+            if (!(picture.naturalWidth > 0 && picture.naturalHeight > 0)) {
+                throw new Error('Question illustration has invalid dimensions.');
+            }
             const canvas = document.createElement('canvas');
             const scale = Math.min(1, 2400 / Math.max(picture.naturalWidth, picture.naturalHeight));
             canvas.width = Math.max(1, Math.round(picture.naturalWidth * scale));
@@ -90,17 +93,24 @@
     // Cache positive health-check results per apiRequest function so repeated
     // calls do not re-probe the backend. Only successful results are cached;
     // failures throw and are never cached so a recovered backend is retried.
-    const requireBackendCache = new WeakMap();
+    const requireBackendCache = new WeakMap<object, {visionBatching: boolean}>();
     async function requireBackend(apiRequest, imageCount = 1) {
-        if (requireBackendCache.has(apiRequest)) return;
+        const cached = requireBackendCache.get(apiRequest);
+        if (cached) {
+            if (imageCount > 3 && !cached.visionBatching) {
+                throw new Error('Update and restart the Browser Assistant backend to enable all five images. No partial image request was sent.');
+            }
+            return;
+        }
         const health = await apiRequest('/health', 'GET');
         if (!health?.ok || health.data?.vision_question_context !== true) {
-            throw new Error('Restart the Browser Assistant server to enable chart questions (build 2.6.50). No answer was selected.');
+            throw new Error('Restart the Browser Assistant server to enable chart questions. No answer was selected.');
         }
-        if (imageCount > 3 && health.data.vision_batching !== true) {
+        const visionBatching = health.data.vision_batching === true;
+        if (imageCount > 3 && !visionBatching) {
             throw new Error('Update and restart the Browser Assistant backend to enable all five images. No partial image request was sent.');
         }
-        requireBackendCache.set(apiRequest, true);
+        requireBackendCache.set(apiRequest, {visionBatching});
     }
     window.BrowserAssistantQuestionVisuals = Object.freeze({nodes, fingerprint, capture, requireBackend});
 })();

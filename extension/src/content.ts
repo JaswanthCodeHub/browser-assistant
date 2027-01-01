@@ -360,12 +360,15 @@ function mountJournalCountdown(signal: AbortSignal) {
                         : '',
                 }
                 : null;
-            void chrome.storage?.local?.set({
+            const storageResult = chrome.storage?.local?.set({
                 [askMemoryKey]: {
                     thread: askConversation.slice(-20),
                     rememberedContext: safeContext,
                 },
             });
+            if (storageResult && typeof storageResult.catch === 'function') {
+                void storageResult.catch(() => {});
+            }
         } catch { /* Ignore quota/storage errors so Ask never glitches. */ }
     }
     async function compressAskScreenshot(dataUrl: string): Promise<string> {
@@ -502,10 +505,10 @@ function mountJournalCountdown(signal: AbortSignal) {
                 void chrome.storage?.local?.remove?.(lastGeneratedCodeKey);
                 return;
             }
-            const qKey = explicitQuestionKey || lastGeneratedCode.questionKey || rememberedBackendStore.selectedKey || backendQuestionKey(matchRememberedBackendQuestion().question);
+            const qKey = explicitQuestionKey || lastGeneratedCode.questionKey || '';
             const stored = { ...lastGeneratedCode, ...(qKey ? { questionKey: qKey } : {}), savedAt: Date.now() };
             lastGeneratedCode = stored;
-            void chrome.storage?.local?.set?.({ [lastGeneratedCodeKey]: stored });
+            void chrome.storage?.local?.set?.({ [lastGeneratedCodeKey]: stored })?.catch?.(() => {});
             if (qKey) {
                 backendSolutionsByKey[qKey] = stored;
                 persistBackendSolutions();
@@ -682,8 +685,8 @@ function mountJournalCountdown(signal: AbortSignal) {
             updateBackendIdeGuide();
             if (typeof updateQaCodePreview === 'function') updateQaCodePreview();
         }).catch(() => {});
-        chrome.storage?.onChanged?.addListener?.((changes, areaName) => {
-            if (areaName !== 'local') return;
+        const storageChangedListener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
+            if (disposed || lifecycle.signal.aborted || areaName !== 'local') return;
             let touched = false;
             if (changes[backendSolutionsKey]?.newValue && typeof changes[backendSolutionsKey].newValue === 'object') {
                 backendSolutionsByKey = { ...changes[backendSolutionsKey].newValue };
@@ -718,6 +721,10 @@ function mountJournalCountdown(signal: AbortSignal) {
                 updateBackendIdeGuide();
                 if (typeof updateQaCodePreview === 'function') updateQaCodePreview();
             }
+        };
+        chrome.storage?.onChanged?.addListener?.(storageChangedListener);
+        lifecycle.signal?.addEventListener?.('abort', () => {
+            try { chrome.storage?.onChanged?.removeListener?.(storageChangedListener); } catch {}
         });
     } catch {}
     const automationPolicy = window.BrowserAssistantAutomationPolicy;
@@ -795,7 +802,13 @@ function mountJournalCountdown(signal: AbortSignal) {
             const clone = copies[index];
             clone.setAttribute('data-panel-control', id);
             if (control instanceof HTMLTextAreaElement) clone.textContent = control.value;
-            if (control instanceof HTMLInputElement) clone.setAttribute('value', control.value);
+            if (control instanceof HTMLInputElement) {
+                if (control.type === 'checkbox' || control.type === 'radio') {
+                    clone.toggleAttribute('checked', control.checked);
+                } else {
+                    clone.setAttribute('value', control.value);
+                }
+            }
             if (control instanceof HTMLSelectElement) {
                 clone.querySelectorAll('option').forEach((option, optionIndex) => {
                     option.toggleAttribute('selected', control.options[optionIndex].selected);
@@ -846,6 +859,25 @@ function mountJournalCountdown(signal: AbortSignal) {
         if (!control || control.closest('[hidden]') || control.matches(':disabled')) {
             return {error: 'The panel changed. Try the control again.'};
         }
+        if (request.operation === 'copy') {
+            let copyText = '';
+            if (control.id === 'assistant-copy-terminal-cmd') {
+                copyText = control.dataset.copyValue || '';
+            } else if (control.id === 'assistant-ide-copy-terminal') {
+                copyText = control.dataset.copyValue || '';
+            } else if (control.hasAttribute('data-ide-copy-idx')) {
+                copyText = control.dataset.copyValue || '';
+            } else if (control.id === 'assistant-ide-copy-submit' || control.id === 'assistant-guide-copy-submit') {
+                copyText = control.parentElement?.querySelector('code')?.textContent || '';
+            } else if (control.id === 'assistant-qa-copy-code-btn') {
+                copyText = control.closest('#assistant-qa-code-preview, .assistant-code-container')?.querySelector('pre code')?.textContent || '';
+            } else if (control.hasAttribute('data-qa-file-copy')) {
+                copyText = control.closest('.assistant-code-header')?.parentElement?.querySelector('pre code')?.textContent || '';
+            } else {
+                copyText = (control.closest('.assistant-paste-hint') || control.closest('.assistant-code-container'))?.querySelector('code')?.textContent || '';
+            }
+            return copyText ? {ok: true, copyText} : {error: 'Nothing available to copy.'};
+        }
         if (request.operation === 'click' && control.matches('button,summary')) {
             if (control.id === 'assistant-export-question-btn') {
                 const content = exportQuestionDiagnostic(true);
@@ -857,11 +889,16 @@ function mountJournalCountdown(signal: AbortSignal) {
             finally { trustedPanelEvents.delete(click); }
         } else if (request.operation === 'value' && typeof request.value === 'string' && request.value.length <= 20000
             && (control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement || control instanceof HTMLInputElement)) {
-            if (control instanceof HTMLSelectElement && ![...control.options].some(option => option.value === request.value)) {
-                return {error: 'That choice is no longer available.'};
+            if (control instanceof HTMLInputElement && (control.type === 'checkbox' || control.type === 'radio')) {
+                control.checked = request.value === 'true';
+                control.dispatchEvent(new Event('change', {bubbles: true}));
+            } else {
+                if (control instanceof HTMLSelectElement && ![...control.options].some(option => option.value === request.value)) {
+                    return {error: 'That choice is no longer available.'};
+                }
+                control.value = request.value;
+                control.dispatchEvent(new Event(control instanceof HTMLSelectElement ? 'change' : 'input', {bubbles: true}));
             }
-            control.value = request.value;
-            control.dispatchEvent(new Event(control instanceof HTMLSelectElement ? 'change' : 'input', {bubbles: true}));
         } else {
             return {error: 'Unsupported panel control.'};
         }
@@ -1571,6 +1608,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                             text: `${question.text}\nPreserve the required function signature and input/output format. Derive the optimal algorithm from both the text and diagram/vector visuals.\nCurrent code:\n${original.value}`,
                             url: window.location.href, practice_type: 'code', language: question.language,
                             review_before_submit: !webProject,
+                            verify_answer: !webProject,
                             starter_code: webProject ? null : starter,
                         });
                     }
@@ -2756,12 +2794,7 @@ function mountJournalCountdown(signal: AbortSignal) {
                 isCollapsed, isHidden, selectedTab, selectedMode,
             }));
         } catch {}
-        disposed = true; automation.running = false; automation.runId++;
-        lifecycle.abort();
-        for (const timer of pendingTimeouts) window.clearTimeout(timer);
-        pendingTimeouts.clear();
-        root.remove();
-        document.dispatchEvent(new CustomEvent('browser-assistant-cleanup'));
+        teardownOnExtensionCleanup();
     }
 
     function safeSendMessage(msg: AssistantMessage, timeoutMs = 10000): Promise<AssistantMessageResponse> {
@@ -3380,13 +3413,17 @@ function mountJournalCountdown(signal: AbortSignal) {
     // Browser commands (chrome://extensions/shortcuts) and the popup buttons
     // reach the page even when a site swallows keydown events or focus is in an
     // iframe. Only this extension can send them.
-    chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    const panelCommandMessageListener = (request, sender, sendResponse) => {
         const action = typeof request?.action === 'string' ? request.action : '';
         if (!action.startsWith('panel:')) return false;
         if (sender.id !== chrome.runtime.id || panelToken) return false;
         if (!panelCommand(action.slice(6), 'command')) return false;
         sendResponse({ok: true});
         return false;
+    };
+    chrome.runtime.onMessage.addListener(panelCommandMessageListener);
+    lifecycle.signal?.addEventListener?.('abort', () => {
+        try { chrome.runtime.onMessage.removeListener(panelCommandMessageListener); } catch {}
     });
 
     // ── Keyboard shortcuts ────────────────────────────────────────────────────
@@ -4148,12 +4185,23 @@ function mountJournalCountdown(signal: AbortSignal) {
             if (pageUrl) payload.url = pageUrl;
             if (screenshotDataUrl) payload.image = screenshotDataUrl;
             if (thread && thread.length > 0) {
-                payload.history = thread.slice(-12).map(turn => ({ role: turn.role, content: turn.content }));
+                const validHistory = thread
+                    .slice(-12)
+                    .map(turn => ({ role: turn.role, content: String(turn.content || '').trim().slice(0, 4000) }))
+                    .filter(turn => turn.content.length > 0);
+                if (validHistory.length > 0) payload.history = validHistory;
             }
 
             const response = await apiRequest('/ask', 'POST', payload);
             const askDetail = response.data?.detail;
-            if (!response.ok) throw new Error(typeof askDetail === 'string' ? askDetail : (!Array.isArray(askDetail) && askDetail?.message) || 'Question request failed.');
+            if (!response.ok) {
+                const msg = typeof askDetail === 'string'
+                    ? askDetail
+                    : Array.isArray(askDetail)
+                        ? askDetail.map((d: any) => d?.msg || String(d)).filter(Boolean).join('; ')
+                        : askDetail?.message;
+                throw new Error(msg || 'Question request failed.');
+            }
 
             const recognized = typeof response.data.recognized_question === 'string'
                 ? response.data.recognized_question.trim() : '';
@@ -4603,7 +4651,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         const activeKey = matched.key;
         const activeSolution = (activeKey && typeof backendSolutionsByKey !== 'undefined' && backendSolutionsByKey?.[activeKey])
             ? backendSolutionsByKey[activeKey]
-            : lastGeneratedCode;
+            : (!activeKey || (lastGeneratedCode?.questionKey && lastGeneratedCode.questionKey === activeKey) ? lastGeneratedCode : null);
         const storedFiles = activeSolution?.files && typeof activeSolution.files === 'object' ? activeSolution.files : null;
         const allSaved = typeof rememberedQuestionsList === 'function' ? rememberedQuestionsList() : [];
         if (!question && !ide && !storedFiles && !allSaved.length) {
@@ -4637,8 +4685,8 @@ function mountJournalCountdown(signal: AbortSignal) {
                 const shortTitle = entry.question.title || `Question ${idx + 1}`;
                 const wsTag = entry.question.workspace ? ` · ${entry.question.workspace}` : '';
                 return `<div style="display:flex;align-items:center;gap:4px;margin-top:3px;">
-                    <button class="assistant-copy-btn${isSelected ? ' copied' : ''}" data-ide-select-q="${escapeHtml(entry.key)}" type="button" style="flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:${isSelected ? '700' : '500'};" title="${escapeHtml(shortTitle)}">Q${idx + 1}: ${escapeHtml(shortTitle)}${escapeHtml(wsTag)} · ${status}</button>
-                    <button class="assistant-copy-btn" data-ide-remove-q="${escapeHtml(entry.key)}" type="button" aria-label="Remove remembered question ${idx + 1}" title="Remove">×</button>
+                    <button class="assistant-ide-list-btn${isSelected ? ' copied' : ''}" data-ide-select-q="${escapeHtml(entry.key)}" type="button" style="flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:${isSelected ? '700' : '500'};" title="${escapeHtml(shortTitle)}">Q${idx + 1}: ${escapeHtml(shortTitle)}${escapeHtml(wsTag)} · ${status}</button>
+                    <button class="assistant-ide-list-btn" data-ide-remove-q="${escapeHtml(entry.key)}" type="button" aria-label="Remove remembered question ${idx + 1}" title="Remove">×</button>
                 </div>`;
             }).join('')}</div>`
             : '';
@@ -4686,7 +4734,10 @@ function mountJournalCountdown(signal: AbortSignal) {
         if (storedFiles) {
             container.querySelectorAll<HTMLButtonElement>('[data-ide-copy-idx]').forEach(btn => {
                 const f = fileList[Number(btn.dataset.ideCopyIdx)];
-                if (f && storedFiles[f]) btn.onclick = () => copyToClipboard(storedFiles[f], '');
+                if (f && storedFiles[f]) {
+                    btn.dataset.copyValue = storedFiles[f];
+                    btn.onclick = () => copyToClipboard(storedFiles[f], btn);
+                }
             });
             container.querySelectorAll<HTMLButtonElement>('[data-ide-paste-idx]').forEach(btn => {
                 const f = fileList[Number(btn.dataset.idePasteIdx)];
@@ -4694,7 +4745,10 @@ function mountJournalCountdown(signal: AbortSignal) {
             });
         }
         const termBtn = document.getElementById('assistant-ide-copy-terminal');
-        if (termBtn && terminalCmd) termBtn.onclick = () => copyToClipboard(terminalCmd, 'assistant-ide-copy-terminal');
+        if (termBtn && terminalCmd) {
+            termBtn.dataset.copyValue = terminalCmd;
+            termBtn.onclick = () => copyToClipboard(terminalCmd, termBtn);
+        }
         const copySubmit = document.getElementById('assistant-ide-copy-submit');
         if (copySubmit && submitCmd) copySubmit.onclick = () => copyToClipboard(submitCmd, 'assistant-ide-copy-submit');
         const solveBtn = document.getElementById('assistant-ide-solve-btn');
@@ -4748,6 +4802,7 @@ function mountJournalCountdown(signal: AbortSignal) {
         }
     }
 
+    let lastQaCodePreviewSig = '';
     function updateQaCodePreview() {
         const container = document.getElementById('assistant-qa-code-preview');
         if (!container) return;
@@ -4756,10 +4811,16 @@ function mountJournalCountdown(signal: AbortSignal) {
             ? Object.entries(item.files).filter(([, src]) => typeof src === 'string' && src.trim())
             : [];
         if (!item?.code && !fileEntries.length) {
-            container.hidden = true;
-            container.replaceChildren();
+            if (lastQaCodePreviewSig !== '') {
+                lastQaCodePreviewSig = '';
+                container.hidden = true;
+                container.replaceChildren();
+            }
             return;
         }
+        const previewSig = JSON.stringify([item.title, item.language, item.approach, item.time_complexity, item.space_complexity, item.code, fileEntries]);
+        if (previewSig === lastQaCodePreviewSig && !container.hidden) return;
+        lastQaCodePreviewSig = previewSig;
         container.hidden = false;
         const meta = [item.time_complexity, item.space_complexity].filter(Boolean).map(escapeHtml).join(' · ');
         const langLabel = escapeHtml(formatLanguageName(item.language || 'cpp'));
@@ -4792,7 +4853,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             `;
             container.querySelectorAll<HTMLButtonElement>('[data-qa-file-copy]').forEach(btn => {
                 const entry = fileEntries[Number(btn.dataset.qaFileCopy)];
-                if (entry) btn.onclick = () => copyToClipboard(entry[1], '');
+                if (entry) btn.onclick = () => copyToClipboard(entry[1], btn);
             });
             container.querySelectorAll<HTMLButtonElement>('[data-qa-file-paste]').forEach(btn => {
                 const entry = fileEntries[Number(btn.dataset.qaFilePaste)];
@@ -4812,7 +4873,7 @@ function mountJournalCountdown(signal: AbortSignal) {
             <pre class="assistant-code-block" style="max-height:220px;overflow:auto;user-select:text;"><code>${escapeHtml(item.code)}</code></pre>
         `;
         const copyBtn = document.getElementById('assistant-qa-copy-code-btn');
-        if (copyBtn) copyBtn.onclick = () => copyToClipboard(item.code, 'assistant-qa-copy-code-btn');
+        if (copyBtn) copyBtn.onclick = () => copyToClipboard(item.code, copyBtn);
     }
 
     function matchBackendFileByActiveTab(activeFile: string, candidates: string[]): string {
@@ -5072,7 +5133,10 @@ function mountJournalCountdown(signal: AbortSignal) {
         container.innerHTML = providerBadge + guideHtml;
         if (terminalCmd) {
             const termBtn = document.getElementById('assistant-copy-terminal-cmd');
-            if (termBtn) termBtn.onclick = () => copyToClipboard(terminalCmd, 'assistant-copy-terminal-cmd');
+            if (termBtn) {
+                termBtn.dataset.copyValue = terminalCmd;
+                termBtn.onclick = () => copyToClipboard(terminalCmd, termBtn);
+            }
         }
         if (submitCmd) {
             const subBtn = document.getElementById('assistant-guide-copy-submit');
@@ -5224,22 +5288,26 @@ function mountJournalCountdown(signal: AbortSignal) {
         return names[key] || language || 'code';
     }
 
-    async function copyToClipboard(text, btnId) {
+    const originalCopyButtonLabels = new WeakMap<HTMLElement, string>();
+    async function copyToClipboard(text: string, target: string | HTMLElement) {
+        const resolveBtn = () => (typeof target === 'string' ? (target ? document.getElementById(target) : null) : target);
         try {
             await navigator.clipboard.writeText(text);
-            const btn = document.getElementById(btnId);
+            const btn = resolveBtn();
             if (!btn) return; // Button may have been destroyed by re-render
+            if (!originalCopyButtonLabels.has(btn)) originalCopyButtonLabels.set(btn, btn.textContent || 'Copy code');
+            const prevLabel = originalCopyButtonLabels.get(btn) || 'Copy code';
             btn.innerText = 'Copied!';
             btn.classList.add('copied');
             btn.classList.remove('copy-error');
             btn.removeAttribute('title');
             setTimeout(() => {
-                const b = document.getElementById(btnId);
-                if (b) { b.innerText = 'Copy code'; b.classList.remove('copied'); }
+                const b = resolveBtn();
+                if (b) { b.innerText = prevLabel; b.classList.remove('copied'); }
             }, 2000);
         } catch (err) {
             console.error('Clipboard error:', err);
-            const btn = document.getElementById(btnId);
+            const btn = resolveBtn();
             if (btn) {
                 btn.innerText = 'Copy failed';
                 btn.classList.add('copy-error');
@@ -5445,17 +5513,18 @@ function mountJournalCountdown(signal: AbortSignal) {
             scheduleBackendAutoSync();
         }
     }, 1000);
-    lifecycle.signal.addEventListener('abort', () => {
+    lifecycle.signal?.addEventListener?.('abort', () => {
         clearInterval(backendUrlPoll);
         if (backendAutoRememberTimer !== null) clearTimeout(backendAutoRememberTimer);
     });
     if (typeof MutationObserver === 'function' && /(?:topin\.tech|ccbp\.in)$/i.test(location.hostname || '')) {
         const backendObserver = new MutationObserver(() => {
-            if (!window.BrowserAssistantCoding?.parseIdeUrl?.(location)) {
+            if (!window.BrowserAssistantCoding?.parseIdeUrl?.(location)
+                && /(?:coding|problem|question|assignment|practice|ide|exam|assessment)/i.test(location.pathname || '')) {
                 scheduleBackendAutoSync();
             }
         });
         backendObserver.observe(document.body || document.documentElement, { childList: true, subtree: true });
-        lifecycle.signal.addEventListener('abort', () => backendObserver.disconnect());
+        lifecycle.signal?.addEventListener?.('abort', () => backendObserver.disconnect());
     }
 })();

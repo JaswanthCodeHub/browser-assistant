@@ -89,14 +89,15 @@ def sanitize_origin_url(raw_url: str) -> str:
         raise ValueError("A valid http(s) URL port is required.") from exc
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ValueError("A valid http(s) URL is required.")
-    if parsed.username or parsed.password:
+    if parsed.username is not None or parsed.password is not None:
         raise ValueError("URL credentials are not permitted.")
     if port is not None and not (1 <= port <= 65535):
         raise ValueError("A valid http(s) URL port is required.")
     host = parsed.hostname.lower()
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"
-    port_suffix = f":{port}" if port else ""
+    is_default_port = port is None or (parsed.scheme == "https" and port == 443) or (parsed.scheme == "http" and port == 80)
+    port_suffix = "" if is_default_port else f":{port}"
     path = parsed.path or "/"
     return f"{parsed.scheme}://{host}{port_suffix}{path}"
 
@@ -211,6 +212,16 @@ class AgentMemoryStore:
                 _SCHEMA_READY_CACHE.clear()
             else:
                 _SCHEMA_READY_CACHE.pop(cls._schema_key(Path(path)), None)
+        try:
+            from agentic_mcp import invalidate_audit_cache
+            invalidate_audit_cache()
+        except Exception:
+            pass
+        try:
+            from agentic_oauth import invalidate_oauth_cache
+            invalidate_oauth_cache()
+        except Exception:
+            pass
 
     @contextmanager
     def _connect(self, *, immediate: bool = False):

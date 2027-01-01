@@ -37,6 +37,7 @@ jobs:
       - run: python -m unittest discover -p 'test*.py' -v
         working-directory: server
       - run: python -m unittest discover -s tools/dev_agent -p 'test_*.py' -v
+      - run: python scripts/smoke_backend.py
       - name: Package matching version
         id: pack
         env:
@@ -53,6 +54,7 @@ jobs:
           tar -tzf "$archive" | grep -Fx 'package/LICENSE' >/dev/null
           tar -xOf "$archive" package/LICENSE | cmp - LICENSE
           echo "Verified original MIT LICENSE in $archive"
+          python -c "import os, pathlib, re; tag = os.environ['RELEASE_TAG']; ver = tag.lstrip('v'); text = pathlib.Path('docs/RELEASE_NOTES.md').read_text(encoding='utf-8'); m = re.search(rf'(?ms)^# Browser Assistant {re.escape(ver)}\b.*?(?=^# Browser Assistant |\Z)', text); pathlib.Path('dist', tag, 'release-notes.md').write_text((m.group(0).strip() if m else f'Browser Assistant {tag}') + '\n', encoding='utf-8')"
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
@@ -64,11 +66,11 @@ jobs:
         with:
           tag_name: ${{ steps.pack.outputs.tag }}
           fail_on_unmatched_files: true
-          body_path: docs/RELEASE_NOTES.md
+          body_path: dist/${{ steps.pack.outputs.tag }}/release-notes.md
           files: |
-            dist/v*/*.zip
-            dist/v*/*.sha256
-            dist/v*/release-manifest.json
+            dist/${{ steps.pack.outputs.tag }}/*.zip
+            dist/${{ steps.pack.outputs.tag }}/*.sha256
+            dist/${{ steps.pack.outputs.tag }}/release-manifest.json
   npm:
     name: Publish to npm
     needs: package

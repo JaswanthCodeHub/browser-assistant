@@ -56,8 +56,21 @@ saveBackend?.addEventListener('click', async () => {
         if (rawUrl) {
             const parsed = new URL(rawUrl);
             const local = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+            const cleanHost = parsed.hostname.replace(/^\[|\]$/g, '').split('%')[0].replace(/\.$/, '').toLowerCase();
+            const isPrivateHost = !local && (
+                cleanHost === '0.0.0.0' || cleanHost === '::'
+                || cleanHost.endsWith('.local') || cleanHost.endsWith('.internal')
+                || cleanHost === 'metadata' || cleanHost === 'metadata.google.internal'
+                || /^(?:0|10|127|22[4-9]|23\d|24\d|25[0-5])\./.test(cleanHost)
+                || /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(cleanHost)
+                || /^169\.254\./.test(cleanHost)
+                || /^172\.(?:1[6-9]|2\d|3[01])\./.test(cleanHost)
+                || /^192\.168\./.test(cleanHost)
+                || /^(?:fc|fd|fe[89ab])/i.test(cleanHost)
+            );
             if (parsed.username || parsed.password || !['http:', 'https:'].includes(parsed.protocol)
-                || (!local && parsed.protocol !== 'https:') || parsed.pathname !== '/' || parsed.search || parsed.hash) {
+                || (!local && parsed.protocol !== 'https:') || parsed.pathname !== '/' || parsed.search || parsed.hash
+                || isPrivateHost) {
                 throw Error('Use a plain HTTPS server URL, or an HTTP loopback URL for a local server.');
             }
         }
@@ -372,6 +385,7 @@ if (separatePanelButton) {
         if (!settings || !state || !plan) return;
         pwEnabled.checked = Boolean(settings.enabled);
         pwBody.hidden = !settings.enabled;
+        if (pwStop) pwStop.hidden = !settings.enabled && state.status === 'inactive';
         document.body.dataset.tone = resolveTone(settings.theme || 'light');
         if (pwTheme) pwTheme.value = settings.theme || 'light';
         if (pwWidth) pwWidth.value = String(settings.panelWidth || 440);
@@ -397,7 +411,11 @@ if (separatePanelButton) {
                 : '1 display active · Single-Display Fallback';
         }
         if (pwPreview) {
-            const boxes = PresentationWorkspace.computeArrangementLayout(plan.displays || [], settings, plan);
+            const boxes = PresentationWorkspace.computeArrangementLayout(
+                plan.displays || [],
+                plan.presentationDisplay?.id || '',
+                plan.workspaceDisplay?.id || '',
+            );
             pwPreview.replaceChildren();
             for (const box of boxes) {
                 const el = document.createElement('div');
@@ -441,8 +459,14 @@ if (separatePanelButton) {
     pwEnabled.addEventListener('change', () => void sendPw('presentation:updateSettings', { settings: { enabled: pwEnabled.checked } }));
     pwDetect?.addEventListener('click', () => void sendPw('presentation:syncDisplays'));
     pwTheme?.addEventListener('change', () => void sendPw('presentation:updateSettings', { settings: { theme: pwTheme.value } }));
-    pwWidth?.addEventListener('change', () => void sendPw('presentation:updateSettings', { settings: { panelWidth: Number(pwWidth.value) } }));
-    pwHeight?.addEventListener('change', () => void sendPw('presentation:updateSettings', { settings: { panelHeight: Number(pwHeight.value) } }));
+    pwWidth?.addEventListener('change', () => {
+        const val = Number(pwWidth.value);
+        if (Number.isFinite(val) && val > 0) void sendPw('presentation:updateSettings', { settings: { panelWidth: val } });
+    });
+    pwHeight?.addEventListener('change', () => {
+        const val = Number(pwHeight.value);
+        if (Number.isFinite(val) && val > 0) void sendPw('presentation:updateSettings', { settings: { panelHeight: val } });
+    });
     pwShareApp?.addEventListener('change', () => void sendPw('presentation:updateSettings', { settings: { shareAppPreset: pwShareApp.value } }));
     pwRestore?.addEventListener('click', () => void sendPw('presentation:restoreDefault'));
     pwStop?.addEventListener('click', () => void sendPw('presentation:stop'));

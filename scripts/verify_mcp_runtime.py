@@ -72,7 +72,11 @@ def main():
                                      str(args.sdk.resolve()), 'chrome' if args.chrome else 'sdk'],
                                     cwd=ROOT, env=env, capture_output=True, text=True, timeout=90)
             print(result.stdout.strip())
-            if result.returncode: print('Integration check failed or was blocked; no production state used.')
+            if result.returncode:
+                err_tail = (result.stderr or '').strip()[-800:]
+                if err_tail:
+                    print(err_tail, file=sys.stderr)
+                print('Integration check failed or was blocked; no production state used.')
             return result.returncode
         finally:
             child.terminate()

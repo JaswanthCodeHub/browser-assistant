@@ -603,6 +603,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
              patch.object(main, '_groq_key_index', 0), \
              patch.object(main, 'get_groq_client', return_value=client), \
              patch.object(main, '_groq_clients', [client]), \
+             patch.object(main.gemini_client, 'is_configured', return_value=False), \
              patch.object(main, 'try_independent_code_review', AsyncMock(side_effect=RuntimeError('text reviewer down'))):
             calls = 0
             with self.assertRaises(main.HTTPException) as caught:

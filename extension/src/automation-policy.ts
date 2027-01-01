@@ -106,7 +106,10 @@
         const origin = url.origin;
         const hostname = url.hostname;
         const userAuthorized = userAuthorizedOrigins.has(origin);
-        const matched = targets.find((target) => (target.origins.includes(origin) || (target.domainSuffix && (hostname === target.domainSuffix || hostname.endsWith('.' + target.domainSuffix))))
+        const matched = targets.find((target) => (
+            target.origins.includes(origin)
+            || (target.domainSuffix && url.protocol === 'https:' && (hostname === target.domainSuffix || hostname.endsWith('.' + target.domainSuffix)))
+        )
             && (!target.paths?.length || target.paths.some((path) => location.pathname === path || location.pathname.startsWith(path)))
             && (!target.marker || doc.querySelector(target.marker)));
         if (matched) return { ...matched, userAuthorized };
@@ -300,7 +303,7 @@
                 }
                 let value = (clone.textContent || '').replace(/\s+/g, ' ').trim();
                 preservedBlocks.forEach((code, index) => {
-                    value = value.replace(new RegExp(`\\s*__BA_CODE_BLOCK_${index}__\\s*`), `\n${code.replace(/^\n+/, '')}\n`);
+                    value = value.replace(new RegExp(`\\s*__BA_CODE_BLOCK_${index}__\\s*`), () => `\n${code.replace(/^\n+/, '')}\n`);
                 });
                 return value.trim();
             };
@@ -524,15 +527,35 @@
                     return true;
                 });
             const groups = new Map();
+            const checkboxFormGroups = new Map();
+            const radioFormGroups = new Map();
             for (const control of allControls) {
                 // Radio buttons with the same name are one question even when
                 // each option lives in a different React/CSS wrapper.
                 const isCheckbox = control.matches('input[type="checkbox"],[role="checkbox"]');
-                const key = isCheckbox
-                    ? `checkbox:${control.form?.id || '__page__'}`
-                    : control.matches('input[type="radio"]')
-                    ? `native:${control.form?.id || ''}:${control.name || control.closest('form')?.id || ''}`
-                    : control.closest('[role="radiogroup"]') || control.parentElement;
+                let key;
+                if (isCheckbox) {
+                    const formEl = control.form || null;
+                    if (formEl) {
+                        if (!checkboxFormGroups.has(formEl)) checkboxFormGroups.set(formEl, Symbol('checkbox-form'));
+                        key = checkboxFormGroups.get(formEl);
+                    } else {
+                        key = 'checkbox:__page__';
+                    }
+                } else if (control.matches('input[type="radio"]')) {
+                    const formEl = control.form || control.closest('form') || null;
+                    const nameKey = control.name || '';
+                    if (formEl) {
+                        let byName = radioFormGroups.get(formEl);
+                        if (!byName) { byName = new Map(); radioFormGroups.set(formEl, byName); }
+                        if (!byName.has(nameKey)) byName.set(nameKey, Symbol('radio-form'));
+                        key = byName.get(nameKey);
+                    } else {
+                        key = `native::${nameKey}`;
+                    }
+                } else {
+                    key = control.closest('[role="radiogroup"]') || control.parentElement;
+                }
                 if (!groups.has(key)) groups.set(key, []);
                 groups.get(key).push(control);
             }

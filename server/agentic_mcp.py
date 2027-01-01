@@ -54,7 +54,7 @@ MCP_SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = (
 MCP_SESSION_PROTOCOL_VERSIONS = frozenset({"2025-11-25", "2025-06-18", "2025-03-26"})
 MCP_DEFAULT_MAX_PAYLOAD_BYTES = 262_144
 MCP_MAX_SESSIONS = 256
-DEFAULT_BACKEND_VERSION = "3.8.1"
+DEFAULT_BACKEND_VERSION = "3.8.2"
 
 
 def _diagnostic_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
@@ -105,7 +105,9 @@ def _hash_principal(auth_header: str) -> str:
     raw = (auth_header or "").strip()
     if not raw:
         return ""
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+    scheme, sep, supplied = raw.partition(" ")
+    normalized = f"bearer:{supplied.strip()}" if sep and scheme.lower() == "bearer" and supplied.strip() else raw
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:32]
 
 
 def _ro_annotations() -> dict[str, bool]:
@@ -647,7 +649,14 @@ class JsonRpcRequest(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
+import threading
 _AUDIT_READY_CACHE: dict[str, tuple[int, int]] = {}
+_AUDIT_READY_LOCK = threading.Lock()
+
+
+def invalidate_audit_cache() -> None:
+    with _AUDIT_READY_LOCK:
+        _AUDIT_READY_CACHE.clear()
 
 
 class McpAuditStore:
@@ -662,10 +671,12 @@ class McpAuditStore:
         try:
             st = self.memory_store.db_path.stat()
             sig = (st.st_ino, st.st_ctime_ns)
-            if _AUDIT_READY_CACHE.get(key) == sig:
-                return
+            with _AUDIT_READY_LOCK:
+                if _AUDIT_READY_CACHE.get(key) == sig:
+                    return
         except OSError:
-            _AUDIT_READY_CACHE.pop(key, None)
+            with _AUDIT_READY_LOCK:
+                _AUDIT_READY_CACHE.pop(key, None)
         with self.memory_store._connect() as conn:
             conn.execute(
                 """CREATE TABLE IF NOT EXISTS mcp_audit_log (
@@ -682,9 +693,10 @@ class McpAuditStore:
             )
         try:
             st = self.memory_store.db_path.stat()
-            if len(_AUDIT_READY_CACHE) >= 256:
-                _AUDIT_READY_CACHE.clear()
-            _AUDIT_READY_CACHE[key] = (st.st_ino, st.st_ctime_ns)
+            with _AUDIT_READY_LOCK:
+                if len(_AUDIT_READY_CACHE) >= 256:
+                    _AUDIT_READY_CACHE.clear()
+                _AUDIT_READY_CACHE[key] = (st.st_ino, st.st_ctime_ns)
         except OSError:
             pass
 
@@ -800,7 +812,8 @@ def _authorize_mcp_tool_call(
 def _search_repo_documentation(query: str, *, doc_name: str | None = None, limit: int = 5) -> dict[str, Any]:
     """Search strictly allowlisted markdown docs inside the repository without arbitrary FS access."""
     candidate_root = Path(__file__).resolve().parents[1]
-    if not (candidate_root / "package.json").is_file() or not (candidate_root / "docs").is_dir():
+    docs_dir = candidate_root / "docs"
+    if not docs_dir.is_dir() and not any((candidate_root / name).is_file() for name in ("README.md", "CHANGELOG.md", "SECURITY.md", "CONTRIBUTING.md")):
         return {"query": query, "matches": [], "searched_files": 0, "read_only": True}
     root_resolved = candidate_root.resolve()
     allowlisted: list[Path] = []
@@ -808,7 +821,6 @@ def _search_repo_documentation(query: str, *, doc_name: str | None = None, limit
         p = candidate_root / name
         if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(root_resolved):
             allowlisted.append(p)
-    docs_dir = candidate_root / "docs"
     if docs_dir.is_dir() and not docs_dir.is_symlink():
         for p in sorted(docs_dir.glob("*.md")):
             if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(root_resolved):
@@ -1169,6 +1181,13 @@ def _execute_mcp_non_plan_sync_tool(
             status="dispatched",
             summary={"task_id": parsed.task_id, "step_id": parsed.step_id, "decision": "AWAITING_EXTENSION_EXECUTION"},
         )
+        safe_task = dict(task)
+        if isinstance(safe_task.get("metadata"), dict):
+            safe_meta = {
+                k: v for k, v in safe_task["metadata"].items()
+                if k not in {"approval_grants", "planning_token", "grant_id"}
+            }
+            safe_task["metadata"] = safe_meta
         return _safe_mcp_payload({
             "dispatch": dispatch,
             "status": "AWAITING_EXTENSION_EXECUTION",
@@ -1177,7 +1196,7 @@ def _execute_mcp_non_plan_sync_tool(
                 "status": "PENDING",
                 "reason": "Step dispatched; execution and verification must come from the authorized browser extension.",
             },
-            "task": task,
+            "task": safe_task,
         })
 
     raise HTTPException(404, detail="Tool unavailable")
@@ -1533,9 +1552,14 @@ def create_mcp_router(
                     raise HTTPException(413, detail={"code": "payload_too_large", "message": "MCP request payload exceeds size limit."})
             except ValueError:
                 pass
-        raw_body = await request.body()
-        if len(raw_body) > max_bytes:
-            raise HTTPException(413, detail={"code": "payload_too_large", "message": "MCP request payload exceeds size limit."})
+        chunks: list[bytes] = []
+        total_read = 0
+        async for chunk in request.stream():
+            total_read += len(chunk)
+            if total_read > max_bytes:
+                raise HTTPException(413, detail={"code": "payload_too_large", "message": "MCP request payload exceeds size limit."})
+            chunks.append(chunk)
+        raw_body = b"".join(chunks)
 
         try:
             parsed_json = json.loads(raw_body.decode("utf-8"))
@@ -1688,14 +1712,20 @@ def create_mcp_router(
                         orch.store.mark_mcp_session_initialized(sid)
                     return Response(status_code=202, headers=session_headers)
 
+                def _req_claim_key(value: Any) -> str:
+                    if value is None or isinstance(value, bool) or not isinstance(value, (str, int)):
+                        return ""
+                    return f"{type(value).__name__}:{value}"
+
                 if method == "notifications/cancelled":
                     target_req = params.get("requestId")
                     task_id_param = str(params.get("taskId") or "").strip()
                     mapped_task = ""
                     if sid and target_req is not None:
-                        req_key = f"id:{target_req}"
-                        mapped_task = orch.store.get_mcp_request_task_id(sid, req_key)
-                        orch.store.finish_mcp_request(sid, req_key, status="cancelled", task_id=mapped_task or task_id_param)
+                        req_key = _req_claim_key(target_req)
+                        if req_key:
+                            mapped_task = orch.store.get_mcp_request_task_id(sid, req_key)
+                            orch.store.finish_mcp_request(sid, req_key, status="cancelled", task_id=mapped_task or task_id_param)
                     cancel_tid = task_id_param or mapped_task
                     if cancel_tid and env_flag("AGENTIC_V3_ENABLED", False):
                         task_obj = orch.store.get_task(cancel_tid)
@@ -1725,7 +1755,7 @@ def create_mcp_router(
                         headers=session_headers,
                     )
 
-                claim_key = f"id:{req_id}" if (sid and req_id is not None and method in {"ping", "tools/list", "tools/call"}) else ""
+                claim_key = _req_claim_key(req_id) if (sid and req_id is not None and method in {"ping", "tools/list", "tools/call"}) else ""
                 if claim_key:
                     claim_status = orch.store.claim_mcp_request(sid, claim_key)
                     if claim_status == "cancelled":
@@ -1781,7 +1811,7 @@ def create_mcp_router(
 
                     audit = McpAuditStore(orch.store)
                     groq_ok = bool(groq_configured_provider()) if groq_configured_provider else False
-                    produced_task_id = str(arguments.get("task_id") or "")
+                    mutating_tools = {"assistant_propose_plan", "assistant_request_recovery"}
                     try:
                         raw_res = await execute_mcp_tool_async(
                             tool_name,
@@ -1796,10 +1826,12 @@ def create_mcp_router(
                             oauth_scopes=oauth_scopes,
                             diagnostics=_request_diagnostics(request),
                         )
-                        if isinstance(raw_res, dict) and raw_res.get("id"):
+                        if tool_name in mutating_tools and isinstance(raw_res, dict) and raw_res.get("id"):
                             produced_task_id = str(raw_res["id"])
+                        elif tool_name == "assistant_request_recovery":
+                            produced_task_id = str(arguments.get("task_id") or "")
                         if claim_key and orch.store.get_mcp_request_status(sid, claim_key) == "cancelled":
-                            if produced_task_id and tool_name in {"assistant_propose_plan", "assistant_request_recovery"}:
+                            if produced_task_id and tool_name in mutating_tools:
                                 try:
                                     orch.cancel_task(produced_task_id)
                                 except HTTPException:
@@ -1879,6 +1911,9 @@ def create_mcp_router(
                 )
             if session["principal_hash"] != principal_hash:
                 raise HTTPException(403, detail={"code": "session_forbidden", "message": "MCP session belongs to another principal."})
+            req_origin = (request.headers.get("origin") or "").strip()
+            if session["origin"] and req_origin != session["origin"]:
+                raise HTTPException(403, detail={"code": "session_origin_mismatch", "message": "MCP session origin mismatch."})
             orch.store.delete_mcp_session(sid)
             return Response(status_code=204)
         except AgentMemoryUnavailableError as exc:
@@ -1915,6 +1950,8 @@ def create_mcp_router(
                 diagnostics=_request_diagnostics(request),
             )
             return {"tool": req.name, "result": result}
+        except AgentTaskConflictError as exc:
+            raise HTTPException(409, detail={"code": "task_conflict", "message": str(exc)}) from exc
         except ValidationError as exc:
             raise HTTPException(422, detail={"code": "invalid_arguments", "message": exc.errors()[0].get("msg", "Invalid arguments")}) from exc
         except AgentMemoryUnavailableError as exc:
@@ -1958,6 +1995,8 @@ def create_mcp_router(
                     "result": {"content": [{"type": "json", "json": result}], "structuredContent": result, "isError": False},
                 }
             raise HTTPException(404, detail={"code": "method_not_found", "message": f"Unsupported MCP method: {req.method}"})
+        except AgentTaskConflictError as exc:
+            raise HTTPException(409, detail={"code": "task_conflict", "message": str(exc)}) from exc
         except ValidationError as exc:
             raise HTTPException(422, detail={"code": "invalid_arguments", "message": exc.errors()[0].get("msg", "Invalid arguments")}) from exc
         except AgentMemoryUnavailableError as exc:
@@ -1968,9 +2007,16 @@ def create_mcp_router(
 
     @router.get("/audit")
     def get_audit(
+        request: Request,
         limit: int = Query(default=20, ge=1, le=100),
         orch: AgenticOrchestrator = Depends(get_orchestrator),
     ):
+        _principal_hash, oauth_scopes = _request_principal_and_scopes(request)
+        if oauth_scopes is not None and "mcp:task" not in oauth_scopes:
+            raise HTTPException(
+                403,
+                detail={"code": "insufficient_scope", "message": "Audit log access requires mcp:task scope or static bearer authorization."},
+            )
         try:
             audit = McpAuditStore(orch.store)
             return {"items": audit.list_recent(limit=limit)}

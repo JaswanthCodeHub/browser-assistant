@@ -51,6 +51,10 @@ body.detached-panel[data-tone="dark"],
 body.assistant-popup[data-tone="dark"] {
     background: #111315;
     color: var(--ink);
+    color-scheme: dark;
+}
+body.assistant-popup[data-tone="dark"] .popup-shell {
+    color-scheme: dark;
 }
 
 #assistant-root,
@@ -252,7 +256,7 @@ body.assistant-popup[data-tone="dark"] {
 #assistant-root .assistant-scratchpad-wrap textarea:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 #assistant-root .assistant-summary-body { margin-top: 6px; font: 12.5px/1.55 var(--ui-font); white-space: pre-wrap; }
 #assistant-root :is(.assistant-btn, .assistant-auto-btn, .assistant-history-btn, .assistant-history-action,
-    .assistant-history-item, .assistant-paste-btn, .assistant-copy-btn, .assistant-commands-copy-btn, .assistant-icon-btn, .assistant-close),
+    .assistant-history-item, .assistant-paste-btn, .assistant-copy-btn, .assistant-ide-list-btn, .assistant-commands-copy-btn, .assistant-icon-btn, .assistant-close),
 #assistant-journal button {
     box-sizing: border-box;
     border: 1px solid var(--control-edge);
@@ -280,7 +284,7 @@ body.assistant-popup[data-tone="dark"] {
     text-underline-offset: 3px;
 }
 #assistant-root :is(.assistant-btn.secondary, .assistant-auto-btn:not(.start), .assistant-history-btn,
-    .assistant-history-action, .assistant-history-item, .assistant-paste-btn, .assistant-copy-btn, .assistant-commands-copy-btn, .assistant-icon-btn, .assistant-close):hover:not(:disabled) {
+    .assistant-history-action, .assistant-history-item, .assistant-paste-btn, .assistant-copy-btn, .assistant-ide-list-btn, .assistant-commands-copy-btn, .assistant-icon-btn, .assistant-close):hover:not(:disabled) {
     background: transparent;
     border-color: var(--ink);
 }
@@ -409,8 +413,8 @@ body.assistant-popup[data-tone="dark"] {
 #assistant-root .assistant-paste-btn { padding: 5px 8px; border-color: var(--ink); font-weight: 750; }
 #assistant-root .assistant-paste-btn.pasted { color: var(--correct); border-color: var(--correct); }
 #assistant-root .assistant-paste-btn.paste-error { border-style: dashed; color: var(--muted); }
-#assistant-root .assistant-copy-btn, #assistant-root .assistant-commands-copy-btn { padding: 5px 8px; }
-#assistant-root .assistant-copy-btn.copied, #assistant-root .assistant-commands-copy-btn.copied { color: var(--ink); border-color: var(--ink); }
+#assistant-root .assistant-copy-btn, #assistant-root .assistant-ide-list-btn, #assistant-root .assistant-commands-copy-btn { padding: 5px 8px; }
+#assistant-root .assistant-copy-btn.copied, #assistant-root .assistant-ide-list-btn.copied, #assistant-root .assistant-commands-copy-btn.copied { color: var(--ink); border-color: var(--ink); }
 #assistant-root :is(.assistant-code-approach, .assistant-code-complexity, .assistant-commands-note, .assistant-ide-guide-note) { padding: 6px 10px 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
 #assistant-root .assistant-paste-hint {
     display: flex;

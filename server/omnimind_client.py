@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import os
+import posixpath
 from pathlib import Path
 import re
 import subprocess
@@ -61,6 +62,10 @@ class OmniMindConfigurationError(OmniMindError):
 
 class OmniMindPermissionError(OmniMindError):
     """Raised when an operation violates read-only, tool-allowlist, or privacy policy."""
+
+
+class OmniMindToolError(OmniMindError):
+    """Raised for non-fatal MCP tool errors (`isError: true`) without killing the bridge."""
 
 
 class OmniMindUnavailableError(OmniMindError):
@@ -288,7 +293,7 @@ class OmniMindStdioClient:
             if pipe is not None:
                 try:
                     pipe.close()
-                except OSError:
+                except (OSError, ValueError):
                     pass
 
     async def _terminate_proc(self) -> None:
@@ -444,7 +449,7 @@ class OmniMindStdioClient:
                 "params": {
                     "protocolVersion": OMNIMIND_PROTOCOL_VERSIONS[0],
                     "capabilities": {},
-                    "clientInfo": {"name": "browser-assistant", "version": "3.0.8"},
+                    "clientInfo": {"name": "browser-assistant", "version": "3.8.2"},
                 },
             })
             init_res = await self._read_rpc_response(1, cfg.timeout_seconds)
@@ -558,7 +563,7 @@ class OmniMindStdioClient:
                     ]
                     joined = "\n".join(text_parts)
                     if is_err:
-                        raise OmniMindUnavailableError(
+                        raise OmniMindToolError(
                             sanitize_memory_text(joined or "OmniMind tool failed.", max_len=300)
                         )
                     if not joined.strip():
@@ -573,7 +578,7 @@ class OmniMindStdioClient:
                 except asyncio.CancelledError:
                     await self._terminate_proc()
                     raise
-                except OmniMindPermissionError:
+                except (OmniMindPermissionError, OmniMindToolError):
                     raise
                 except OmniMindUnavailableError as exc:
                     self._last_error = redact(str(exc), configured_secrets())[:300]
@@ -637,9 +642,9 @@ class OmniMindStdioClient:
             if not isinstance(hit, dict) or len(items) >= 3:
                 break
             rel_path = str(hit.get("path") or "").strip()
-            rel_norm = rel_path.replace("\\", "/").lstrip("/").lower()
-            # Protect private profile/identity notes (case/separator normalized) from unsolicited retrieval into browser tasks
-            if not rel_norm or rel_norm == "me" or rel_norm.startswith("me/") or ".." in rel_norm.split("/"):
+            rel_norm = posixpath.normpath(rel_path.replace("\\", "/")).lstrip("/").lower()
+            # Protect private profile/identity notes (case/separator/./ normalized) from unsolicited retrieval into browser tasks
+            if not rel_norm or rel_norm in {".", "..", "me"} or rel_norm.startswith(("me/", "../")):
                 continue
             raw_snippet = str(hit.get("snippet") or "")
             if read_reads < 2 and len(raw_snippet) < 400:
@@ -835,7 +840,8 @@ class OmniMindStdioClient:
                 allow_write=True,
             )
             return checkpointed
-        assert expected_revision is not None
+        if expected_revision is None:
+            raise ValueError("expected_revision is required when checkpointing an existing omnimind_task_id.")
         return await self.call_tool(
             "brain_task",
             {

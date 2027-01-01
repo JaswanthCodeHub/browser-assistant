@@ -429,6 +429,8 @@
             return;
         }
         const myPlanningGen = ++planningGeneration;
+        activeAbort?.abort();
+        activeAbort = null;
         const clientTaskId = newClientTaskId();
         currentTask = {
             id: clientTaskId,
@@ -482,84 +484,98 @@
         renderMonitor();
     }
 
+    let approvalInFlight = false;
     async function approveAndRunPendingStep(stepId: string) {
-        if (!currentTask?.id) return;
-        await refreshOriginState();
-        if (!originAllowed) {
-            statusMessage = 'Origin authorization was revoked.';
-            renderMonitor();
-            return;
-        }
-        activeAbort?.abort();
-        activeAbort = new AbortController();
-        const pageUrl = safeCurrentPageUrl();
-        const contextDigest = currentTask?.metadata?.context_digest;
-        const approveRes = await sendAgentMessage({
-            action: 'agent:api',
-            path: `/agent/tasks/${currentTask.id}/approve`,
-            method: 'POST',
-            body: {
-                origin: window.location.origin,
-                page_url: pageUrl,
-                ...(typeof contextDigest === 'string' && contextDigest.length >= 16 ? {context_digest: contextDigest} : {}),
-                approved_step_ids: [stepId],
-                trusted_user_gesture: true,
-            },
-        });
-        if (!approveRes.ok) {
-            statusMessage = formatAgentError(approveRes, 'Approval rejected.');
-            renderMonitor();
-            return;
-        }
-        currentTask = approveRes.data;
-        renderMonitor();
-
-        const steps = currentTask?.plan?.steps || [];
-        const step = steps[currentTask.current_step_index || 0];
-        if (!step || step.id !== stepId) return;
-
-        const executor = window.BrowserAssistantAgenticExecutor;
-        if (!executor) return;
-        const stepGrantId = currentTask?.metadata?.approval_grants?.[step.id]?.grant_id;
-        const maxRetries = step.risk_tier === 'EXTERNAL_OR_SUBMIT' ? 0 : Math.min(2, Number(step.max_retries ?? 1));
-        for (let attempt = 1; attempt <= 1 + maxRetries; attempt++) {
-            const outcome = await executor.executeAuthorizedStep(step, {
-                doc: document,
-                loc: window.location,
-                expectedOrigin: currentTask.origin,
-                originAllowed,
-                approvedStepIds: currentTask.approved_steps || [],
-                signal: activeAbort.signal,
-            });
-            const report = await sendAgentMessage({
+        if (!currentTask?.id || approvalInFlight) return;
+        const taskId = currentTask.id;
+        approvalInFlight = true;
+        try {
+            await refreshOriginState();
+            if (!originAllowed) {
+                statusMessage = 'Origin authorization was revoked.';
+                renderMonitor();
+                return;
+            }
+            if (!currentTask || currentTask.id !== taskId || cancelledTaskIds.has(taskId)) return;
+            activeAbort?.abort();
+            const runAbort = new AbortController();
+            activeAbort = runAbort;
+            const myMountGen = mountGeneration;
+            const pageUrl = safeCurrentPageUrl();
+            const contextDigest = currentTask?.metadata?.context_digest;
+            const approveRes = await sendAgentMessage({
                 action: 'agent:api',
-                path: `/agent/tasks/${currentTask.id}/step`,
+                path: `/agent/tasks/${taskId}/approve`,
                 method: 'POST',
                 body: {
-                    step_id: step.id,
                     origin: window.location.origin,
-                    page_url: safeCurrentPageUrl(),
-                    ...(typeof stepGrantId === 'string' && stepGrantId.length >= 8 ? {grant_id: stepGrantId} : {}),
-                    attempt,
-                    before_snapshot: outcome.before_snapshot,
-                    after_snapshot: outcome.after_snapshot,
-                    ...(typeof outcome.before_snapshot?.digest === 'string' && outcome.before_snapshot.digest
-                        ? {expected_dom_digest: String(outcome.before_snapshot.digest).slice(0, 500)}
-                        : {}),
-                    failure_class: outcome.failure_class || null,
-                    error_message: outcome.error_message || '',
+                    page_url: pageUrl,
+                    ...(typeof contextDigest === 'string' && contextDigest.length >= 16 ? {context_digest: contextDigest} : {}),
+                    approved_step_ids: [stepId],
+                    trusted_user_gesture: true,
                 },
             });
-            if (!report.ok) {
-                statusMessage = formatAgentError(report, 'Failed to record step result.');
-                break;
+            if (myMountGen !== mountGeneration || runAbort.signal.aborted || cancelledTaskIds.has(taskId)) return;
+            if (!approveRes.ok) {
+                statusMessage = formatAgentError(approveRes, 'Approval rejected.');
+                renderMonitor();
+                return;
             }
-            const reportData = report.data as {task?: any; decision?: string};
-            if (reportData?.task) currentTask = reportData.task;
-            statusMessage = `Step ${step.id}: ${reportData?.decision || currentTask?.state}`;
-            if (reportData?.decision !== 'RETRY') break;
+            currentTask = approveRes.data;
+            renderMonitor();
+
+            const steps = currentTask?.plan?.steps || [];
+            const step = steps[currentTask.current_step_index || 0];
+            if (!step || step.id !== stepId) return;
+
+            const executor = window.BrowserAssistantAgenticExecutor;
+            if (!executor) return;
+            const stepGrantId = currentTask?.metadata?.approval_grants?.[step.id]?.grant_id;
+            const maxRetries = step.risk_tier === 'EXTERNAL_OR_SUBMIT' ? 0 : Math.min(2, Number(step.max_retries ?? 1));
+            for (let attempt = 1; attempt <= 1 + maxRetries; attempt++) {
+                if (myMountGen !== mountGeneration || runAbort.signal.aborted || cancelledTaskIds.has(taskId) || !currentTask || currentTask.id !== taskId) break;
+                const outcome = await executor.executeAuthorizedStep(step, {
+                    doc: document,
+                    loc: window.location,
+                    expectedOrigin: currentTask.origin,
+                    originAllowed,
+                    approvedStepIds: currentTask.approved_steps || [],
+                    signal: runAbort.signal,
+                });
+                if (myMountGen !== mountGeneration || runAbort.signal.aborted || cancelledTaskIds.has(taskId)) break;
+                const report = await sendAgentMessage({
+                    action: 'agent:api',
+                    path: `/agent/tasks/${taskId}/step`,
+                    method: 'POST',
+                    body: {
+                        step_id: step.id,
+                        origin: window.location.origin,
+                        page_url: safeCurrentPageUrl(),
+                        ...(typeof stepGrantId === 'string' && stepGrantId.length >= 8 ? {grant_id: stepGrantId} : {}),
+                        attempt,
+                        before_snapshot: outcome.before_snapshot,
+                        after_snapshot: outcome.after_snapshot,
+                        ...(typeof outcome.before_snapshot?.digest === 'string' && outcome.before_snapshot.digest
+                            ? {expected_dom_digest: String(outcome.before_snapshot.digest)}
+                            : {}),
+                        failure_class: outcome.failure_class || null,
+                        error_message: outcome.error_message || '',
+                    },
+                });
+                if (myMountGen !== mountGeneration || runAbort.signal.aborted || cancelledTaskIds.has(taskId)) break;
+                if (!report.ok) {
+                    statusMessage = formatAgentError(report, 'Failed to record step result.');
+                    break;
+                }
+                const reportData = report.data as {task?: any; decision?: string};
+                if (reportData?.task) currentTask = reportData.task;
+                statusMessage = `Step ${step.id}: ${reportData?.decision || currentTask?.state}`;
+                if (reportData?.decision !== 'RETRY') break;
+            }
+            if (myMountGen === mountGeneration && host?.isConnected) renderMonitor();
+        } finally {
+            approvalInFlight = false;
         }
-        renderMonitor();
     }
 
     async function recoverActiveTask() {
@@ -702,7 +718,10 @@
 
     function unmount() {
         mountGeneration += 1;
+        planningGeneration += 1;
+        recoveryGeneration += 1;
         activeAbort?.abort();
+        activeAbort = null;
         if (storageChangeListener && chrome.storage?.onChanged?.removeListener) {
             chrome.storage.onChanged.removeListener(storageChangeListener);
             storageChangeListener = null;

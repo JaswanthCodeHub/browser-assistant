@@ -40,7 +40,8 @@ async function chromeCheck() {
   const { chromium }=require('playwright');
   let browser;
   const installedChrome='C:/Program Files/Google/Chrome/Application/chrome.exe';
-  const options=fs.existsSync(installedChrome)?{executablePath:installedChrome}:{channel:'chrome'};
+  const executablePath=process.env.ASSISTANT_TEST_CHROME||(fs.existsSync(installedChrome)?installedChrome:undefined);
+  const options=executablePath?{executablePath}:{};
   try { browser=await chromium.launch({...options,headless:true,timeout:20000}); }
   catch { return {status:'blocked',reason:'existing Chrome could not launch in this environment'}; }
   try {

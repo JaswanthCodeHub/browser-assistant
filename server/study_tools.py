@@ -1,5 +1,6 @@
 """Explicit, learner-triggered general question answering endpoint."""
 
+import asyncio
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 import copy
@@ -170,18 +171,31 @@ def _build_ask_messages(
 
 
 def _parse_object(raw: str) -> dict:
-    candidate = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL | re.IGNORECASE).strip()
-    candidate = re.sub(r"<think>.*$", "", candidate, flags=re.DOTALL | re.IGNORECASE).strip()
-    fenced = re.fullmatch(r"```(?:json)?\s*([\s\S]*?)\s*```", candidate, re.IGNORECASE)
-    if fenced:
-        candidate = fenced.group(1).strip()
-    for text_try in (candidate,):
+    # Try intact JSON (and fenced JSON) first so valid answers mentioning `<think>` survive.
+    def _try_loads(text: str) -> dict | None:
+        stripped = text.strip()
+        fenced = re.fullmatch(r"```(?:json)?\s*([\s\S]*?)\s*```", stripped, re.IGNORECASE)
+        if fenced:
+            stripped = fenced.group(1).strip()
         try:
-            result = json.loads(text_try)
+            result = json.loads(stripped)
             if isinstance(result, dict):
                 return result
         except (ValueError, TypeError):
             pass
+        return None
+
+    direct = _try_loads(raw)
+    if direct is not None:
+        return direct
+    candidate = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL | re.IGNORECASE).strip()
+    candidate = re.sub(r"<think>.*$", "", candidate, flags=re.DOTALL | re.IGNORECASE).strip()
+    stripped_obj = _try_loads(candidate)
+    if stripped_obj is not None:
+        return stripped_obj
+    fenced = re.fullmatch(r"```(?:json)?\s*([\s\S]*?)\s*```", candidate, re.IGNORECASE)
+    if fenced:
+        candidate = fenced.group(1).strip()
     start = candidate.find("{")
     end = candidate.rfind("}")
     if start != -1 and end > start:
@@ -273,9 +287,12 @@ def create_study_router(groq_call: GroqCall, model: str, *, local_call: GroqCall
 
         if local_call is None or not local_enabled() or (has_image and not allow_text_local_fallback):
             if isinstance(primary_exc, HTTPException) and primary_exc.status_code == 429:
+                detail = {"code": "groq_cooldown", "message": "Cloud provider is cooling down. Please retry later."}
+                if isinstance(primary_exc.detail, dict) and primary_exc.detail.get("retry_after_seconds") is not None:
+                    detail["retry_after_seconds"] = primary_exc.detail["retry_after_seconds"]
                 raise HTTPException(
                     429,
-                    {"code": "groq_cooldown", "message": "Cloud provider is cooling down. Please retry later."},
+                    detail,
                     headers=primary_exc.headers,
                 ) from primary_exc
             raise HTTPException(503, "Groq is unavailable. Check configuration, access, or quota and retry.") from primary_exc
@@ -298,7 +315,7 @@ def create_study_router(groq_call: GroqCall, model: str, *, local_call: GroqCall
         compressed_image: str | None = None
         if content.image:
             try:
-                compressed_image = compress_image_base64(content.image, max_dim=1600, quality=80)
+                compressed_image = await asyncio.to_thread(compress_image_base64, content.image, max_dim=1600, quality=80)
             except ValueError as exc:
                 raise HTTPException(422, f"Invalid screenshot image: {exc}") from exc
 
@@ -357,7 +374,7 @@ def create_study_router(groq_call: GroqCall, model: str, *, local_call: GroqCall
             payload["screen_used"] = screen_used
         if content.history:
             payload["history_turns"] = min(len(content.history), ASK_MAX_HISTORY_TURNS)
-        if ttl > 0:
+        if ttl > 0 and not (compressed_image and not screen_used):
             expired = [k for k, (exp, _) in _ASK_CACHE.items() if exp <= now]
             for k in expired:
                 _ASK_CACHE.pop(k, None)

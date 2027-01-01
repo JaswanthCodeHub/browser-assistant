@@ -90,7 +90,7 @@
                 category: 'proctoring',
             };
         }
-        const sensitiveSelector = 'input[type="password"],input[autocomplete^="cc-"]';
+        const sensitiveSelector = 'input[type="password"],input[autocomplete*="cc-"],select[autocomplete*="cc-"],input[autocomplete*="password"]';
         if (doc.querySelector(sensitiveSelector)) {
             return {
                 restricted: false,
@@ -128,10 +128,17 @@
                 reason: `Step ${step.id} (${step.risk_tier}) awaits explicit user approval.`,
             };
         }
-        if (options.targetElement && options.targetElement instanceof HTMLInputElement) {
-            const type = (options.targetElement.type || '').toLowerCase();
-            const autocomplete = (options.targetElement.getAttribute('autocomplete') || '').toLowerCase();
-            if (type === 'password' || autocomplete.startsWith('cc-')) {
+        if (options.targetElement && (options.targetElement instanceof HTMLInputElement || options.targetElement instanceof HTMLSelectElement || options.targetElement instanceof HTMLTextAreaElement)) {
+            const type = options.targetElement instanceof HTMLInputElement ? (options.targetElement.type || '').toLowerCase() : '';
+            const autocomplete = (options.targetElement.getAttribute('autocomplete') || '').trim().toLowerCase();
+            const fieldMeta = `${options.targetElement.getAttribute('name') || ''} ${options.targetElement.getAttribute('id') || ''}`.toLowerCase();
+            if (
+                type === 'password'
+                || autocomplete.includes('cc-')
+                || autocomplete.endsWith('password')
+                || autocomplete === 'one-time-code'
+                || /\b(?:pass(?:word|phrase|wd)?|cvv|cvc|card[_-]?num|ccnum|iban|ssn|secret|token|api[_-]?key|otp)\b/.test(fieldMeta)
+            ) {
                 return {allowed: false, reason: 'Automated entry into password or payment fields is blocked.'};
             }
         }

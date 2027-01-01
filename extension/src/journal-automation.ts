@@ -42,7 +42,7 @@ function browserAssistantJournal(global) {
         const result = {};
         for (const field of doc.querySelectorAll('textarea,[contenteditable="true"],[contenteditable=""],[role="textbox"]')) {
             if (field.closest('#assistant-root, #assistant-journal') || field.disabled || field.readOnly || !field.getClientRects().length) continue;
-            if (field.tagName !== 'TEXTAREA' && !field.hasAttribute('contenteditable') && !field.isContentEditable) continue;
+            if (field.tagName !== 'TEXTAREA' && (!field.hasAttribute('contenteditable') || field.getAttribute('contenteditable')?.toLowerCase() === 'false') && !field.isContentEditable) continue;
             let node = field.parentElement;
             for (let depth = 0; node && depth < 6; depth++, node = node.parentElement) {
                 const headings = [...node.querySelectorAll('h1,h2,h3,h4,h5,h6,label')];

@@ -5,6 +5,7 @@ import logging
 import math
 import os
 import time
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -45,10 +46,14 @@ def load_kev_config() -> KevConfig:
         threshold = float(os.getenv("KEV_CONFIDENCE_THRESHOLD", "0.75"))
     except ValueError:
         threshold = 0.75
+    if not math.isfinite(threshold):
+        threshold = 0.75
     threshold = max(0.0, min(1.0, threshold))
     try:
         timeout = float(os.getenv("KEV_TIMEOUT_SECONDS", "8.0"))
     except ValueError:
+        timeout = 8.0
+    if not math.isfinite(timeout):
         timeout = 8.0
     timeout = max(0.5, min(60.0, timeout))
     return KevConfig(
@@ -62,6 +67,17 @@ def load_kev_config() -> KevConfig:
 
 def is_enabled(config: KevConfig | None = None) -> bool:
     return (config or load_kev_config()).enabled
+
+
+def _is_safe_kev_url(config: KevConfig) -> bool:
+    parsed = urlsplit(config.api_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return False
+    is_loopback = parsed.hostname.lower() in {"127.0.0.1", "localhost", "::1"}
+    if config.api_key and not is_loopback and parsed.scheme != "https":
+        logger.warning("KEV_API_KEY requires an HTTPS URL for non-loopback endpoints; refusing request.")
+        return False
+    return True
 
 
 def _headers(config: KevConfig) -> dict[str, str]:
@@ -98,7 +114,7 @@ async def _post_systemone(
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict | None:
     global _retry_after
-    if not config.enabled:
+    if not config.enabled or not _is_safe_kev_url(config):
         return None
     if _retry_after[0] == config.api_url and time.monotonic() < _retry_after[1]:
         return None
@@ -109,7 +125,8 @@ async def _post_systemone(
             response = await client.post(url, json=payload, headers=_headers(config))
         if response.status_code != 200:
             logger.info("Kev System One returned HTTP %s; falling back.", response.status_code)
-            _retry_after = (config.api_url, time.monotonic() + 30)
+            if response.status_code == 429 or response.status_code >= 500:
+                _retry_after = (config.api_url, time.monotonic() + 30)
             return None
         _retry_after = ("", 0.0)
         data = response.json()
@@ -177,7 +194,7 @@ async def classify_noul(
 ) -> bool | None:
     """Run a binary noul routing check via POST /v1/systemone."""
     cfg = config or load_kev_config()
-    if not cfg.enabled:
+    if not cfg.enabled or not _is_safe_kev_url(cfg):
         return None
     payload = {
         "state": state,
@@ -221,7 +238,7 @@ async def list_models(
 ) -> list[str] | None:
     """Fetch GET /v1/models when Kev is enabled."""
     cfg = config or load_kev_config()
-    if not cfg.enabled:
+    if not cfg.enabled or not _is_safe_kev_url(cfg):
         return None
     secrets = [cfg.api_key] if cfg.api_key else []
     try:

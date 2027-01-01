@@ -58,20 +58,28 @@ def is_prohibited_ip(raw_ip: str | ipaddress.IPv4Address | ipaddress.IPv6Address
 
 
 def _parse_numeric_ipv4_literal(host: str) -> ipaddress.IPv4Address | None:
-    if re.fullmatch(r"\d+", host):
-        val = int(host)
-        if 0 <= val <= 0xFFFFFFFF:
-            return ipaddress.IPv4Address(val)
     if re.fullmatch(r"0x[0-9a-f]+", host, flags=re.IGNORECASE):
         val = int(host, 16)
         if 0 <= val <= 0xFFFFFFFF:
             return ipaddress.IPv4Address(val)
+    if re.fullmatch(r"0[0-7]+", host):
+        val = int(host, 8)
+        if 0 <= val <= 0xFFFFFFFF:
+            return ipaddress.IPv4Address(val)
+    if re.fullmatch(r"\d+", host):
+        val = int(host)
+        if 0 <= val <= 0xFFFFFFFF:
+            return ipaddress.IPv4Address(val)
     parts = host.split(".")
-    if len(parts) == 4 and all(re.fullmatch(r"(?:0x[0-9a-f]+|0[0-7]*|[1-9]\d*)", p, flags=re.IGNORECASE) for p in parts):
+    if len(parts) in {2, 3, 4} and all(re.fullmatch(r"(?:0x[0-9a-f]+|0[0-7]*|[1-9]\d*)", p, flags=re.IGNORECASE) for p in parts):
         try:
-            octets = [int(p, 0) for p in parts]
-            if all(0 <= o <= 255 for o in octets):
-                return ipaddress.IPv4Address(".".join(str(o) for o in octets))
+            vals = [int(p, 0) for p in parts]
+            if len(vals) == 4 and all(0 <= o <= 255 for o in vals):
+                return ipaddress.IPv4Address(".".join(str(o) for o in vals))
+            if len(vals) == 2 and 0 <= vals[0] <= 255 and 0 <= vals[1] <= 0xFFFFFF:
+                return ipaddress.IPv4Address((vals[0] << 24) | vals[1])
+            if len(vals) == 3 and 0 <= vals[0] <= 255 and 0 <= vals[1] <= 255 and 0 <= vals[2] <= 0xFFFF:
+                return ipaddress.IPv4Address((vals[0] << 24) | (vals[1] << 16) | vals[2])
         except ValueError:
             return None
     return None
@@ -87,7 +95,7 @@ def validate_cloud_endpoint(raw: str) -> str:
         port = parsed.port
     except ValueError as exc:
         raise ValueError("Cloud browser endpoint contains an invalid URL or port.") from exc
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None:
         raise ValueError("Cloud browser endpoint must be a plain HTTPS URL without credentials.")
     if parsed.query or parsed.fragment:
         raise ValueError("Cloud browser endpoint must not include query strings or fragments.")
@@ -222,13 +230,17 @@ class LocalExtensionTransport(BrowserTransport):
         origin = extract_origin(clean_url)
         snap = sanitize_transport_payload(dom_snapshot or {})
         elements = snap.get("elements") if isinstance(snap.get("elements"), list) else []
+        try:
+            suspicious_signals = int(snap.get("suspiciousHiddenSignals", 0) or 0)
+        except (TypeError, ValueError):
+            suspicious_signals = 0
         return {
             "transport": self.transport_kind,
             "origin": origin,
             "page_url": clean_url,
             "title": str(snap.get("title", ""))[:200],
             "element_count": len(elements),
-            "suspicious_hidden_signals": int(snap.get("suspiciousHiddenSignals", 0) or 0),
+            "suspicious_hidden_signals": suspicious_signals,
         }
 
     def prepare_approved_step(

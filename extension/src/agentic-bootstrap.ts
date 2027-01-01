@@ -14,9 +14,8 @@
                 }
                 if (!bootRequested) {
                     bootRequested = true;
-                    await chrome.runtime.sendMessage({action: 'agent:bootstrap'}).catch(() => {
-                        bootRequested = false;
-                    });
+                    const res = await chrome.runtime.sendMessage({action: 'agent:bootstrap'}).catch(() => null);
+                    if (!res?.ok) bootRequested = false;
                 }
             } else {
                 bootRequested = false;

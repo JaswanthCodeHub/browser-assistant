@@ -1,6 +1,7 @@
 """Postcondition verification, failure classification, optional advisory AI check, and bounded retries."""
 from dataclasses import dataclass, field
 import json
+import re
 from typing import Any, Awaitable, Callable, Literal
 
 from agentic_memory import extract_origin, sanitize_origin_url
@@ -680,9 +681,15 @@ async def verify_with_advisory_ai(
         advisory_meta["provider_calls"] = meta.provider_calls
         advisory_meta["provider"] = decision.provider
         advisory_meta["model"] = decision.model
-        cleaned_raw = (raw or "").strip().strip("`").strip()
-        if cleaned_raw.lower().startswith("json"):
-            cleaned_raw = cleaned_raw[4:].strip()
+        cleaned_raw = (raw or "").strip()
+        fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", cleaned_raw, re.I)
+        if fence_match:
+            cleaned_raw = fence_match.group(1).strip()
+        else:
+            start_idx = cleaned_raw.find("{")
+            end_idx = cleaned_raw.rfind("}")
+            if start_idx != -1 and end_idx > start_idx:
+                cleaned_raw = cleaned_raw[start_idx:end_idx + 1]
         parsed = json.loads(cleaned_raw)
         verdict = str(parsed.get("verdict") or "").strip().lower()
         reason = _safe_str(parsed.get("reason") or "Advisory verifier flagged discrepancy.")
@@ -709,6 +716,19 @@ async def verify_with_advisory_ai(
                     {**base.details, "advisory": advisory_meta, "failure_class": "VERIFICATION_DISAGREEMENT"},
                     detailed_status="NOT_VERIFIED",
                     contradictions=(reason,),
+                    evidence_summary=base.evidence_summary,
+                ),
+                advisory_meta,
+            )
+        if verdict not in {"agree", "agreed", "verified", "yes", "pass"}:
+            advisory_meta["advisory_status"] = "advisory_inconclusive"
+            return (
+                _build_verification_result(
+                    "UNVERIFIED",
+                    f"Advisory verifier returned inconclusive verdict ({verdict or 'empty'}): {reason}",
+                    {**base.details, "advisory": advisory_meta},
+                    detailed_status="PARTIALLY_VERIFIED",
+                    missing_criteria=("advisory_conclusive_verdict",),
                     evidence_summary=base.evidence_summary,
                 ),
                 advisory_meta,

@@ -44,14 +44,42 @@
         return {element: matches[0]};
     }
 
+    function isSensitiveInputForDigest(el: Element): boolean {
+        if (el.closest('#assistant-root,#assistant-agentic-root,#assistant-journal,#assistant-automation-notice')) return true;
+        const type = (el.getAttribute('type') || '').trim().toLowerCase();
+        if (type === 'password' || type === 'hidden') return true;
+        const auto = (el.getAttribute('autocomplete') || '').trim().toLowerCase();
+        if (auto.includes('cc-') || auto.includes('password') || auto === 'one-time-code') return true;
+        const meta = `${el.getAttribute('name') || ''} ${el.getAttribute('id') || ''}`.toLowerCase();
+        return /\b(?:pass(?:word|phrase|wd)?|cvv|cvc|card[_-]?num|ccnum|iban|ssn|secret|token|api[_-]?key|otp)\b/.test(meta);
+    }
+
     function domDigest(doc: Document): string {
         const body = doc.body;
         if (!body) return '';
         const text = (body.textContent || '').replace(/\s+/g, ' ').trim();
         const inputs = [...body.querySelectorAll('input,textarea,select')]
-            .map(el => (el as HTMLInputElement).value || (el as HTMLInputElement).checked || '')
+            .filter(el => !isSensitiveInputForDigest(el))
+            .map(el => {
+                const input = el as HTMLInputElement;
+                return `${el.tagName}:${input.type || ''}:${input.checked ? '1' : '0'}:${input.value || ''}`;
+            })
             .join('|');
-        return `${text.length}:${text.slice(0, 400)}:${inputs}`;
+        const payload = `${text.length}\0${text}\0${inputs}`;
+        // Fixed-length deterministic 128-bit digest (never leaks plaintext text or input values; always << 500 chars).
+        let h1 = 0x811c9dc5 >>> 0;
+        let h2 = 0x9e3779b9 >>> 0;
+        let h3 = 0x85ebca6b >>> 0;
+        let h4 = 0xc2b2ae35 >>> 0;
+        for (let i = 0; i < payload.length; i++) {
+            const c = payload.charCodeAt(i);
+            h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+            h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+            h3 = Math.imul(h3 ^ (c ^ (i >>> 1)), 0xc2b2ae35) >>> 0;
+            h4 = Math.imul(h4 ^ ((c << 3) ^ i), 0x27d4eb2f) >>> 0;
+        }
+        const hex = (n: number) => (n >>> 0).toString(16).padStart(8, '0');
+        return `d1:${text.length}:${hex(h1)}${hex(h2)}${hex(h3)}${hex(h4)}`;
     }
 
     async function executeAuthorizedStep(step: ExecutionStep, opts: ExecuteOptions): Promise<{
@@ -118,6 +146,8 @@
         const timeoutMs = Math.max(250, Math.min(30000, opts.timeoutMs ?? 10000));
         let timer: number | undefined;
         let timedOut = false;
+        const onAbort = () => {};
+        let abortHandler: (() => void) | null = null;
 
         try {
             const timeoutPromise = new Promise<never>((_, reject) => {
@@ -129,9 +159,11 @@
             const abortPromise = opts.signal
                 ? new Promise<never>((_, reject) => {
                     if (opts.signal!.aborted) reject(new Error('Execution aborted by user.'));
-                    opts.signal!.addEventListener('abort', () => reject(new Error('Execution aborted by user.')), {once: true});
+                    abortHandler = () => reject(new Error('Execution aborted by user.'));
+                    opts.signal!.addEventListener('abort', abortHandler, {once: true});
                 })
                 : null;
+            void onAbort;
 
             const work = (async () => {
                 if (step.action === 'observe' || step.action === 'extract' || step.action === 'verify' || step.action === 'query_model') {
@@ -183,6 +215,7 @@
                     }
                     if (opts.onNavigate) opts.onNavigate(dest.href);
                     else opts.loc.assign(dest.href);
+                    await new Promise(resolve => window.setTimeout(resolve, 40));
                     return {
                         ok: true,
                         before_snapshot: beforeSnapshot,
@@ -220,10 +253,18 @@
                         };
                     }
                     const nextVal = String(step.value_hint ?? '');
-                    targetEl.value = nextVal;
+                    const proto = targetEl instanceof HTMLInputElement
+                        ? HTMLInputElement.prototype
+                        : targetEl instanceof HTMLTextAreaElement
+                            ? HTMLTextAreaElement.prototype
+                            : HTMLSelectElement.prototype;
+                    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+                    if (setter) setter.call(targetEl, nextVal);
+                    else targetEl.value = nextVal;
                     targetEl.dispatchEvent(new Event('input', {bubbles: true}));
                     targetEl.dispatchEvent(new Event('change', {bubbles: true}));
-                    const retained = targetEl.value === nextVal;
+                    const observedVal = targetEl.value;
+                    const retained = observedVal === nextVal;
                     return {
                         ok: retained,
                         failure_class: retained ? undefined : ('STALE_ELEMENT' as const),
@@ -233,7 +274,7 @@
                             url: safeLocationUrl(opts.loc),
                             digest: domDigest(opts.doc),
                             value_retained: retained,
-                            observed_value: nextVal,
+                            observed_value: observedVal,
                             dom_changed: domDigest(opts.doc) !== beforeDigest,
                         },
                     };
@@ -281,6 +322,7 @@
             };
         } finally {
             if (timer !== undefined) window.clearTimeout(timer);
+            if (abortHandler && opts.signal) opts.signal.removeEventListener('abort', abortHandler);
         }
     }
 

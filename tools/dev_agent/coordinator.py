@@ -547,8 +547,8 @@ def check_agy_auth_readiness(home: Path | None = None) -> dict:
     with tempfile.TemporaryDirectory(prefix='ba-agy-status-', ignore_cleanup_errors=True) as tmp:
         status_res = run_bounded([str(exe), 'login', '--status'], Path(tmp), timeout=10)
     combined = (status_res.stdout + '\n' + status_res.stderr).lower()
-    if status_res.status == 'timeout':
-        return {'installed': True, 'auth_status': 'timeout', 'api_key_free_ready': False, 'quota_exhausted': False}
+    if status_res.status != 'exited':
+        return {'installed': True, 'auth_status': status_res.status, 'api_key_free_ready': False, 'quota_exhausted': False}
     if status_res.returncode != 0 or any(m in combined for m in ('not signed in', 'not logged in', 'authentication required')):
         return {'installed': True, 'auth_status': 'authentication_required', 'api_key_free_ready': False, 'quota_exhausted': False}
     auth_status = 'google_oauth_ready' if 'google oauth' in combined or 'signed in' in combined else 'logged_in_other'
@@ -575,7 +575,7 @@ def check_agy_auth_readiness(home: Path | None = None) -> dict:
     return {
         'installed': True,
         'auth_status': 'quota_exhausted' if quota_exhausted else auth_status,
-        'api_key_free_ready': not quota_exhausted,
+        'api_key_free_ready': auth_status == 'google_oauth_ready' and not quota_exhausted,
         'quota_exhausted': quota_exhausted,
         'quota_remaining': quota_info,
     }
@@ -741,43 +741,64 @@ def run_acp_bounded(
     out_bytes = 0
     overflow = threading.Event()
     line_lock = threading.Lock()
-    state = {'session_id': None, 'session_err': None, 'mode_sent': False, 'prompt_sent': False, 'prompt_done': False, 'isolation_violation': False}
+    state = {'session_id': None, 'session_err': None, 'mode_sent': False, 'mode_ready': False, 'prompt_sent': False, 'prompt_done': False, 'isolation_violation': False}
 
     def read_stdout():
         nonlocal out_bytes
+        pending = bytearray()
+
+        def handle_line(raw_line: bytes):
+            text = raw_line.decode('utf-8', 'replace').strip()
+            if not text:
+                return
+            with line_lock:
+                stdout_lines.append(text)
+                try:
+                    msg = json.loads(text)
+                except ValueError:
+                    return
+                if isinstance(msg, dict):
+                    mid = msg.get('id')
+                    method = str(msg.get('method') or '')
+                    if method == 'session/request_permission':
+                        state['isolation_violation'] = True
+                    elif method == 'session/update':
+                        upd = msg.get('params', {}).get('update', {})
+                        utype = str(upd.get('sessionUpdate') or '')
+                        if utype in {'tool_call', 'tool_call_update'} or 'mcp' in utype.lower():
+                            state['isolation_violation'] = True
+                    elif mid == 2:
+                        if 'result' in msg and isinstance(msg['result'], dict):
+                            state['session_id'] = msg['result'].get('sessionId')
+                        elif 'error' in msg:
+                            state['session_err'] = msg['error']
+                            state['prompt_done'] = True
+                    elif mid == 3:
+                        if 'error' in msg:
+                            state['session_err'] = msg['error']
+                            state['prompt_done'] = True
+                        else:
+                            state['mode_ready'] = True
+                    elif mid == 4:
+                        state['prompt_done'] = True
+
         try:
-            for raw in iter(process.stdout.readline, b''):
-                out_bytes += len(raw)
+            read_chunk = getattr(process.stdout, 'read1', process.stdout.read)
+            while block := read_chunk(4096):
+                out_bytes += len(block)
                 if out_bytes > output_limit:
                     overflow.set()
                     break
-                text = raw.decode('utf-8', 'replace').strip()
-                if not text:
-                    continue
-                with line_lock:
-                    stdout_lines.append(text)
-                    try:
-                        msg = json.loads(text)
-                    except ValueError:
-                        continue
-                    if isinstance(msg, dict):
-                        mid = msg.get('id')
-                        method = str(msg.get('method') or '')
-                        if method == 'session/request_permission':
-                            state['isolation_violation'] = True
-                        elif method == 'session/update':
-                            upd = msg.get('params', {}).get('update', {})
-                            utype = str(upd.get('sessionUpdate') or '')
-                            if utype in {'tool_call', 'tool_call_update'} or 'mcp' in utype.lower():
-                                state['isolation_violation'] = True
-                        elif mid == 2:
-                            if 'result' in msg and isinstance(msg['result'], dict):
-                                state['session_id'] = msg['result'].get('sessionId')
-                            elif 'error' in msg:
-                                state['session_err'] = msg['error']
-                                state['prompt_done'] = True
-                        elif mid == 4:
-                            state['prompt_done'] = True
+                pending.extend(block)
+                while True:
+                    nl = pending.find(b'\n')
+                    if nl < 0:
+                        break
+                    line = bytes(pending[:nl + 1])
+                    del pending[:nl + 1]
+                    handle_line(line)
+            if pending and not overflow.is_set():
+                handle_line(bytes(pending))
         finally:
             process.stdout.close()
 
@@ -820,9 +841,11 @@ def run_acp_bounded(
                 if state['isolation_violation']:
                     status = 'isolation_violation'; break
                 sid = state['session_id']
-                if sid and not state['prompt_sent'] and not state['prompt_done']:
-                    state['prompt_sent'] = True
+                if sid and not state['mode_sent'] and not state['prompt_done']:
+                    state['mode_sent'] = True
                     write_rpc({'jsonrpc': '2.0', 'id': 3, 'method': 'session/set_mode', 'params': {'sessionId': sid, 'modeId': 'plan'}})
+                if sid and state['mode_ready'] and not state['prompt_sent'] and not state['prompt_done']:
+                    state['prompt_sent'] = True
                     write_rpc({'jsonrpc': '2.0', 'id': 4, 'method': 'session/prompt', 'params': {'sessionId': sid, 'prompt': [{'type': 'text', 'text': prompt_text}]}})
                 if state['prompt_done']:
                     try:
@@ -926,7 +949,7 @@ def classify_agy_acp(result: ProcessResult, fixture: str) -> dict:
     categories = [
         ('permission_denied', ['denied', 'forbidden', 'not allowed', 'requires approval', 'approval required', 'refusal']),
         ('quota_exhausted', ['quota exceeded', 'quota exhausted', 'rate_limit', 'rate limit', 'resource_exhausted', 'insufficient credits', 'usage limit']),
-        ('authentication_required', ['authentication required', 'not authenticated', 'login required', 'sign in required', 'unauthenticated', 'not logged in', 'please log in', '-32000']),
+        ('authentication_required', ['authentication required', 'not authenticated', 'login required', 'sign in required', 'unauthenticated', 'not logged in', 'please log in']),
         ('network_unavailable', ['no such host', 'getaddrinfo', 'enotfound', 'connection refused', 'network is unreachable']),
     ]
     for status, markers in categories:
@@ -1176,7 +1199,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--fixture', choices=FIXTURES, default='documentation')
     parser.add_argument('--worker', choices=['agy', 'antigravity_cli', 'agy_acp', 'antigravity_acp', 'codex', 'codex_cli'], default='antigravity_cli')
-    parser.add_argument('--allow-alternative-worker', action='store_true', help='Explicitly permit bounded sequential handoff between antigravity_acp and codex_cli only if the primary worker is unavailable/blocked/exhausted')
+    parser.add_argument('--allow-alternative-worker', action='store_true', help='Explicitly permit bounded sequential handoff across allowed workers (antigravity_cli, antigravity_acp, codex_cli) when the primary worker is unavailable/blocked/exhausted')
     parser.add_argument('--retry-transient', action='store_true', help='Retry at most once on transient network errors without retrying refusals or quota limits')
     parser.add_argument('--execute', action='store_true', help='Explicitly attempt one existing-account worker run')
     parser.add_argument('--checkpoint', action='store_true', help='Save a sanitized local fixture result under the repository cache')
@@ -1203,7 +1226,7 @@ def main():
                 else:
                     result = execute_fixture(args.fixture, worker=args.worker, retry_transient=args.retry_transient, timeout=args.timeout, cancel=cancellation)
             except KeyboardInterrupt:
-                cancellation.set(); result = {'status': 'cancelled'}
+                cancellation.set(); result = {'status': 'cancelled', 'worker': args.worker}
     else:
         result = {'status': 'preflight_only', 'worker_installed': locate_worker() is not None,
                   'blockers': startup_blockers(Path.home()), 'authentication': 'unknown',

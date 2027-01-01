@@ -148,13 +148,19 @@ class AgenticModelRouter:
         ram_compact_threshold_mb: int | None = None,
         max_retries: int = 1,
     ):
-        threshold = (
-            ram_pressure_threshold_mb
-            if ram_pressure_threshold_mb is not None
-            else int(os.getenv("AGENT_LOCAL_MIN_FREE_RAM_MB", "512"))
-        )
+        try:
+            threshold = (
+                ram_pressure_threshold_mb
+                if ram_pressure_threshold_mb is not None
+                else int(os.getenv("AGENT_LOCAL_MIN_FREE_RAM_MB", "512"))
+            )
+        except ValueError:
+            threshold = 512
         self.ram_pressure_threshold_mb = max(256, threshold)
-        compact_env = int(os.getenv("AGENT_COMPACT_RAM_MB", "1024"))
+        try:
+            compact_env = int(os.getenv("AGENT_COMPACT_RAM_MB", "1024"))
+        except ValueError:
+            compact_env = 1024
         self.ram_compact_threshold_mb = (
             max(self.ram_pressure_threshold_mb, int(ram_compact_threshold_mb))
             if ram_compact_threshold_mb is not None
@@ -186,8 +192,10 @@ class AgenticModelRouter:
             is_local_ollama, configured_ollama_host = is_ollama_host_local()
             allow_remote_local = os.getenv("AGENT_ALLOW_REMOTE_OLLAMA_LOCAL_ONLY", "").strip().lower() in {"1", "true", "yes", "on"}
             if not is_local_ollama and not allow_remote_local:
+                parsed_oh = urlsplit(configured_ollama_host if "://" in configured_ollama_host else f"http://{configured_ollama_host}")
+                safe_oh = f"{parsed_oh.scheme}://{parsed_oh.hostname or ''}{f':{parsed_oh.port}' if parsed_oh.port else ''}"
                 raise PrivacyPolicyError(
-                    f"Configured OLLAMA_HOST ({configured_ollama_host}) is non-loopback; local_only privacy mode forbids off-host transmission."
+                    f"Configured OLLAMA_HOST ({safe_oh}) is non-loopback; local_only privacy mode forbids off-host transmission."
                 )
             if req.ram_pressure_mb is not None and req.ram_pressure_mb < self.ram_pressure_threshold_mb:
                 raise PrivacyPolicyError(
@@ -278,11 +286,15 @@ class AgenticModelRouter:
             if timeout_seconds is not None
             else max(2.0, min(180.0, req.latency_budget_ms / 1000.0))
         )
+        deadline = start + effective_timeout
         errors: list[str] = []
         provider_calls = 0
 
         async def _run_call(coro: Awaitable[str]) -> str:
-            return await asyncio.wait_for(coro, timeout=effective_timeout)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.05:
+                raise asyncio.TimeoutError("Routing latency budget exhausted.")
+            return await asyncio.wait_for(coro, timeout=remaining)
 
         if decision.provider == "groq":
             if groq_caller is None:

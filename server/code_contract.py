@@ -152,7 +152,18 @@ def function_header(node, data, language, *, exact_names=False):
             header = header[:comment_start-start] + header[stop-start:]
         header = header.decode('utf-8')
     else:
-        header = re.sub(r'/\*.*?\*/|//[^\n]*', '', header.decode('utf-8'), flags=re.DOTALL)
+        spans = []
+
+        def comments(child):
+            if child.type == 'comment' and child.start_byte < end:
+                spans.append((child.start_byte, min(child.end_byte, end)))
+            for part in child.named_children:
+                comments(part)
+
+        comments(node)
+        for comment_start, stop in sorted(spans, reverse=True):
+            header = header[:comment_start - start] + header[stop - start:]
+        header = header.decode('utf-8')
     return re.sub(r'\s+', '', header)
 
 
@@ -165,19 +176,25 @@ def prepare_starter(source, language):
         source = re.split(r'(?m)^def\s+\w+\s*\(', source, maxsplit=1)[0]
     data = source.encode('utf-8')
     root = get_parser('cpp').parse(data).root_node
-    balance = 0
+    open_kinds: list[bool] = []
+
     def braces(node):
-        nonlocal balance
         if node.type == '{' and not node.is_missing:
-            balance += 1
+            parent = node.parent
+            is_type_def = bool(parent and parent.type == 'field_declaration_list'
+                               and parent.parent and parent.parent.type in {'class_specifier', 'struct_specifier'})
+            open_kinds.append(is_type_def)
         elif node.type == '}' and not node.is_missing:
-            balance -= 1
+            if open_kinds:
+                open_kinds.pop()
         else:
             for child in node.children:
                 braces(child)
+
     braces(root)
-    if 0 < balance <= 8:
-        source += '\n' + '\n'.join('}' for _ in range(balance)) + ';\n'
+    if 0 < len(open_kinds) <= 8:
+        closers = ['};' if is_type_def else '}' for is_type_def in reversed(open_kinds)]
+        source += '\n' + '\n'.join(closers) + '\n'
     return source
 
 

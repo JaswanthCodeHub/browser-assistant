@@ -216,7 +216,7 @@ test('loaded extension Paste button pastes scanned code directly into CCBP Open 
         catch { return undefined; }
     })();
     const edgePath = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
-    const extExe = process.env.ASSISTANT_TEST_CHROME_EXT
+    const extExe = process.env.ASSISTANT_TEST_CHROME || process.env.ASSISTANT_TEST_CHROME_EXT
         || playwrightChrome
         || (fs.existsSync(edgePath) ? edgePath : undefined);
     const context = await chromium.launchPersistentContext(profile, {

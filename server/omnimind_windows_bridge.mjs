@@ -22,7 +22,8 @@ if (process.platform === 'win32') Brain.prototype.atomic = function(target, text
   if (!relative || path.isAbsolute(relative) || relative === '..' || relative.startsWith(`..${path.sep}`)) throw new Error('Atomic target escapes vault');
   let ancestor = path.dirname(target);
   while (!fs.existsSync(ancestor)) ancestor = path.dirname(ancestor);
-  const realRelative = path.relative(this.root, fs.realpathSync(ancestor));
+  const realRoot = fs.realpathSync(this.root);
+  const realRelative = path.relative(realRoot, fs.realpathSync(ancestor));
   if (path.isAbsolute(realRelative) || realRelative === '..' || realRelative.startsWith(`..${path.sep}`)) throw new Error('Atomic target escapes vault through a link');
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const temp = `${target}.${crypto.randomUUID()}.tmp`;

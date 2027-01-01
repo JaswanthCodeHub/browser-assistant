@@ -12,13 +12,15 @@
     const pwStopBtn = document.querySelector<HTMLButtonElement>('#pw-detached-stop');
     const tags = new Set(['DIV','SPAN','P','SMALL','STRONG','DL','DT','DD','H3','H4','SECTION','BUTTON','SVG','PATH',
         'PRE','CODE','DETAILS','SUMMARY','KBD','INPUT','TEXTAREA','LABEL','SELECT','OPTION','BR','UL','LI']);
-    const attributes = new Set(['id','class','type','role','title','tabindex','disabled','hidden','open','selected',
-        'placeholder','rows','maxlength','spellcheck','for','value','viewBox','d','data-panel-control','data-state','data-info','data-countdown']);
+    const attributes = new Set(['id','class','type','role','title','tabindex','disabled','hidden','open','selected','checked',
+        'placeholder','rows','maxlength','spellcheck','for','value','viewBox','d','data-panel-control','data-state','data-info','data-countdown',
+        'data-ide-select-q','data-ide-remove-q','data-ide-copy-idx','data-ide-paste-idx','data-qa-file-copy','data-qa-file-paste']);
     let token = '';
     let lastHtml: string;
     let requesting = false;
     const dirtyControls = new Map<string, number>();
     const copiedControls = new Map<string, number>();
+    const originalCopyLabels = new WeakMap<HTMLElement, string>();
 
     function safePanelNode(node: Node): Node | null {
         if (node.nodeType === Node.TEXT_NODE) return document.createTextNode(node.textContent || '');
@@ -77,6 +79,13 @@
         syncAttributes(existing, next, preserveCopyFeedback, isTextControl && preserveFormState);
 
         if (existing instanceof HTMLInputElement && next instanceof HTMLInputElement) {
+            if (existing.type === 'checkbox' || existing.type === 'radio') {
+                if (!isDirty) {
+                    const nextChecked = next.hasAttribute('checked');
+                    if (existing.checked !== nextChecked) existing.checked = nextChecked;
+                }
+                return;
+            }
             if (!preserveFormState) {
                 const nextValue = next.getAttribute('value') || '';
                 if (existing.value !== nextValue) existing.value = nextValue;
@@ -206,6 +215,9 @@
                 link.click();
                 setTimeout(() => URL.revokeObjectURL(url), 1000);
             }
+            if (control && typeof response.copyText === 'string') {
+                writeCopyWithFeedback(control, response.copyText);
+            }
         } catch (error) {status.textContent = error.message;}
         void refresh();
     }
@@ -247,9 +259,41 @@
         return false;
     });
 
+    function writeCopyWithFeedback(control: HTMLElement, text: string) {
+        if (!originalCopyLabels.has(control)) {
+            originalCopyLabels.set(control, control.textContent || 'Copy');
+        }
+        const prevLabel = originalCopyLabels.get(control) || 'Copy';
+        const key = controlKey(control);
+        void navigator.clipboard.writeText(text).then(() => {
+            if (key) copiedControls.set(key, Date.now() + 2000);
+            control.textContent = 'Copied!';
+            control.classList.add('copied');
+            control.classList.remove('copy-error');
+            control.removeAttribute('title');
+            setTimeout(() => {
+                if (key) copiedControls.delete(key);
+                control.textContent = prevLabel;
+                control.classList.remove('copied');
+            }, 2000);
+        }).catch(error => {
+            if (key) copiedControls.set(key, Date.now() + 2500);
+            control.textContent = 'Copy failed';
+            control.classList.add('copy-error');
+            control.setAttribute('title', error?.message || 'Clipboard permission was denied.');
+            status.textContent = error.message;
+            setTimeout(() => {
+                if (key) copiedControls.delete(key);
+                control.textContent = prevLabel;
+                control.classList.remove('copy-error');
+            }, 2500);
+        });
+    }
+
     returnButton.addEventListener('click', returnToFloating);
     shell.addEventListener('click', event => {
-        const control = (event.target as Element).closest<HTMLElement>('[data-panel-control]');
+        if (!(event.target instanceof Element)) return;
+        const control = event.target.closest<HTMLElement>('[data-panel-control]');
         if (!control?.matches('button,summary') || control.matches(':disabled')) return;
         event.preventDefault();
         if (control.id === 'assistant-close-btn') {void returnToFloating(); return;}
@@ -258,37 +302,46 @@
             void send('ask', control, input?.value);
             return;
         }
-        if (control.classList.contains('assistant-copy-btn') || control.classList.contains('assistant-commands-copy-btn')) {
-            const code = (control.closest('.assistant-paste-hint') || control.closest('.assistant-code-container'))?.querySelector('code')?.textContent;
-            if (code === undefined) return;
-            const prevLabel = control.textContent || 'Copy';
-            const key = controlKey(control);
-            void navigator.clipboard.writeText(code).then(() => {
-                if (key) copiedControls.set(key, Date.now() + 2000);
-                control.textContent = 'Copied!';
-                control.classList.add('copied');
-                control.classList.remove('copy-error');
-                control.removeAttribute('title');
-                setTimeout(() => {
-                    if (key) copiedControls.delete(key);
-                    control.textContent = prevLabel;
-                    control.classList.remove('copied');
-                }, 2000);
-            }).catch(error => {
-                if (key) copiedControls.set(key, Date.now() + 2500);
-                control.textContent = 'Copy failed';
-                control.classList.add('copy-error');
-                control.setAttribute('title', error?.message || 'Clipboard permission was denied.');
-                status.textContent = error.message;
-            });
+        if (
+            (control.classList.contains('assistant-copy-btn') || control.classList.contains('assistant-commands-copy-btn'))
+            && !control.hasAttribute('data-ide-select-q')
+            && !control.hasAttribute('data-ide-remove-q')
+        ) {
+            if (
+                control.id === 'assistant-copy-terminal-cmd'
+                || control.id === 'assistant-ide-copy-terminal'
+                || control.hasAttribute('data-ide-copy-idx')
+            ) {
+                void send('copy', control);
+                return;
+            }
+            const code = (
+                control.id === 'assistant-ide-copy-submit' || control.id === 'assistant-guide-copy-submit'
+                    ? control.parentElement?.querySelector('code')?.textContent
+                    : control.id === 'assistant-qa-copy-code-btn'
+                        ? control.closest('#assistant-qa-code-preview, .assistant-code-container')?.querySelector('pre code')?.textContent
+                        : control.hasAttribute('data-qa-file-copy')
+                            ? control.closest('.assistant-code-header')?.parentElement?.querySelector('pre code')?.textContent
+                            : (control.closest('.assistant-paste-hint') || control.closest('.assistant-code-container'))?.querySelector('code')?.textContent
+            );
+            if (code === undefined || code === null) {
+                void send('copy', control);
+                return;
+            }
+            writeCopyWithFeedback(control, code);
             return;
         }
         void send('click', control);
     });
     shell.addEventListener('input', event => {
+        if (event.target instanceof HTMLInputElement && (event.target.type === 'checkbox' || event.target.type === 'radio')) return;
         if (event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement) void send('value', event.target, event.target.value);
     });
     shell.addEventListener('change', event => {
+        if (event.target instanceof HTMLInputElement && (event.target.type === 'checkbox' || event.target.type === 'radio')) {
+            void send('value', event.target, String(event.target.checked));
+            return;
+        }
         if (event.target instanceof HTMLSelectElement) void send('value', event.target, event.target.value);
     });
     document.addEventListener('keydown', event => {

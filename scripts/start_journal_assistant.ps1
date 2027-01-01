@@ -10,7 +10,11 @@ function Test-AssistantBackend {
         if ($health.status -ne 'ok') { return $false }
         $schema = Invoke-RestMethod -Uri 'http://127.0.0.1:8000/openapi.json' -TimeoutSec 2
         return ($null -ne $schema.paths.PSObject.Properties['/journal'])
-    } catch { return $false }
+    } catch {
+        $resp = $_.Exception.Response
+        if ($resp -and [int]$resp.StatusCode -eq 401) { return $true }
+        return $false
+    }
 }
 
 try {
@@ -20,13 +24,17 @@ try {
         }
         if (-not (Test-Path -LiteralPath $pythonPath)) { throw 'Browser Assistant Python environment was not found.' }
         New-Item -ItemType Directory -Path $logPath -Force | Out-Null
-        Start-Process -FilePath $pythonPath -ArgumentList 'main.py' -WorkingDirectory $serverPath -WindowStyle Hidden -RedirectStandardOutput (Join-Path $logPath 'journal-launch.stdout.log') -RedirectStandardError (Join-Path $logPath 'journal-launch.stderr.log') | Out-Null
+        $proc = Start-Process -FilePath $pythonPath -ArgumentList 'main.py' -WorkingDirectory $serverPath -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $logPath 'journal-launch.stdout.log') -RedirectStandardError (Join-Path $logPath 'journal-launch.stderr.log')
         $backendReady = $false
-        for ($attempt = 0; $attempt -lt 15; $attempt++) {
+        for ($attempt = 0; $attempt -lt 60; $attempt++) {
+            if ($proc.HasExited) { break }
             if (Test-AssistantBackend) { $backendReady = $true; break }
             Start-Sleep -Milliseconds 500
         }
-        if (-not $backendReady) { throw "Backend could not start. See the journal-launch logs in $logPath." }
+        if (-not $backendReady) {
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+            throw "Backend could not start. See the journal-launch logs in $logPath."
+        }
     }
     $chromePath = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
     $pageUrl = 'https://www.sidus.net/modules/assessments/assessments'

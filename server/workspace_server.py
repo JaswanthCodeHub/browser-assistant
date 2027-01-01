@@ -18,6 +18,10 @@ def workspace_build(root):
 
 
 def serve(host, port, stop):
+    import sys
+    server_dir = str(Path(__file__).resolve().parent)
+    if server_dir not in sys.path:
+        sys.path.append(server_dir)
     server = uvicorn.Server(uvicorn.Config("main:app", host=host, port=port))
 
     def shutdown():
@@ -49,7 +53,13 @@ def run_workspace_server(host, port, version, *, root=None, shutdown=None):
             shutdown.set()
         finally:
             stop.set()
-            process.join()
+            process.join(timeout=10.0)
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=3.0)
+            if process.is_alive():
+                process.kill()
+                process.join(timeout=2.0)
             exit_code = process.exitcode
             process.close()
         if not next_version:

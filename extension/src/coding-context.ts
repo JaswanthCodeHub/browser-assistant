@@ -126,7 +126,7 @@
                 || normalize(node.dataset.language) || normalize(node.getAttribute('aria-label')) || normalize(node.getAttribute('title'))).filter(Boolean);
         // A toolbar belonging to one editor outranks unrelated page controls.
         const countSel = editor?.matches?.(richEditors) ? richEditors : editors;
-        for (let scope = editor?.parentElement || editor?.getRootNode?.()?.host; scope && scope !== doc.body; scope = scope.parentElement || scope.getRootNode?.()?.host) {
+        for (let scope = editor?.parentElement || editor?.getRootNode?.()?.host; scope && scope !== (editor?.ownerDocument?.body || doc.body); scope = scope.parentElement || scope.getRootNode?.()?.host) {
             if (queryAllDeep(scope, countSel).filter(node => visible(node) && !isSnippetNode(node)).length > 1) break;
             const found = read(scope, true);
             if (found.length) return found;
@@ -181,12 +181,18 @@
             if (!result) throw languageError('Enter a supported programming language, including its version or SQL dialect when needed.');
             return {...result, source:'explicit', confidence:'certain'};
         }
-        const unique = new Map<string,any>(selected.map(item => {
+        const unique = new Map<string,any>();
+        const versionsByLangDialect = new Map<string, Set<string>>();
+        for (const item of selected) {
             const version = item.label.match(/\d+(?:\.\d+)*/)?.[0] || '';
             const dialect = item.language === 'sql' ? item.label.toLowerCase().replace(/[\d.\s]/g,'') : '';
-            return [item.language + ':' + version + ':' + dialect,item];
-        }));
-        if (unique.size > 1) throw languageError('Language controls disagree. Choose the language for this scan.');
+            const baseKey = item.language + ':' + dialect;
+            if (!versionsByLangDialect.has(baseKey)) versionsByLangDialect.set(baseKey, new Set());
+            if (version) versionsByLangDialect.get(baseKey)!.add(version);
+            if (!unique.has(baseKey) || version) unique.set(baseKey, item);
+        }
+        const hasVersionConflict = [...versionsByLangDialect.values()].some(set => set.size > 1);
+        if (unique.size > 1 || hasVersionConflict) throw languageError('Language controls disagree. Choose the language for this scan.');
         if (unique.size === 1) return {...[...unique.values()][0], source:'selected', confidence:'certain'};
         const metadata = normalize(model);
         if (metadata) return {...metadata,source:'model',confidence:'certain'};
@@ -262,6 +268,7 @@
         if (!editor && !question && !settings.force && !explicitCodingRegion) return null;
         let snapshot = null;
         if (editor) {
+            doc.querySelectorAll('[data-browser-assistant-scan-editor]').forEach(el => el.removeAttribute('data-browser-assistant-scan-editor'));
             editor.setAttribute('data-browser-assistant-scan-editor',String(++sequence));
             snapshot = await send({action:'codingEditor',operation:'inspect',selector:`[data-browser-assistant-scan-editor="${sequence}"]`});
             if (!snapshot?.ok) {

@@ -20,8 +20,9 @@ function browserAssistantEditor(operation: string, selector: string, expected: s
                     if (typeof replacement[name] !== 'string' || previous[name] !== before[name]) throw new Error('A project file changed while generating code: ' + name);
                 }
                 try {
+                    const normEol = (s: string) => s.replace(/\r\n?/g, '\n');
                     for (const name of Object.keys(files)) editors[name].setValue(replacement[name], -1);
-                    for (const name of Object.keys(files)) if (editors[name].getValue() !== replacement[name]) throw new Error('Project write verification failed: ' + name);
+                    for (const name of Object.keys(files)) if (normEol(editors[name].getValue()) !== normEol(replacement[name])) throw new Error('Project write verification failed: ' + name);
                 } catch (error) {
                     for (const name of Object.keys(files)) editors[name].setValue(before[name], -1);
                     throw error;
@@ -80,6 +81,41 @@ function browserAssistantEditor(operation: string, selector: string, expected: s
             const editor = node.CodeMirror;
             if (!editor || editor.getOption('readOnly')) throw new Error('CodeMirror is unavailable or read-only.');
             read = () => editor.getValue(); write = code => editor.setValue(code);
+        } else if (node.matches('.cm-editor')) {
+            const cmContent = node.querySelector('.cm-content') as HTMLElement | null;
+            const view = (node as any).cmView?.view || (cmContent as any)?.cmView?.view || (node as any).view;
+            if (view?.state?.readOnly || cmContent?.getAttribute('contenteditable') === 'false') {
+                throw new Error('CodeMirror 6 editor is unavailable or read-only.');
+            }
+            if (!view?.dispatch && !cmContent) throw new Error('CodeMirror 6 editor is unavailable or read-only.');
+            read = () => view?.state?.doc ? view.state.doc.toString() : (cmContent?.innerText || cmContent?.textContent || '').replace(/\u00a0/g, ' ');
+            write = code => {
+                if (view?.dispatch && view?.state?.doc) {
+                    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: code } });
+                } else if (cmContent) {
+                    cmContent.focus();
+                    const sel = window.getSelection?.();
+                    const range = document.createRange();
+                    range.selectNodeContents(cmContent);
+                    sel?.removeAllRanges();
+                    sel?.addRange(range);
+                    if (!document.execCommand?.('insertText', false, code)) cmContent.textContent = code;
+                    cmContent.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+            };
+        } else if ((node as HTMLElement).isContentEditable || node.getAttribute('contenteditable') === 'true' || node.getAttribute('contenteditable') === '') {
+            if (node.getAttribute('aria-readonly') === 'true') throw new Error('Code editor is read-only.');
+            read = () => (node as HTMLElement).innerText || node.textContent || '';
+            write = code => {
+                (node as HTMLElement).focus();
+                const sel = window.getSelection?.();
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                sel?.removeAllRanges();
+                sel?.addRange(range);
+                if (!document.execCommand?.('insertText', false, code)) node.textContent = code;
+                node.dispatchEvent(new Event('input', { bubbles: true }));
+            };
         } else {
             if (node.disabled || node.readOnly) throw new Error('Code editor is read-only.');
             read = () => node.value;
@@ -90,9 +126,10 @@ function browserAssistantEditor(operation: string, selector: string, expected: s
             };
         }
         if (operation === 'write') {
-            if (typeof value !== 'string' || read() !== expected) throw new Error('Editor changed while generating code.');
+            const normEol = (s: string) => String(s).replace(/\r\n?/g, '\n');
+            if (typeof value !== 'string' || normEol(read()) !== normEol(expected)) throw new Error('Editor changed while generating code.');
             write(value);
-            if (read() !== value) throw new Error('Editor did not retain the generated code.');
+            if (normEol(read()) !== normEol(value)) throw new Error('Editor did not retain the generated code.');
         }
         return { ok: true, value: read() };
     } catch (error) { return { ok: false, error: error.message }; }
@@ -126,7 +163,8 @@ async function browserAssistantOnlineIde(action: string, workspace: string, ques
     if (action === 'onlineIdeStatus') {
         if (previous?.token !== token) return {ok:false,error:'The IDE reloaded or its run could not be identified.'};
         const lines = rows();
-        const result = lines.find(line=>line.startsWith(`${finishMarker}:`));
+        const finishRe = new RegExp(`^${finishMarker}:(\\d+)$`);
+        const result = lines.find(line => finishRe.test(line));
         if (!result) return {ok:true,done:false};
         const index = lines.findLastIndex(line=>line.includes('Open Submission URL'));
         const report = index >= 0 && reports(lines.slice(index)).find(id=>!previous.reports.includes(id));
@@ -240,7 +278,7 @@ async function browserAssistantOnlineIde(action: string, workspace: string, ques
         editorInput.dispatchEvent(new ClipboardEvent('paste', {clipboardData:pasteData,bubbles:true,cancelable:true,composed:true}));
     }
     const pasteDeadline = Date.now() + 1500;
-    const didPaste = () => model ? model.getValue() === code : Boolean(renderedCode.textContent.trim());
+    const didPaste = () => model ? model.getValue().replace(/\r\n?/g, '\n') === code.replace(/\r\n?/g, '\n') : Boolean(renderedCode.textContent.trim());
     while (!didPaste() && Date.now() < pasteDeadline && document.activeElement === editorInput && findEditor() === editor) {
         await new Promise(resolve => setTimeout(resolve, 50));
     }
@@ -901,8 +939,16 @@ async function browserAssistantPasteEditor(code: string, targetFile?: string, la
                     || view?.state?.doc?.toString() === normalized) {
                     return { ok: true, editor: 'codemirror6', ...(cleanFile ? { file: cleanFile } : {}) };
                 }
-                if (typeof hostDoc.execCommand === 'function' && hostDoc.execCommand('insertText', false, normalized)) {
-                    return { ok: true, editor: 'codemirror6', ...(cleanFile ? { file: cleanFile } : {}) };
+                if (typeof hostDoc.execCommand === 'function') {
+                    const retryRange = hostDoc.createRange();
+                    retryRange.selectNodeContents(cmContent);
+                    sel?.removeAllRanges();
+                    sel?.addRange(retryRange);
+                    if (hostDoc.execCommand('insertText', false, normalized)
+                        && ((cmContent.innerText || cmContent.textContent || '').replace(/\r\n?/g, '\n').trim() === normalized.trim()
+                            || view?.state?.doc?.toString()?.replace(/\r\n?/g, '\n') === normalized)) {
+                        return { ok: true, editor: 'codemirror6', ...(cleanFile ? { file: cleanFile } : {}) };
+                    }
                 }
                 return { ok: false, error: 'CodeMirror 6 editor did not accept pasted code.' };
             };
@@ -1030,7 +1076,7 @@ async function browserAssistantPasteEditor(code: string, targetFile?: string, la
                         await new Promise(resolve => setTimeout(resolve, 60));
                     }
                     if (!confirmed() && typeof hostDoc.execCommand === 'function') {
-                        if (!isBlank) hostDoc.execCommand('selectAll', false);
+                        hostDoc.execCommand('selectAll', false);
                         hostDoc.execCommand('insertText', false, normalized);
                         await new Promise(resolve => setTimeout(resolve, 60));
                     }
@@ -1114,11 +1160,6 @@ async function browserAssistantPasteEditor(code: string, targetFile?: string, la
 
             // 3. CCBP Online IDE / Monaco workbench (.monaco-editor + optional Explorer div[title])
             const monacoNodes = queryAllDeep(hostDoc, '.monaco-editor').filter(isUsable);
-            const matchUri = (node: Element, target: string, base: string) => {
-                const uri = (node.getAttribute('data-uri') || '').toLowerCase();
-                if (!uri) return false;
-                return uri.endsWith('/' + target.toLowerCase()) || (Boolean(base) && uri.endsWith('/' + base.toLowerCase()));
-            };
             const explorerSelector = 'div[title],[role="treeitem"][title]';
             const listExplorer = () => [...hostDoc.querySelectorAll<HTMLElement>(explorerSelector)]
                 .filter(node => visible(node) && !node.closest('.monaco-editor'))
@@ -1126,6 +1167,26 @@ async function browserAssistantPasteEditor(code: string, targetFile?: string, la
                 .filter(entry => entry.title && !entry.title.includes('..'));
             let explorerEntries = listExplorer();
             const codeFileEntries = () => explorerEntries.filter(entry => /\.[a-z0-9]{1,8}$/i.test(entry.title));
+            const matchUri = (node: Element, target: string, base: string) => {
+                const uri = (node.getAttribute('data-uri') || '').toLowerCase();
+                if (!uri) return false;
+                if (uri.endsWith('/' + target.toLowerCase())) return true;
+                if (!base) return false;
+                if (target.includes('/')) {
+                    const sameBaseFiles = new Set(
+                        codeFileEntries()
+                            .filter(entry => (entry.title.split('/').pop() || '').toLowerCase() === base.toLowerCase())
+                            .map(entry => entry.title.toLowerCase()),
+                    );
+                    if (sameBaseFiles.size > 1) return false;
+                    if (sameBaseFiles.size === 1) {
+                        const sole = [...sameBaseFiles][0];
+                        return sole === target.toLowerCase() && uri.endsWith('/' + base.toLowerCase());
+                    }
+                    return false;
+                }
+                return uri.endsWith('/' + base.toLowerCase());
+            };
             if (hasFilename && (monacoNodes.length || codeFileEntries().length)) {
                 const findExplorerMatch = () => {
                     const files = codeFileEntries();
@@ -1234,10 +1295,16 @@ async function browserAssistantPasteEditor(code: string, targetFile?: string, la
                     range.selectNodeContents(ce);
                     sel?.removeAllRanges();
                     sel?.addRange(range);
-                    if (typeof hostDoc.execCommand === 'function') hostDoc.execCommand('insertText', false, normalized);
-                    else ce.textContent = normalized;
+                    let okCe = false;
+                    if (typeof hostDoc.execCommand === 'function') okCe = hostDoc.execCommand('insertText', false, normalized);
+                    if (!okCe) {
+                        ce.textContent = normalized;
+                        okCe = (ce.textContent || '') === normalized;
+                    }
                     ce.dispatchEvent(new Event('input', { bubbles: true }));
-                    return { ok: true, editor: 'contenteditable' };
+                    return okCe
+                        ? { ok: true, editor: 'contenteditable' }
+                        : { ok: false, error: 'Contenteditable editor did not accept pasted code.' };
                 }
             }
 

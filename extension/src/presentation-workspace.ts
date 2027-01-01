@@ -811,7 +811,7 @@ async function pwVerifyLiveWorkspaceWindow(state: PresentationWorkspaceState): P
     return null;
 }
 
-async function pwMoveWindowWithBoundedRetry(windowId: number, bounds: PresentationRect): Promise<PresentationRect> {
+async function pwMoveWindowWithBoundedRetry(windowId: number, bounds: PresentationRect, focused = false): Promise<PresentationRect> {
     pwSuppressBoundsSaveUntil = Date.now() + 600;
     const intBounds: PresentationRect = {
         left: Math.round(bounds.left),
@@ -820,7 +820,7 @@ async function pwMoveWindowWithBoundedRetry(windowId: number, bounds: Presentati
         height: Math.round(bounds.height),
     };
     try {
-        const updated = await chrome.windows.update(windowId, { ...intBounds, focused: true, state: 'normal' });
+        const updated = await chrome.windows.update(windowId, { ...intBounds, focused, state: 'normal' });
         return {
             left: updated.left ?? intBounds.left,
             top: updated.top ?? intBounds.top,
@@ -1143,7 +1143,23 @@ function handlePresentationWorkspaceMessage(request: any, sendResponse: (respons
         if (request.action === 'presentation:updateSettings') {
             return serializeDetachedPanel(async () => {
                 const current = await pwLoadSettings();
-                const merged = pwSanitizeSettings({ ...current, ...(request.settings || {}) });
+                const patch = request.settings || {};
+                const sizeChanged = (
+                    (patch.panelWidth !== undefined && patch.panelWidth !== current.panelWidth)
+                    || (patch.panelHeight !== undefined && patch.panelHeight !== current.panelHeight)
+                );
+                const merged = pwSanitizeSettings({ ...current, ...patch });
+                if (sizeChanged && merged.savedBounds && typeof merged.savedBounds === 'object') {
+                    const updatedBounds: Record<string, PresentationRect> = {};
+                    for (const [dispId, rect] of Object.entries(merged.savedBounds)) {
+                        updatedBounds[dispId] = {
+                            ...rect,
+                            width: merged.panelWidth,
+                            height: merged.panelHeight,
+                        };
+                    }
+                    merged.savedBounds = updatedBounds;
+                }
                 const settings = await pwSaveSettings(merged);
                 const prevState = await pwLoadState();
                 const { displays, hasPermission } = await pwQueryRawSystemDisplays();
@@ -1151,8 +1167,12 @@ function handlePresentationWorkspaceMessage(request: any, sendResponse: (respons
                 const liveWindowId = await pwVerifyLiveWorkspaceWindow(prevState);
 
                 let verifiedBounds = prevState.lastVerifiedBounds;
-                if (liveWindowId !== null) {
-                    verifiedBounds = await pwMoveWindowWithBoundedRetry(liveWindowId, plan.bounds);
+                const displayChanged = (
+                    prevState.resolvedPresentationDisplayId !== plan.presentationDisplay.id
+                    || prevState.resolvedWorkspaceDisplayId !== plan.workspaceDisplay.id
+                );
+                if (liveWindowId !== null && (sizeChanged || displayChanged)) {
+                    verifiedBounds = await pwMoveWindowWithBoundedRetry(liveWindowId, plan.bounds, false);
                 }
 
                 const state = await pwSaveState({

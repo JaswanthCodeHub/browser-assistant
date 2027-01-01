@@ -84,7 +84,7 @@
         // explicitly require a space after every star, including the last one.
         return (description.textContent || '').replace(/^\n+|\n+$/g, '');
     }
-    const aliases = { python: 'python', python3: 'python', py3: 'python', javascript: 'javascript', js: 'javascript', 'node.js': 'javascript', nodejs: 'javascript', typescript: 'typescript', ts: 'typescript', java: 'java', 'c++': 'cpp', 'gnu c++': 'cpp', 'gcc c++': 'cpp', 'g++': 'cpp', cpp: 'cpp', c_cpp: 'cpp', c: 'c', 'c#': 'csharp', csharp: 'csharp', go: 'go', golang: 'go', rust: 'rust', kotlin: 'kotlin', php: 'php', sql: 'sql', sqlite3: 'sql', postgresql: 'sql', mysql: 'sql' };
+    const aliases = { python: 'python', python3: 'python', py: 'python', py3: 'python', javascript: 'javascript', js: 'javascript', jsx: 'javascript', 'node.js': 'javascript', nodejs: 'javascript', typescript: 'typescript', ts: 'typescript', tsx: 'typescript', java: 'java', 'c++': 'cpp', 'gnu c++': 'cpp', 'gcc c++': 'cpp', 'g++': 'cpp', cpp: 'cpp', c_cpp: 'cpp', c: 'c', 'c#': 'csharp', csharp: 'csharp', go: 'go', golang: 'go', rust: 'rust', kotlin: 'kotlin', php: 'php', sql: 'sql', sqlite: 'sql', sqlite3: 'sql', postgres: 'sql', postgresql: 'sql', mysql: 'sql', tsql: 'sql', 't-sql': 'sql', mssql: 'sql', oracle: 'sql', plsql: 'sql', ruby: 'ruby', swift: 'swift', scala: 'scala', r: 'r', dart: 'dart', bash: 'bash', shell: 'bash', html: 'html', css: 'css' };
     function parseLanguage(label) {
         const value = String(label || '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim()
             .replace(/^(?:selected )?language\s*:\s*/, '');
@@ -128,7 +128,9 @@
             if (current === target) return false;
             const match = langOptions.find(opt => parseLanguage(opt.textContent || opt.value) === target);
             if (match) {
-                select.value = match.value;
+                const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+                if (setter) setter.call(select, match.value);
+                else select.value = match.value;
                 match.selected = true;
                 select.dispatchEvent(new Event('input', { bubbles: true }));
                 select.dispatchEvent(new Event('change', { bubbles: true }));
@@ -167,8 +169,14 @@
             && ['HTML', 'CSS', 'JAVASCRIPT'].every(name => doc.querySelector(`[data-testid="${name}"]`));
         let language = webProject ? 'web' : findLanguage(doc, editor);
         if (!language && typeof preferredLanguage === 'string' && preferredLanguage.trim()) {
-            const controls = [...doc.querySelectorAll('[data-code-language],[data-language],select,[role="combobox"]')].filter(node => visible(node)
-                && !node.closest('[role="listbox"],[role="option"],#assistant-root'));
+            const controls = [...doc.querySelectorAll('[data-code-language],[data-language],select,[role="combobox"]')].filter(node => {
+                if (!visible(node) || node.closest('[role="listbox"],[role="option"],#assistant-root')) return false;
+                if (node.matches('[data-code-language],[data-language]')) return true;
+                if (node.tagName === 'SELECT') {
+                    return [...(node.options || [])].some(opt => Boolean(parseLanguage(opt.textContent || opt.value)));
+                }
+                return Boolean(parseLanguage(text(node)) || parseLanguage(node.getAttribute('aria-label')));
+            });
             if (!controls.length) language = parseLanguage(preferredLanguage);
         }
         // Require an explicit language; do not overwrite an editor using a guessed default.
@@ -230,7 +238,7 @@
         // submit workspace identifies its Node.js course. Never convert a
         // Python/shell exercise merely because it also reads files.
         if (!nodeLanguage && (!(fileScript && /^NJS/i.test(workspace)) || /\b(?:python|bash|shell|ruby|java)\b/i.test(requirements))) return null;
-        const fileReferences = value => [...value.matchAll(/\x60[^\x60]*\.js[^\x60]*\x60|"[^"]*\.js[^"]*"|'[^']*\.js[^']*'|[^\s\x60"'<>]*\.js[^\s\x60"'<>]*/gi)]
+        const fileReferences = value => [...value.matchAll(/\x60[^\x60]*\.js[^\x60]*\x60|"[^"]*\.js[^"]*"|(?<!\w)'[^'\n]*\.js[^'\n]*'(?!\w)|[^\s\x60"'<>]*\.js[^\s\x60"'<>]*/gi)]
             .map(match => {
                 const token = match[0];
                 // Quoted names are exact. Only unquoted prose loses its final
@@ -437,7 +445,7 @@
             const cleaned = m[1].replace(/^\.\//, '');
             if (safeBackendRelPath(cleaned)) predefined.add(cleaned);
         }
-        const doNotModifyBeforeDash = fullText.matchAll(/([A-Za-z0-9._/-]+\.(?:js|mjs|cjs|json))[^\n]{0,80}do\s+not\s+modify/gi);
+        const doNotModifyBeforeDash = fullText.matchAll(/([A-Za-z0-9._/-]+\.(?:js|mjs|cjs|json))[ \t]*[\u2014\u2013:\-()\[\]]+[ \t]*do\s+not\s+modify/gi);
         for (const m of doNotModifyBeforeDash) {
             const cleaned = m[1].replace(/^\.\//, '');
             if (safeBackendRelPath(cleaned)) predefined.add(cleaned);

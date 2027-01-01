@@ -27,8 +27,8 @@ const cases = [
 
 test('popup restores and saves the hosted backend without exposing its password in status text', {timeout: 30_000}, async () => {
     const browser = await chromium.launch({headless: true,
-        executablePath: fs.existsSync('C:/Program Files/Google/Chrome/Application/chrome.exe')
-            ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : undefined});
+        executablePath: process.env.ASSISTANT_TEST_CHROME || (fs.existsSync('C:/Program Files/Google/Chrome/Application/chrome.exe')
+            ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : undefined)});
     try {
         const page = await browser.newPage();
         await page.setContent(fs.readFileSync(path.join(root, 'extension/popup.html'), 'utf8')
@@ -57,8 +57,8 @@ test('popup restores and saves the hosted backend without exposing its password 
 
 test('answer requests survive equivalent matrix rendering but reject a changed cell', {timeout: 30_000}, async () => {
     const browser = await chromium.launch({headless: true,
-        executablePath: fs.existsSync('C:/Program Files/Google/Chrome/Application/chrome.exe')
-            ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : undefined});
+        executablePath: process.env.ASSISTANT_TEST_CHROME || (fs.existsSync('C:/Program Files/Google/Chrome/Application/chrome.exe')
+            ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : undefined)});
     const a=[[4,-1],[2,5]], b=[[1,2],[0,-3]], answers=[[[3,-3],[2,8]],[[5,1],[2,2]]];
     const tex=rows=>'\\begin{bmatrix}'+rows.map(row=>row.join('&')).join('\\\\')+'\\end{bmatrix}';
     const mml=rows=>'<mrow><mo>[</mo><mtable>'+rows.map(row=>'<mtr>'+row.map(n=>`<mtd><mn>${n}</mn></mtd>`).join('')+'</mtr>').join('')+'</mtable><mo>]</mo></mrow>';

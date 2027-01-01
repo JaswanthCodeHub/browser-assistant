@@ -108,7 +108,9 @@
             if (next.length === 1) return next[0];
         }
         if (range && range.end < range.total) {
-            const number = Math.floor((range.start - 1) / (range.end - range.start + 1)) + 2;
+            const pageSize = range.end - range.start + 1;
+            if (pageSize <= 0) return null;
+            const number = Math.floor((range.start - 1) / pageSize) + 2;
             const next = buttons.filter(node => text(node) === String(number));
             if (next.length === 1) return next[0];
             // React pagers may use plain div/li/span controls with delegated

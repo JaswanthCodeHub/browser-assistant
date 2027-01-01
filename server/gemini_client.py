@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -18,8 +19,24 @@ logger = logging.getLogger("browser-assistant")
 DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview"
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 _KEY_PLACEHOLDERS = {"", "your_gemini_api_key_here", "your_google_api_key_here"}
-_key_cooldowns: dict[int, float] = {}
+_key_cooldowns: dict[str, float] = {}
 _key_index = 0
+
+
+def _key_id(key: str) -> str:
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+
+
+def _parse_retry_after(header_value: str | None, default: float = 60.0) -> float:
+    if not header_value:
+        return default
+    try:
+        delay = float(str(header_value).strip())
+        if delay > 0:
+            return max(1.0, min(300.0, delay))
+    except ValueError:
+        pass
+    return default
 
 
 def load_gemini_keys() -> list[str]:
@@ -135,7 +152,11 @@ def _extract_response_text(data: dict[str, Any]) -> str:
     candidates = data.get("candidates")
     if not isinstance(candidates, list) or not candidates:
         raise RuntimeError("Gemini returned no candidates")
-    content = candidates[0].get("content") if isinstance(candidates[0], dict) else None
+    first = candidates[0] if isinstance(candidates[0], dict) else {}
+    finish_reason = str(first.get("finishReason") or "").upper()
+    if finish_reason == "MAX_TOKENS":
+        raise RuntimeError("Gemini stopped at MAX_TOKENS")
+    content = first.get("content")
     parts = content.get("parts") if isinstance(content, dict) else None
     if not isinstance(parts, list):
         raise RuntimeError("Gemini returned empty content")
@@ -185,11 +206,13 @@ async def try_gemini(
     async with httpx.AsyncClient(timeout=timeout_seconds) as client:
         for offset in range(total_keys):
             idx = (start_idx + offset) % total_keys
-            if _key_cooldowns.get(idx, 0.0) > now:
-                continue
             key = keys[idx]
+            key_hash = _key_id(key)
+            if _key_cooldowns.get(key_hash, 0.0) > now:
+                continue
             for model_id in models:
-                url = f"{GEMINI_API_BASE}/{model_id}:generateContent"
+                clean_model_id = model_id.removeprefix("models/")
+                url = f"{GEMINI_API_BASE}/{clean_model_id}:generateContent"
                 try:
                     response = await client.post(
                         url,
@@ -201,7 +224,7 @@ async def try_gemini(
                     )
                 except httpx.HTTPError as exc:
                     last_error = _scrub(f"Gemini transport error: {type(exc).__name__}", keys)
-                    logger.warning("Gemini key #%d model %s transport error (%s)", idx + 1, model_id, type(exc).__name__)
+                    logger.warning("Gemini key #%d model %s transport error (%s)", idx + 1, clean_model_id, type(exc).__name__)
                     break
 
                 if response.status_code == 200:
@@ -211,25 +234,29 @@ async def try_gemini(
                         last_error = _scrub(f"Gemini response error: {exc}", keys)
                         continue
                     _key_index = (idx + 1) % total_keys
-                    _key_cooldowns.pop(idx, None)
-                    return ProviderText(text, model_id)
+                    _key_cooldowns.pop(key_hash, None)
+                    return ProviderText(text, clean_model_id)
 
                 status = response.status_code
                 last_error = _scrub(f"Gemini HTTP {status}", keys)
                 if status == 404:
-                    logger.info("Gemini key #%d does not have access to %s (404); trying next model", idx + 1, model_id)
+                    logger.info("Gemini key #%d does not have access to %s (404); trying next model", idx + 1, clean_model_id)
                     continue
                 if status in {401, 403}:
-                    _key_cooldowns[idx] = time.monotonic() + 300.0
+                    _key_cooldowns[key_hash] = time.monotonic() + 300.0
                     logger.warning("Gemini key #%d rejected (%d); rotating", idx + 1, status)
                     break
                 if status == 429:
-                    _key_cooldowns[idx] = time.monotonic() + 60.0
-                    logger.warning("Gemini key #%d rate-limited (429); rotating", idx + 1)
+                    headers = getattr(response, "headers", None) or {}
+                    retry_after = _parse_retry_after(headers.get("retry-after") or headers.get("Retry-After"))
+                    _key_cooldowns[key_hash] = time.monotonic() + retry_after
+                    logger.warning("Gemini key #%d rate-limited (429); rotating (cooldown %.0fs)", idx + 1, retry_after)
                     break
                 if status >= 500:
-                    logger.warning("Gemini key #%d model %s server error (%d)", idx + 1, model_id, status)
+                    logger.warning("Gemini key #%d model %s server error (%d)", idx + 1, clean_model_id, status)
                     continue
+                if 400 <= status < 500:
+                    raise RuntimeError(last_error)
                 break
 
     raise RuntimeError(last_error)

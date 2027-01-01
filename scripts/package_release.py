@@ -42,7 +42,11 @@ def release_files():
         'scripts/test_presentation_workspace.cjs', 'scripts/test_coding_context_browser.cjs', 'scripts/test_practice_safety.cjs', 'scripts/test_topin_browser.cjs', 'scripts/test_ui_controls_browser.cjs',
         'scripts/test_keyboard_shortcuts.cjs', 'scripts/test_panel_tone.cjs',
         'scripts/test_classroom_browser.cjs', 'scripts/test_manual_scan_browser.cjs', 'scripts/test_external_ide_browser.cjs', 'scripts/test_pseudocode_browser.cjs', 'scripts/test_sentence_scan_browser.cjs', 'scripts/test_keyword_transform_browser.cjs',
-        'scripts/test_writing_browser.cjs', 'scripts/test_vision_recovery_browser.cjs', 'scripts/test_phase2_browser.cjs', '.github/workflows/ci.yml','.github/workflows/release.yml')))
+        'scripts/test_writing_browser.cjs', 'scripts/test_vision_recovery_browser.cjs', 'scripts/test_phase2_browser.cjs',
+        'notebooks/browser-assistant-colab-ollama.ipynb', 'notebooks/browser-assistant-kaggle-ollama.ipynb',
+        '.github/workflows/ci.yml', '.github/workflows/release.yml', '.github/dependabot.yml',
+        '.github/CODEOWNERS', '.github/FUNDING.yml', '.github/PULL_REQUEST_TEMPLATE.md',
+        '.github/ISSUE_TEMPLATE/bug_report.yml', '.github/ISSUE_TEMPLATE/config.yml', '.github/ISSUE_TEMPLATE/feature_request.yml')))
     return [('extension',extension),('backend',BACKEND),('source',source)]
 
 
@@ -52,6 +56,7 @@ def validate_inputs(groups):
     npm_lock = json.loads((ROOT/'package-lock.json').read_text(encoding='utf-8'))
     assert npm_package['version'] == manifest['version'], 'npm version must match the extension manifest'
     assert npm_lock['version'] == npm_package['version'], 'npm lockfile version must match package.json'
+    assert npm_lock.get('packages', {}).get('', {}).get('version') == npm_package['version'], 'npm lockfile root package version must match package.json'
 
     license_bytes = (ROOT/'LICENSE').read_bytes()
     license_text = license_bytes.decode('utf-8')
@@ -73,22 +78,24 @@ def validate_inputs(groups):
             path = ROOT/name
             assert path.is_file() and path.resolve().is_relative_to(ROOT.resolve()), f'Invalid release source: {name}'
             assert path.name != '.env' and path.suffix not in {'.db','.log','.zip','.pyc','.token'}, name
-            assert not any(part in {'node_modules','__pycache__','.git','.venv','tmp','.cache'} for part in path.parts), name
+            assert not any(part in {'node_modules','__pycache__','.git','.venv','tmp','.cache'} for part in path.relative_to(ROOT).parts), name
             if path.suffix.lower() not in {'.png', '.jpg', '.jpeg', '.webp', '.ico'}:
                 text = path.read_text(encoding='utf-8-sig')
-                assert not re.search(r'gsk_[a-zA-Z0-9]{24,}|\bsk-[a-zA-Z0-9]{24,}',text), f'Credential-like value in release input: {name}'
-    for line in (ROOT/'server/.env.example').read_text().splitlines():
-        if re.match(r'GROQ_API_KEY(?:_[2-7])?=',line):
-            assert not line.split('=',1)[1].strip(), 'Example keys must be empty'
+                assert not re.search(r'gsk_[a-zA-Z0-9]{24,}|\bsk-[a-zA-Z0-9]{24,}|\bAIza[0-9A-Za-z_-]{30,}',text), f'Credential-like value in release input: {name}'
+    for line in (ROOT/'server/.env.example').read_text(encoding='utf-8').splitlines():
+        if re.match(r'(?:GROQ_API_KEY(?:_[2-7])?|GEMINI_API_KEY(?:_[2-7])?|OLLAMA_API_KEY|SERVER_API_TOKEN|AGENT_API_TOKEN|MCP_API_TOKEN|MCP_OAUTH_ADMIN_PASSWORD|MCP_OAUTH_CLIENT_SIGNING_KEY|MCP_OAUTH_TURSO_AUTH_TOKEN|CLOUD_BROWSER_API_TOKEN|KEV_API_KEY)=', line):
+            assert not line.split('=', 1)[1].strip(), f'Example secret must be empty: {line.split("=", 1)[0]}'
     assert f'version="{manifest["version"]}"' in (ROOT/'server/main.py').read_text(encoding='utf-8')
     assert f'DEFAULT_BACKEND_VERSION = "{manifest["version"]}"' in (ROOT/'server/agentic_mcp.py').read_text(encoding='utf-8'), 'MCP default backend version must match manifest'
     runtime = {manifest['background']['service_worker'],manifest['action']['default_popup']}
+    runtime.update((manifest.get('icons') or {}).values())
+    runtime.update((manifest.get('action', {}).get('default_icon') or {}).values())
     for group in manifest['content_scripts']:
         runtime.update(group.get('js',[])+group.get('css',[]))
     assert runtime.issubset(EXTENSION), 'Manifest runtime file is absent from the archive'
-    docker_allowed = set(re.findall(r'^!(.+)$',(ROOT/'server/.dockerignore').read_text(),re.M))
+    docker_allowed = set(re.findall(r'^!(.+)$',(ROOT/'server/.dockerignore').read_text(encoding='utf-8'),re.M))
     for dockerfile_name in ('server/Dockerfile',):
-        for line in (ROOT/dockerfile_name).read_text().splitlines():
+        for line in (ROOT/dockerfile_name).read_text(encoding='utf-8').splitlines():
             if line.startswith('COPY '):
                 for source in line.split()[1:-1]:
                     assert source in docker_allowed, f'Docker excludes required file ({dockerfile_name}): {source}'
@@ -99,7 +106,7 @@ def main():
     parser.add_argument('--tag', help='Release tag, required to match the manifest if supplied')
     parser.add_argument('--validate-only',action='store_true',help='Validate every input without creating archives')
     args = parser.parse_args()
-    version = json.loads((ROOT / 'extension/manifest.json').read_text())['version']
+    version = json.loads((ROOT / 'extension/manifest.json').read_text(encoding='utf-8'))['version']
     if args.tag and args.tag != f'v{version}':
         parser.error('Tag must match extension manifest version')
     groups = release_files()
@@ -127,7 +134,7 @@ def main():
                     for ref in group.get('js', []) + group.get('css', []):
                         assert ref in archive.namelist(), f'Missing packaged runtime file: {ref}'
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        path.with_suffix('.zip.sha256').write_text(digest+'  '+path.name+'\n')
+        path.with_suffix('.zip.sha256').write_text(digest+'  '+path.name+'\n', encoding='utf-8', newline='\n')
         artifacts.append({'file': path.name, 'bytes': path.stat().st_size,
                           'sha256': digest, 'members': len(files)})
         print(f'Created {path.name} ({len(files)} allowlisted files, {path.stat().st_size} bytes)')

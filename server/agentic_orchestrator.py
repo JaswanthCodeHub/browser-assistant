@@ -262,6 +262,12 @@ class OmniMindCheckpointRequest(_PrivilegedGuardModel):
     omnimind_task_id: str | None = Field(default=None, max_length=120)
     expected_revision: int | None = Field(default=None, ge=1)
 
+    @model_validator(mode="after")
+    def require_expected_revision_for_task_update(self):
+        if self.omnimind_task_id and self.expected_revision is None:
+            raise ValueError("expected_revision is required when updating an existing omnimind_task_id.")
+        return self
+
 
 class RecoverTaskRequest(_PrivilegedGuardModel):
     origin: str = Field(min_length=4, max_length=256)
@@ -1714,6 +1720,8 @@ class AgenticOrchestrator:
                     goal_info=goal_info,
                 )
                 for parse_attempt in range(2):
+                    if calls_used + provider_calls >= max_calls:
+                        break
                     latest = self.store.get_task(task_id)
                     if not latest or latest["state"] != "PLANNING" or str((latest.get("metadata") or {}).get("planning_token") or "") != recovery_token:
                         return latest or task
@@ -1752,7 +1760,7 @@ class AgenticOrchestrator:
                         )
                         if was_read_only and any(s.risk_tier != "READ_ONLY" for s in candidate.steps):
                             raise ValueError("Adaptive replan cannot escalate a read-only task to mutating or navigation steps.")
-                        if any(s.id in completed_ids for s in candidate.steps):
+                        if any(s.id in set(completed_id_list) for s in candidate.steps):
                             raise ValueError("Adaptive replan cannot reuse already-completed step IDs.")
                         recovered_remaining = candidate
                         break
@@ -1837,6 +1845,8 @@ class AgenticOrchestrator:
                 "recovery_attempts": attempts[-10:],
                 "context_digest": _hash_task_context(clean_origin, clean_url, merged_dict),
                 "approval_grants": {},
+                "pending_recovery": None,
+                "recovery_pending": False,
             })
             updated = self.store.update_task(
                 task_id,
@@ -1869,14 +1879,23 @@ class AgenticOrchestrator:
                 raise HTTPException(409, detail={"code": "not_paused", "message": f"Task is {task['state']}, not PAUSED."})
             plan = TaskPlan.model_validate(task["plan"])
             idx = task["current_step_index"]
-            target_state = (
-                "AWAITING_APPROVAL"
-                if idx < len(plan.steps) and (
-                    plan.steps[idx].risk_tier == "EXTERNAL_OR_SUBMIT"
-                    or plan.steps[idx].id not in task["approved_steps"]
+            meta = dict(task.get("metadata") or {})
+            grants = meta.get("approval_grants") if isinstance(meta.get("approval_grants"), dict) else {}
+            next_step = plan.steps[idx] if idx < len(plan.steps) else None
+            grant = grants.get(next_step.id) if (next_step is not None and isinstance(grants.get(next_step.id), dict)) else None
+            has_unconsumed_grant = bool(grant and grant.get("used") is not True)
+            if (
+                next_step is not None
+                and (
+                    next_step.risk_tier == "EXTERNAL_OR_SUBMIT"
+                    or next_step.id not in task["approved_steps"]
+                    or meta.get("recovery_pending")
+                    or not has_unconsumed_grant
                 )
-                else "EXECUTING"
-            )
+            ):
+                target_state = "AWAITING_APPROVAL"
+            else:
+                target_state = "EXECUTING"
             updated = self.store.update_task(
                 task_id,
                 state=target_state,
@@ -2142,6 +2161,9 @@ def create_agentic_router(
         orch: AgenticOrchestrator = Depends(get_orchestrator),
     ):
         try:
+            task = orch.store.get_task(task_id)
+            if task:
+                _require_backend_authorized_origin(orch, task["origin"])
             return orch.approve_task(task_id, req, actor_scope="extension_ui")
         except AgentTaskConflictError as exc:
             raise HTTPException(409, detail={"code": "concurrent_task_conflict", "message": str(exc)}) from exc
@@ -2155,6 +2177,9 @@ def create_agentic_router(
         orch: AgenticOrchestrator = Depends(get_orchestrator),
     ):
         try:
+            task = orch.store.get_task(task_id)
+            if task:
+                _require_backend_authorized_origin(orch, task["origin"])
             groq_ok = bool(groq_configured_provider()) if groq_configured_provider else False
             return await orch.record_step_observation_async(
                 task_id,
@@ -2177,6 +2202,9 @@ def create_agentic_router(
         orch: AgenticOrchestrator = Depends(get_orchestrator),
     ):
         try:
+            task = orch.store.get_task(task_id)
+            if task:
+                _require_backend_authorized_origin(orch, task["origin"])
             groq_ok = bool(groq_configured_provider()) if groq_configured_provider else False
             return await orch.recover_task_async(
                 task_id,
@@ -2216,6 +2244,9 @@ def create_agentic_router(
     @router.post("/tasks/{task_id}/resume")
     def agent_resume_task(task_id: str, orch: AgenticOrchestrator = Depends(get_orchestrator)):
         try:
+            task = orch.store.get_task(task_id)
+            if task:
+                _require_backend_authorized_origin(orch, task["origin"])
             return orch.resume_task(task_id)
         except AgentTaskConflictError as exc:
             raise HTTPException(409, detail={"code": "concurrent_task_conflict", "message": str(exc)}) from exc
@@ -2324,7 +2355,7 @@ def create_agentic_router(
             if project_id:
                 args["project_id"] = project_id
             res = await client.call_tool("brain_tasks", args)
-            return {"enabled": True, "status": "ok", **res}
+            return {**res, "enabled": True, "status": "ok"}
         except OmniMindError as exc:
             return {"enabled": True, "status": "unavailable", "tasks": [], "error": sanitize_memory_text(str(exc), max_len=240)}
 
@@ -2345,6 +2376,8 @@ def create_agentic_router(
             _raise_storage_unavailable(exc)
         if not task:
             raise HTTPException(404, detail={"code": "task_not_found", "message": "Agentic task not found."})
+        if task.get("state") != "COMPLETED":
+            raise HTTPException(409, detail={"code": "task_not_completed", "message": f"Only COMPLETED tasks can be saved to OmniMind (current state: {task.get('state')})."})
         meta = dict(task.get("metadata") or {})
         if meta.get("mcp_principal_hash"):
             raise HTTPException(403, detail={"code": "cross_principal_denied", "message": "External MCP-owned tasks cannot write directly to personal OmniMind notes without local UI authorization."})

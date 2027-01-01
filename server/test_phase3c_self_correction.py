@@ -523,6 +523,7 @@ class Phase3CSelfCorrectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(res_s2_fail["task"]["metadata"]["recovery_pending"])
 
         # Trigger adaptive replanning via HTTP endpoint
+        orch.store.authorize_origin("http://127.0.0.1:8000", principal_hash="extension_ui")
         client = self._build_api_client(orch, groq_configured_provider=lambda: True, groq_caller=mock_groq)
         with patch.dict(os.environ, {"AGENTIC_V3_ENABLED": "true", "AGENT_API_TOKEN": "agt-3c-secret", "SERVER_API_TOKEN": ""}, clear=False):
             rec_resp = client.post(

@@ -43,8 +43,11 @@ def main():
         sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
     with tempfile.TemporaryDirectory(prefix='backend-smoke-',dir=ROOT/'.cache') as temp:
         env={**os.environ,'BROWSER_ASSISTANT_DISABLE_DOTENV':'1','SERVER_API_TOKEN':'',
-             'AGENTIC_V3_ENABLED':'false','MCP_SERVER_ENABLED':'false',
-             'GROQ_API_KEY':'','GROQ_API_KEY_2':'','GROQ_API_KEY_3':'',
+             'SERVER_ALLOWED_HOSTS':'','AGENTIC_V3_ENABLED':'false','MCP_SERVER_ENABLED':'false',
+             'MCP_OAUTH_ENABLED':'false','ENABLE_OLLAMA_FALLBACK':'false','OLLAMA_API_KEY':'',
+             'KEV_API_URL':'','KEV_API_KEY':'',
+             **{f'GROQ_API_KEY{s}':'' for s in ('','_2','_3','_4','_5','_6','_7')},
+             **{f'GEMINI_API_KEY{s}':'' for s in ('','_2','_3','_4','_5','_6','_7')},
              'HISTORY_DB_PATH':str(Path(temp)/'history.db'),
              'AGENT_MEMORY_DB_PATH':str(Path(temp)/'agent_memory.db')}
         with subprocess.Popen([sys.executable,'-c',CHILD,str(port)],cwd=ROOT/'server',env=env,
@@ -61,7 +64,7 @@ def main():
                         raise RuntimeError('Smoke server exited: '+process.stdout.read()[-1500:])
                     try:
                         status,health=request('/health');break
-                    except URLError:time.sleep(0.1)
+                    except (URLError, TimeoutError, ConnectionResetError):time.sleep(0.1)
                 else:raise RuntimeError('Smoke server did not start')
                 assert status==200 and health['vision_batching'] is True
                 assert request('/history')[1]['items']==[]

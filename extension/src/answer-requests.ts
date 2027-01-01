@@ -1,13 +1,13 @@
 // Retry answer generation only. Selection and submission are never retried here.
 (function () {
-    function failure(response) {
+    function failure(response, fallback = 'Answer service did not respond') {
         const detail=response?.data?.detail;
-        let message=typeof detail==='string' ? detail : detail?.message || response?.error || 'Answer service did not respond';
+        let message=typeof detail==='string' ? detail : detail?.message || response?.error || fallback;
         if (Array.isArray(detail)) message=detail.map(item=>item.msg || String(item)).join('; ');
         if (Array.isArray(detail?.errors) && detail.errors.length) {
             message = `${message.replace(/\.\s*$/, '')}: ${detail.errors.join(' | ')}`;
         }
-        message=String(message).replace(/gsk_[\w]+|sk-[\w-]+/g,'[redacted]').slice(0,900);
+        message=String(message).replace(/gsk_[\w-]+|\bsk-[\w-]+|\bAIza[\w-]{20,}/g,'[redacted]').slice(0,900);
         const error=new Error(`${response?.status ? `HTTP ${response.status}: ` : ''}${message}`) as Error & {
             status?: number;
             code?: string;

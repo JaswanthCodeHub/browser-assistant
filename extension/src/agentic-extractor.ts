@@ -50,9 +50,11 @@
             if (doc.querySelectorAll(candidate).length === 1) return candidate;
         }
         const aria = el.getAttribute('aria-label');
-        if (aria && !/["\\]/.test(aria) && aria.length <= 80) {
+        if (aria && !/["\\\r\n\f]/.test(aria) && aria.length <= 80) {
             const candidate = `${el.tagName.toLowerCase()}[aria-label="${aria}"]`;
-            if (doc.querySelectorAll(candidate).length === 1) return candidate;
+            try {
+                if (doc.querySelectorAll(candidate).length === 1) return candidate;
+            } catch { /* Ignore invalid CSS selector syntax in strict parsers. */ }
         }
         return null;
     }
@@ -119,9 +121,22 @@
                     });
                 } catch { /* Ignore unsupported selectors in lightweight DOMs. */ }
             }
+            if (win && typeof win.getComputedStyle === 'function' && doc.body) {
+                const liveAll = doc.body.querySelectorAll('*');
+                const cloneAll = clone.querySelectorAll('*');
+                for (let i = liveAll.length - 1; i >= 0; i--) {
+                    const liveNode = liveAll[i];
+                    const cloneNode = cloneAll[i];
+                    if (!cloneNode || !cloneNode.parentNode) continue;
+                    if (isHiddenNode(liveNode, win)) {
+                        if (INJECTION_MARKERS.test(liveNode.textContent || '')) suspiciousHiddenSignals++;
+                        cloneNode.remove();
+                    }
+                }
+            }
             clone.querySelectorAll('[style]').forEach(node => {
                 const style = node.getAttribute('style') || '';
-                if (/(?:^|;)\s*display\s*:\s*none\b|(?:^|;)\s*visibility\s*:\s*hidden\b/i.test(style)) {
+                if (/(?:^|;)\s*display\s*:\s*none\b|(?:^|;)\s*visibility\s*:\s*hidden\b|(?:^|;)\s*opacity\s*:\s*0(?:\.0+)?(?:\s*;|\s*$)/i.test(style)) {
                     if (INJECTION_MARKERS.test(node.textContent || '')) suspiciousHiddenSignals++;
                     node.remove();
                 }
