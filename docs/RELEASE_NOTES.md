@@ -1,3 +1,12 @@
+# Browser Assistant 3.8.5
+
+- **Scan (Text) & Scan (Vision) Remaining Edge-Case Fixes**:
+  - Fixed `_solve_vision()` reporting `answer_verified: true` / `answer_agreement: true` on `general_scan` + `allow_overview` responses where `cross_check_visual_answers()` was intentionally skipped (now tracked via `mcq_verified`).
+  - Enabled Gemini-only `/solve-vision` (including OCR language detection for coding screenshots) when `GEMINI_API_KEY` is configured without `GROQ_API_KEY`.
+  - Replaced the greedy OCR JSON regex in `_solve_vision()` with `_parse_ocr_json_object()` using `json.JSONDecoder().raw_decode()` so extra `{...}` text after the JSON object does not break language detection.
+  - Marked same-model Gemini backup code reviews with `"code_review_independent": false` on `/solve` and `/solve-vision` (keeping `"answer_verified": false` for unverified `/solve` Gemini MCQ backups).
+  - Added `server/test_v385_regressions.py`.
+
 # Browser Assistant 3.8.4
 
 - **Full-Repository Deep Audit, Security & Reliability Hardening**:

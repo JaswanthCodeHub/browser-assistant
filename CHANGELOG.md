@@ -1,3 +1,12 @@
+# 3.8.5
+
+- **Scan (Text) & Scan (Vision) Remaining Edge-Case Fixes**:
+  - **General Scan Verification Accuracy (`server/main.py`)**: Tracked `mcq_verified` explicitly inside `_solve_vision()` so general overview scans (`general_scan=True` + `allow_overview=True`) that skip `cross_check_visual_answers()` accurately report `answer_verified: false` and `answer_agreement: false` instead of falsely marking unverified MCQ output as verified.
+  - **Gemini-Only Vision Support (`server/main.py`)**: Stopped `/solve-vision` from returning HTTP `503 Groq client not configured` when `GEMINI_API_KEY` is configured without `GROQ_API_KEY`; added Gemini OCR language detection for coding screenshots without an explicit language header.
+  - **Robust OCR JSON Extraction (`server/main.py`)**: Replaced the greedy `re.search(r"\{.*\}", ocr_result, re.DOTALL)` with `_parse_ocr_json_object()` using `json.loads` and `json.JSONDecoder().raw_decode()` so trailing prose containing braces never breaks language detection.
+  - **Transparent Gemini Self-Review Metadata (`server/main.py`)**: Added `"code_review_independent": false` when `/solve` or `/solve-vision` falls back to same-model Gemini code review, while keeping `"answer_verified": false` on unconfirmed Gemini text MCQ backups.
+  - **Regression Coverage**: Added `server/test_v385_regressions.py`.
+
 # 3.8.4
 
 - **Full-Repository Deep Audit, Security & Reliability Hardening**:

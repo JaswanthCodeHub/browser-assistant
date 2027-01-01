@@ -562,7 +562,7 @@ def _verify_main_mcp_oauth_token(token: str):
 
 
 _shared_agentic_orchestrator = None
-app = FastAPI(title="Browser Assistant API", version="3.8.4", lifespan=lifespan)
+app = FastAPI(title="Browser Assistant API", version="3.8.5", lifespan=lifespan)
 install_local_guards(
     app,
     allow_extension_cors=True,
@@ -3897,6 +3897,7 @@ async def _solve_questions_impl(content: PageContent):
                         "answer_agreement": False,
                         "selection_set_verified": False,
                         "code_reviewed": strict_code_review and language != 'web',
+                        **({"code_review_independent": False} if strict_code_review and language != 'web' else {}),
                     }
                     if solve_cache_key is not None and not verify_answers:
                         _cache_set(solve_cache_key, payload)
@@ -4129,7 +4130,7 @@ async def _solve_vision(content: VisionContent):
     image_blocks, image_positions = unique_image_blocks(compressed)
 
     clients = tuple(_groq_clients)
-    if not clients:
+    if not clients and not gemini_client.is_configured():
         raise HTTPException(status_code=503, detail="Groq client not configured - set GROQ_API_KEY in .env")
 
     loop = asyncio.get_running_loop()
@@ -4382,11 +4383,36 @@ async def _solve_vision(content: VisionContent):
             },
         ]
 
+    def _parse_ocr_json_object(raw: str) -> dict | None:
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        stripped = raw.strip()
+        fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", stripped, flags=re.DOTALL | re.IGNORECASE)
+        candidates = [stripped] + ([fenced.group(1).strip()] if fenced else [])
+        for cand in candidates:
+            try:
+                obj = json.loads(cand)
+                if isinstance(obj, dict) and isinstance(obj.get("text"), str):
+                    return obj
+            except (ValueError, TypeError):
+                pass
+        decoder = json.JSONDecoder()
+        for idx, ch in enumerate(stripped):
+            if ch != "{":
+                continue
+            try:
+                obj, _ = decoder.raw_decode(stripped, idx)
+                if isinstance(obj, dict) and isinstance(obj.get("text"), str):
+                    return obj
+            except (ValueError, TypeError):
+                continue
+        return None
+
     deferred_vision_http_exc: HTTPException | None = None
     last_vision_messages: list | None = None
     last_vision_language: str | None = None
     last_vision_is_code_scan = False
-    for vision_model in VISION_MODELS:
+    for vision_model in (VISION_MODELS if clients else ()):
         try:
             evidence = ''
             solution_images = image_blocks
@@ -4425,12 +4451,9 @@ async def _solve_vision(content: VisionContent):
                     },
                 ]
                 ocr_result = await complete_vision(ocr_messages, vision_model, verification=True)
-                object_match = re.search(r"\{.*\}", ocr_result, flags=re.DOTALL)
-                if not object_match:
+                ocr_payload = _parse_ocr_json_object(ocr_result)
+                if ocr_payload is None:
                     raise ValueError("Vision language-detection step returned invalid OCR JSON")
-                ocr_payload = json.loads(object_match.group(0))
-                if not isinstance(ocr_payload, dict) or not isinstance(ocr_payload.get("text"), str):
-                    raise ValueError("Vision language-detection step returned no readable text")
                 extracted_text = ocr_payload["text"]
                 language = detect_requested_language(extracted_text) or selected_ocr_language(extracted_text)
                 if not language:
@@ -4714,9 +4737,11 @@ async def _solve_vision(content: VisionContent):
                         else:
                             raise VisionUnconfirmedError(f'The code could not be confirmed against the screenshot: {exc}') from exc
                     code_reviewed = True
+                mcq_verified = False
                 if checkbox_question is not None:
                     cleaned = await cross_check_multiple_choice(solution_messages, cleaned, checkbox_verifier,
                                                                 checkbox_question[1])
+                    mcq_verified = True
                 elif comparison and not has_mcq:
                     raise VisionUnconfirmedError('Expected a chart comparison answer.')
                 elif has_mcq and not is_code_scan and not (content.general_scan and allow_overview):
@@ -4725,6 +4750,7 @@ async def _solve_vision(content: VisionContent):
                             solution_messages, cleaned, vision_model, vision_verifier, comparison,
                             require_agreement=content.verify_answer, question_text=content.text,
                         )
+                        mcq_verified = True
                     except VisionUnconfirmedError as init_exc:
                         if 'The initial visual solve did not provide every answer.' not in str(init_exc):
                             raise
@@ -4761,17 +4787,18 @@ async def _solve_vision(content: VisionContent):
                             solution_messages, retried_cleaned, vision_model, vision_verifier, comparison,
                             require_agreement=content.verify_answer, question_text=content.text,
                         )
+                        mcq_verified = True
                 provider_label = (
                     f"groq-text-fallback ({GROQ_TEXT_MODEL})"
                     if used_text_fallback
-                    else f"groq-vision ({vision_model})" + (' [cross-checked]' if has_mcq and not is_code_scan else '')
+                    else f"groq-vision ({vision_model})" + (' [cross-checked]' if mcq_verified else '')
                 )
                 vision_payload = {
                     "results": cleaned,
                     "provider": provider_label,
-                    "answer_verified": has_mcq and not is_code_scan,
-                    "answer_agreement": has_mcq and not is_code_scan and (bool(sentence) or content.require_answer_agreement),
-                    "selection_set_verified": checkbox_question is not None,
+                    "answer_verified": mcq_verified,
+                    "answer_agreement": mcq_verified and (bool(sentence) or content.require_answer_agreement),
+                    "selection_set_verified": checkbox_question is not None and mcq_verified,
                     "code_reviewed": code_reviewed,
                     "language": language,
                 }
@@ -4827,12 +4854,46 @@ async def _solve_vision(content: VisionContent):
 
     # Google Gemini multimodal backup for /solve-vision when Groq vision fails or returns an empty non-refusal result.
     # Never override genuine VisionUnconfirmedError / disagreement / unreadable-image / strict-agreement verdicts.
-    if gemini_client.is_configured() and not hard_unconfirmed and last_vision_messages is None and image_blocks and (not is_code_scan or content.language):
-        fallback_lang = normalize_language(content.language) if is_code_scan else (normalize_language(content.language) or CODE_DEFAULT_LANGUAGE)
-        if fallback_lang:
-            last_vision_messages = build_vision_messages(fallback_lang, "", image_blocks)
-            last_vision_language = fallback_lang
-            last_vision_is_code_scan = is_code_scan
+    if gemini_client.is_configured() and not hard_unconfirmed and last_vision_messages is None and image_blocks:
+        if is_code_scan and not content.language and not clients:
+            try:
+                ocr_messages = [
+                    {"role": "system", "content": "You accurately transcribe visible text from screenshots."},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": build_vision_ocr_prompt()},
+                            *image_blocks,
+                        ],
+                    },
+                ]
+                ocr_result = await gemini_client.try_gemini(
+                    ocr_messages,
+                    temperature=0.0,
+                    _token_limit=1024,
+                    structured=True,
+                )
+                ocr_payload = _parse_ocr_json_object(str(ocr_result))
+                if ocr_payload is None:
+                    raise ValueError("Vision language-detection step returned invalid OCR JSON")
+                extracted_text = ocr_payload["text"]
+                detected_lang = detect_requested_language(extracted_text) or selected_ocr_language(extracted_text)
+                if not detected_lang:
+                    raise HTTPException(422, detail={'code':'coding_language_required','message':'Choose the solution language; the screenshot language is missing or ambiguous.'})
+                last_vision_messages = build_vision_messages(detected_lang, extracted_text, image_blocks)
+                last_vision_language = detected_lang
+                last_vision_is_code_scan = True
+            except HTTPException:
+                raise
+            except Exception as ocr_exc:
+                errors.append(f"Gemini vision OCR failed: {ocr_exc}")
+                logger.warning("Gemini-only /solve-vision OCR failed: %s", type(ocr_exc).__name__)
+        elif not is_code_scan or content.language:
+            fallback_lang = normalize_language(content.language) if is_code_scan else (normalize_language(content.language) or CODE_DEFAULT_LANGUAGE)
+            if fallback_lang:
+                last_vision_messages = build_vision_messages(fallback_lang, "", image_blocks)
+                last_vision_language = fallback_lang
+                last_vision_is_code_scan = is_code_scan
     if gemini_client.is_configured() and not hard_unconfirmed and last_vision_messages is not None:
         try:
             gemini_model = gemini_client.configured_model()
@@ -4892,6 +4953,7 @@ async def _solve_vision(content: VisionContent):
                     "answer_agreement": gemini_verified and (bool(sentence) or content.require_answer_agreement),
                     "selection_set_verified": gemini_selection_verified,
                     "code_reviewed": gemini_review_code and (last_vision_language or CODE_DEFAULT_LANGUAGE) != 'web',
+                    **({"code_review_independent": False} if gemini_review_code and (last_vision_language or CODE_DEFAULT_LANGUAGE) != 'web' else {}),
                     "language": last_vision_language or CODE_DEFAULT_LANGUAGE,
                 }
                 _cache_set(vision_cache_key, vision_payload)
